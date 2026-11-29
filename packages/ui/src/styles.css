@@ -1807,9 +1807,31 @@ button.msg-quote:hover { color: var(--text); }
   display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 0;
   background: none; color: var(--faint); opacity: 0; transition: opacity var(--fast), background var(--fast), color var(--fast);
 }
-.msg.user:hover .msg-action, .msg-action:focus-visible { opacity: 1; }
+.msg:hover .msg-action, .msg-action:focus-visible, .msg-action.copied { opacity: 1; }
 .msg-action:hover { background: var(--hover); color: var(--text); }
 @media (hover: none) { .msg-action { opacity: 0.7; } }
+/* Copy message (#411, #413): yours joins Rewind in the gutter ([Copy][Rewind] | bubble); the agent's sits in the face
+   column, level with the turn's last line. Nothing moves: no new row. */
+.msg-actions { gap: 2px; }
+.msg.assistant .msg-body { position: relative; }
+.msg.assistant .msg-actions { right: auto; left: -2px; top: auto; bottom: 0; transform: none; padding: 0; }
+.msg.assistant .msg-action { width: 24px; height: 24px; }
+.msg-action { position: relative; }
+.msg-action.copied { color: var(--accent); }
+/* « Copied »: a small tag just under the button for 1.5 s, in the gap between messages; it floats, so nothing moves. */
+.msg-copied {
+  position: absolute; top: calc(100% + 2px); left: 0; pointer-events: none; white-space: nowrap;
+  font-size: var(--fs-small); line-height: var(--lh-tight); font-weight: var(--fw-medium); color: var(--text);
+  background: var(--raised); border: 1px solid var(--line-2); padding: 3px 7px; box-shadow: var(--float-shadow);
+  animation: x-in var(--t-2) var(--ease) both; z-index: 2;
+}
+/* The name line's Copy: only where the face column is gone (≤ 900 px, phones and narrow windows). */
+.msg .who .msg-action { display: none; }
+@media (max-width: 900px) {
+  .msg.assistant .msg-body > .msg-actions { display: none; }
+  .msg .who .msg-action { display: grid; margin-left: auto; }
+  .msg .who .msg-copied { left: auto; right: 0; }
+}
 .rewind-icon { flex: none; }
 .rewind-note {
   display: flex; align-items: center; gap: 8px; margin: 0 auto 8px; padding: 4px 6px 4px 12px; min-height: 36px;
