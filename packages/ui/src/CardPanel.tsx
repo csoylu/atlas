@@ -38,6 +38,7 @@ import { CommentChips, UserContent } from './CommentCards.tsx';
 import { draftKey, readDraft, useDraft, writeDraft } from './drafts.ts';
 import { useAutoGrow } from './useAutoGrow.ts';
 import { CopyMessageButton } from './MessageCopy.tsx';
+import { copyText } from './copyMessage.ts';
 import { RewindConfirm, RewindIcon, RewindNote, useRewind, type Rewind } from './Rewind.tsx';
 import { clearPoint, distribute, isMemoryNote, memoryRow, messageRow, timelineRows, type SysRow } from './sysRows.ts';
 import { parseSlash, slashKey, slashMatches, type SlashName } from './slashCommands.ts';
@@ -549,12 +550,12 @@ export function Activity(props: {
                 </>
               )}
               {draftHere && <DraftView segments={draftSegs} cardLinks={cardLinks} />}
-              {isAgent(m) && runFrom(i) === i && !runLive(i) && (
+              {isAgent(m) && runFrom(i) === i && !runLive(i) && copyText(groupRun(i).flat()) !== '' && (
                 <div className="msg-actions">
                   <CopyMessageButton messages={groupRun(i).flat()} />
                 </div>
               )}
-              {!isAgent(m) && (
+              {!isAgent(m) && (copyText(ms) !== '' || (m.author === USER && props.onRewind)) && (
                 <div className="msg-actions">
                   <CopyMessageButton messages={ms} />
                   {m.author === USER && props.onRewind && (

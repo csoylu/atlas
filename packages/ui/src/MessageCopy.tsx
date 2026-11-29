@@ -19,11 +19,14 @@ export function CopyMessageButton({ messages }: { messages: Message[] }) {
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setState('idle'), SHOWN_MS);
   };
+  const text = copyText(messages);
   const copy = () =>
-    navigator.clipboard.writeText(copyText(messages)).then(
+    navigator.clipboard.writeText(text).then(
       () => show('done'),
       () => show('failed'),
     );
+  // Nothing to copy (a turn of tool steps only, a message of pictures only): no button, never a « Copied » for nothing.
+  if (!text) return null;
   return (
     <button type="button" className={'msg-action copy' + (state === 'done' ? ' copied' : '')} onClick={() => void copy()} aria-label="Copy message" title="Copy message">
       {state === 'done' ? <CheckIcon /> : <CopyIcon />}

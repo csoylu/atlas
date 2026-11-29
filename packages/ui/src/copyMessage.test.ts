@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { USER, fileLine, formatComment, formatQuote, paneLine, type Message } from '@atlas/shared';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { USER, fileLine, formatComment, formatQuote, paneLine, type Card, type Message } from '@atlas/shared';
+import { Activity } from './CardPanel.tsx';
 import { copyText } from './copyMessage.ts';
+import { NO_DRAFT } from './streamDraft.ts';
+import type { MessageStream } from './useMessages.ts';
 
 let seq = 0;
 const msg = (role: Message['role'], author: string, content: Message['content']): Message => ({
@@ -58,5 +63,32 @@ describe('copyText (#413)', () => {
   it("another agent's message in a thread copies its text too", () => {
     const m = msg('user', 'atlas', [text('Please pick up #399.')]);
     expect(copyText([m])).toBe('Please pick up #399.');
+  });
+});
+
+describe('Copy button in the chat (#413)', () => {
+  const card = { id: 'c1', conversationId: 'c1', assignee: 'paris', status: 'ready', block: null, board: 'direct' } as unknown as Card;
+  const stream: MessageStream = { push() {}, listen: () => () => {} };
+  const render = (messages: Message[]) => {
+    const convo = { messages, run: null, draft: NO_DRAFT, results: new Map(), timings: new Map(), timeline: { runs: [], rewinds: [], summary: null }, isLive: () => false };
+    return renderToStaticMarkup(createElement(Activity, { convo, card, stream, empty: '', onError() {} }));
+  };
+  const copies = (html: string) => (html.match(/class="msg-action copy"/g) ?? []).length;
+
+  it('a message with text has Copy: in the gutter for Master, in the face column and the name line for the agent', () => {
+    expect(copies(render([msg('user', USER, [text('hi')]), msg('assistant', 'paris', [text('hello')])]))).toBe(3);
+  });
+
+  it('nothing to copy, no button: a turn of tool steps or thinking only, a message of a picture or a file only', () => {
+    const html = render([
+      msg('user', USER, [{ type: 'image', path: 'uploads/a.png', mediaType: 'image/png' } as never, text('[attached: uploads/a.png]')]),
+      msg('assistant', 'paris', [
+        { type: 'thinking', thinking: 'hmm', signature: 's' },
+        { type: 'tool_use', id: 't9', name: 'shell', input: { command: 'ls' } },
+      ]),
+      msg('user', USER, [text(fileLine('uploads/notes.md', 2048))]),
+    ]);
+    expect(copies(html)).toBe(0);
+    expect(html).not.toContain('<div class="msg-actions"></div>');
   });
 });
