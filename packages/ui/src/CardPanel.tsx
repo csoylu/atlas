@@ -37,6 +37,8 @@ import { useQuoteSurface } from './useQuoteSurface.ts';
 import { CommentChips, UserContent } from './CommentCards.tsx';
 import { draftKey, readDraft, useDraft, writeDraft } from './drafts.ts';
 import { useAutoGrow } from './useAutoGrow.ts';
+import { CopyMessageButton } from './MessageCopy.tsx';
+import { copyText } from './copyMessage.ts';
 import { RewindConfirm, RewindIcon, RewindNote, useRewind, type Rewind } from './Rewind.tsx';
 import { clearPoint, distribute, isMemoryNote, memoryRow, messageRow, timelineRows, type SysRow } from './sysRows.ts';
 import { parseSlash, slashKey, slashMatches, type SlashName } from './slashCommands.ts';
@@ -449,6 +451,21 @@ export function Activity(props: {
     for (let k = i + 1; k <= j; k++) memRows.set(k, null);
     i = j;
   }
+  // Copy (#413): an agent's run of groups drawn as one bubble (no name line between them) is copied whole; its Copy sits
+  // at the end of the run, and at the end of its name line for narrow screens. Not while the run is still going.
+  const bubble = groups.map((g, i) => memRows.get(i) === undefined && !messageRow(g[0]!, card.assignee) && g[0]!.author !== 'system');
+  const contAt = (i: number) => i > 0 && groups[i - 1]![0]!.author === groups[i]![0]!.author && !placed.after[i - 1]!.length && i !== newAt;
+  const runFrom = (i: number) => {
+    let j = i;
+    while (j + 1 < groups.length && bubble[j + 1] && contAt(j + 1)) j++;
+    return j;
+  };
+  const groupRun = (end: number) => {
+    let j = end;
+    while (contAt(j) && bubble[j - 1]) j--;
+    return groups.slice(j, end + 1);
+  };
+  const runLive = (end: number) => end === groups.length - 1 && ((running && !inline) || draftJoined);
   const sysRow = (r: SysRow) => (
     <SystemRow
       key={r.key}
@@ -503,7 +520,13 @@ export function Activity(props: {
           {newLine}
           <div className={'msg ' + m.role + (cont && !newLine ? ' cont' : '')} data-seq={m.seq}>
             {/* Master's messages sit on a surface and need no name (redesign #370); the agent's carry its face and name. */}
-            {(!cont || newLine) && m.author !== USER && <div className="who"><AgentFace id={m.author} />{m.author}</div>}
+            {(!cont || newLine) && m.author !== USER && (
+              <div className="who">
+                <AgentFace id={m.author} />
+                {m.author}
+                {isAgent(m) && !runLive(runFrom(i)) && <CopyMessageButton messages={groups.slice(i, runFrom(i) + 1).flat()} />}
+              </div>
+            )}
             <div className="msg-body">
               {isAgent(m) ? (
                 renderTurn(ms, running && last, last)
@@ -527,11 +550,19 @@ export function Activity(props: {
                 </>
               )}
               {draftHere && <DraftView segments={draftSegs} cardLinks={cardLinks} />}
-              {m.author === USER && props.onRewind && (
+              {isAgent(m) && runFrom(i) === i && !runLive(i) && copyText(groupRun(i).flat()) !== '' && (
                 <div className="msg-actions">
+                  <CopyMessageButton messages={groupRun(i).flat()} />
+                </div>
+              )}
+              {!isAgent(m) && (copyText(ms) !== '' || (m.author === USER && props.onRewind)) && (
+                <div className="msg-actions">
+                  <CopyMessageButton messages={ms} />
+                  {m.author === USER && props.onRewind && (
                   <button type="button" className="msg-action" onClick={() => props.onRewind!(m.seq)} aria-label="Rewind to here" title="Rewind to here: hide this message and the rest, put the agent's files back">
                     <RewindIcon />
                   </button>
+                  )}
                 </div>
               )}
             </div>

@@ -1,0 +1,3 @@
+## Added · #413 · Every message in a chat or task thread, yours or the agent's, now has a Copy button that copies the whole message in one click.
+
+Hover a message (or Tab to it) to show the button; on a phone it is always there, faint. Your message's Copy sits next to Rewind; the agent's sits in its face column, level with the last line (at the end of its name line below 900 px). The agent's turn copies the markdown of its text, without tool steps, thinking or cards; yours copies your quotes and comments as `>` lines with their notes, then your text, without attachments or the pane line. The icon turns into a check with « Copied » for 1.5 s, or says « Couldn’t copy » when the clipboard refuses.
