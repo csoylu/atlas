@@ -36,6 +36,7 @@ import type { Local } from './local.ts';
 import type { Accounts } from './accounts.ts';
 import type { ChatGpt } from './chatgpt.ts';
 import type { ClaudePlan } from './claude-plan.ts';
+import type { GeminiPlan } from './gemini-plan.ts';
 import type { PlanAccounts } from './plan-accounts.ts';
 import type { Notifications } from './notifications.ts';
 import type { Usage } from './usage.ts';
@@ -85,6 +86,7 @@ export function createApi(deps: {
   accounts: Accounts;
   chatgpt: ChatGpt;
   claude: ClaudePlan;
+  gemini: GeminiPlan;
   plans: PlanAccounts;
   notifications: Notifications;
   /** Unread replies in chats (#338). */
@@ -119,7 +121,7 @@ export function createApi(deps: {
   /** The desktop app's notifier (#350); absent: the page shows notifications. */
   notifier?: NotifierHost;
 }): Server {
-  const { kanban, agents, models, runner, rewinds, slash, dispatcher, settings, documents, memories, cleanup, workflows, local, accounts, chatgpt, claude, plans, notifications, reads, usage, bus, auth, projects, reviewFlow } = deps;
+  const { kanban, agents, models, runner, rewinds, slash, dispatcher, settings, documents, memories, cleanup, workflows, local, accounts, chatgpt, claude, gemini, plans, notifications, reads, usage, bus, auth, projects, reviewFlow } = deps;
   const app = express();
   const uploads = new Uploads(deps.dataDir);
   const taskImages = new TaskImages(deps.dataDir, uploads);
@@ -901,6 +903,7 @@ export function createApi(deps: {
     deps.secrets.setValue(name, value, { by: 'user' });
     deps.env[name] = value;
     if (name.startsWith('ATLAS_CLAUDE_')) claude.notify();
+    if (name.startsWith('ATLAS_GEMINI_')) gemini.notify();
     res.status(204).end();
     dispatcher.tick();
   });
@@ -916,6 +919,7 @@ export function createApi(deps: {
     deps.secrets.delete(req.params.name);
     delete deps.env[req.params.name];
     if (req.params.name.startsWith('ATLAS_CLAUDE_')) claude.notify();
+    if (req.params.name.startsWith('ATLAS_GEMINI_')) gemini.notify();
     res.status(204).end();
   });
 
@@ -945,7 +949,7 @@ export function createApi(deps: {
   });
 
   // ── Plan subscriptions (plan-accounts.ts): several Claude / ChatGPT sign-ins, in failover order ──
-  const planOf = (provider: string) => (provider === 'chatgpt' ? chatgpt : claude);
+  const planOf = (provider: string) => (provider === 'chatgpt' ? chatgpt : provider === 'gemini' ? gemini : claude);
   app.post('/api/plan-accounts', (req, res) => {
     const r = plans.create(req.body);
     res.status(201).json(planOf(r.provider).status());
@@ -956,7 +960,7 @@ export function createApi(deps: {
   });
   app.put('/api/plan-accounts/order', (req, res) => {
     const b = req.body as { provider?: string; ids?: string[] };
-    const provider = b.provider === 'chatgpt' ? 'chatgpt' : 'claude_plan';
+    const provider = b.provider === 'chatgpt' ? 'chatgpt' : b.provider === 'gemini' ? 'gemini' : 'claude_plan';
     plans.reorder(provider, b.ids ?? []);
     res.json(planOf(provider).status());
   });
@@ -1028,7 +1032,26 @@ export function createApi(deps: {
   app.get('/api/claude/models', async (_req, res) => {
     res.json(await claude.models());
   });
-  app.get('/api/chatgpt/models', async (_req, res) => {
+  // ── Gemini plan (gemini-plan.ts): status and actions, never a token ──
+  app.get('/api/gemini', (_req, res) => {
+    res.json(gemini.status());
+  });
+  app.post('/api/gemini/login', async (req, res) => {
+    res.json(await gemini.login(req.body?.accountId));
+  });
+  app.post('/api/gemini/cancel', (_req, res) => {
+    gemini.cancel();
+    res.json(gemini.status());
+  });
+  app.post('/api/gemini/logout', async (req, res) => {
+    res.json(await gemini.logout(req.body?.accountId));
+  });
+  app.patch('/api/gemini', (req, res) => {
+    res.json(gemini.update(req.body));
+  });
+  app.get('/api/gemini/models', async (_req, res) => {
+    res.json(await gemini.models());
+  });  app.get('/api/chatgpt/models', async (_req, res) => {
     res.json(await chatgpt.models());
   });
 

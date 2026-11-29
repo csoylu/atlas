@@ -1,4 +1,4 @@
-import type { ChatGptModel, ChatGptStatus, ClaudePlanModel, ClaudePlanStatus, CreateModel, LocalModel, LocalStatus, Model } from '@atlas/shared';
+import type { ChatGptModel, ChatGptStatus, ClaudePlanModel, ClaudePlanStatus, CreateModel, GeminiPlanModel, GeminiPlanStatus, LocalModel, LocalStatus, Model } from '@atlas/shared';
 
 /**
  * Settings → Model list, « Available to add » (#101): the models of each source (Claude plan, ChatGPT plan, Ollama on
@@ -14,7 +14,7 @@ export const modelId = (slug: string) => {
   return (/^[a-z]/.test(id) ? id : 'm-' + id).slice(0, 31);
 };
 
-export type SourceId = 'claude_plan' | 'chatgpt' | 'local';
+export type SourceId = 'claude_plan' | 'chatgpt' | 'gemini' | 'local';
 
 /** How « Give to agents » adds the row: a model record, or the engine's local helper (it picks the id and URL). */
 export type AddAction = { kind: 'create'; model: CreateModel } | { kind: 'local'; name: string };
@@ -93,6 +93,31 @@ export function chatgptSource(s: ChatGptStatus | null, available: ChatGptModel[]
                   })),
                 };
   return { id: 'chatgpt', title: 'ChatGPT plan', state };
+}
+
+export function geminiSource(s: GeminiPlanStatus | null, available: GeminiPlanModel[] | null, models: Model[]): AvailableSource {
+  const added = new Set(models.filter((m) => m.provider === 'gemini').map((m) => m.name));
+  const state: SourceState = !s
+    ? { kind: 'loading' }
+    : !s.available
+      ? { kind: 'off', text: s.unavailableReason ?? 'The Gemini plan is not available here.', linkText: 'Subscriptions', href: SUBSCRIPTIONS }
+      : !s.signedIn
+        ? { kind: 'off', text: 'Not signed in.', linkText: 'Sign in on Subscriptions', href: SUBSCRIPTIONS }
+        : available === null
+          ? { kind: 'loading' }
+          : available.length === 0
+            ? { kind: 'empty', text: 'This account has no models for Atlas.' }
+            : {
+                kind: 'list',
+                rows: available.map((m) => ({
+                  key: 'gemini:' + m.id,
+                  label: m.displayName,
+                  code: m.id,
+                  added: added.has(m.id),
+                  add: { kind: 'create', model: { id: modelId(m.id), provider: 'gemini', name: m.id } },
+                })),
+              };
+  return { id: 'gemini', title: 'Gemini plan', state };
 }
 
 export function localSource(s: LocalStatus | null, installed: LocalModel[] | null): AvailableSource {

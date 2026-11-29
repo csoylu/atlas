@@ -617,7 +617,8 @@ export interface Model {
   /** 'chatgpt': OpenAI models on the user's ChatGPT plan (Sign in with ChatGPT, design §5); name is the model slug. */
   /** 'anthropic': the Anthropic API with a key (design §5). */
   /** 'claude_plan': Claude models billed to the signed-in Claude subscription via OAuth. */
-  provider: 'anthropic' | 'openai_compat' | 'chatgpt' | 'claude_plan';
+  /** 'gemini': Gemini models billed to the signed-in Gemini plan (task #415). */
+  provider: 'anthropic' | 'openai_compat' | 'chatgpt' | 'claude_plan' | 'gemini';
   name: string;
   baseUrl: string | null;
   /** Name of the env var holding the key; never the key itself (CLAUDE.md rule 5). */
@@ -750,7 +751,7 @@ export interface MemoryProposal {
   memories: Memory[];
 }
 
-export const ModelProvider = z.enum(['anthropic', 'openai_compat', 'chatgpt', 'claude_plan']);
+export const ModelProvider = z.enum(['anthropic', 'openai_compat', 'chatgpt', 'claude_plan', 'gemini']);
 export const CreateModel = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]{1,30}$/, 'lowercase letters, digits, - or _'),
   provider: ModelProvider,
@@ -762,7 +763,7 @@ export const CreateModel = z.object({
   contextWindow: z.number().int().min(2048).optional(),
 });
 export type CreateModel = z.input<typeof CreateModel>;
-export const DEFAULT_CONTEXT_WINDOW = { anthropic: 200_000, openai_compat: 32_768, chatgpt: 200_000, claude_plan: 200_000 } as const;
+export const DEFAULT_CONTEXT_WINDOW = { anthropic: 200_000, openai_compat: 32_768, chatgpt: 200_000, claude_plan: 200_000, gemini: 1_000_000 } as const;
 /** Edits: only the fields sent change (no defaults, unlike CreateModel). */
 export const UpdateModel = z
   .object({
@@ -1240,6 +1241,7 @@ export type ServerEvent =
   | { type: 'local.pull'; pull: LocalPull }
   | { type: 'chatgpt.updated'; status: ChatGptStatus }
   | { type: 'claude.updated'; status: ClaudePlanStatus }
+  | { type: 'gemini.updated'; status: GeminiPlanStatus }
   | { type: 'usage.recorded'; conversationId: string | null; cardId: string | null }
   | { type: 'notification.created'; notification: Notification }
   /** Notifications were read or archived: reload the Inbox. */
@@ -1380,7 +1382,7 @@ export interface PlanQuota {
   status: string | null;
   at: string;
 }
-export type PlanProvider = 'claude_plan' | 'chatgpt';
+export type PlanProvider = 'claude_plan' | 'chatgpt' | 'gemini';
 /** One signed-in (or to-be-signed-in) subscription, as the UI may see it (never a token). */
 export interface PlanAccount {
   id: string;
@@ -1398,7 +1400,7 @@ export interface PlanAccount {
   lastUsedAt: string | null;
   quota: PlanQuota | null;
 }
-export const CreatePlanAccount = z.object({ provider: z.enum(['claude_plan', 'chatgpt']), label: z.string().trim().min(1).max(40) }).strict();
+export const CreatePlanAccount = z.object({ provider: z.enum(['claude_plan', 'chatgpt', 'gemini']), label: z.string().trim().min(1).max(40) }).strict();
 export type CreatePlanAccount = z.infer<typeof CreatePlanAccount>;
 export const UpdatePlanAccount = z.object({ label: z.string().trim().min(1).max(40), resume: z.literal(true) }).partial().strict();
 export type UpdatePlanAccount = z.infer<typeof UpdatePlanAccount>;
@@ -1478,7 +1480,7 @@ export interface ChatUsage extends UsageCount {
 export interface UsageSummary {
   days: number;
   /** Oldest first, one entry per local day; tokens (in + out) per source. */
-  perDay: { day: string; anthropic: number; chatgpt: number; claude_plan: number; openai_compat: number }[];
+  perDay: { day: string; anthropic: number; chatgpt: number; claude_plan: number; openai_compat: number; gemini: number }[];
   /** Most used first. week = the last 7 days, month = the whole range. */
   models: { modelId: string; provider: Model['provider']; today: UsageCount; week: UsageCount; month: UsageCount }[];
   total: UsageCount & { cached: number; cacheWrite: number };
@@ -1565,6 +1567,56 @@ export interface ClaudePlanModel {
   id: string;
   displayName: string;
 }
+
+/* ── Gemini plan (Google OAuth over the Code Assist backend, task #415) ───────────────────────────────── */
+
+/**
+ * Connection settings for the Gemini plan's OAuth client. Atlas embeds no client of its own: the user registers any
+ * Google OAuth « Desktop app » client (console.cloud.google.com → APIs & Credentials, a few clicks) and pastes its id
+ * and secret here; every Gemini subscription then signs in through it. Same pattern as the Claude plan's settings.
+ */
+export const GEMINI_PLAN_SETTINGS = [
+  { name: 'ATLAS_GEMINI_CLIENT_ID', label: 'Client ID', secret: false, required: true },
+  { name: 'ATLAS_GEMINI_CLIENT_SECRET', label: 'Client secret', secret: true, required: true },
+  { name: 'ATLAS_GEMINI_CALLBACK_PORT', label: 'Callback port (only if you registered a fixed one; else any free port is used)', secret: false, required: false },
+] as const;
+export type GeminiPlanSetting = (typeof GEMINI_PLAN_SETTINGS)[number]['name'];
+
+/** The Gemini account signed in on this machine, as the UI may see it (never a token or the client secret). */
+export interface GeminiPlanStatus {
+  available: boolean;
+  unavailableReason: string | null;
+  /** Both required connection settings are filled. */
+  configured: boolean;
+  /** What's missing in the settings (the user reads it in Settings → Subscriptions). */
+  configProblems: string[];
+  /** Non-secret setting values; secrets only say whether they're set. */
+  settings: Record<GeminiPlanSetting, string | null>;
+  signedIn: boolean;
+  /** A sign-in is open in the browser, waiting for the callback. */
+  pending: boolean;
+  email: string | null;
+  /** The account's Google Cloud project the calls bill to (discovered at sign-in); null while unknown. */
+  projectId: string | null;
+  showWelcome: boolean;
+  /** Every signed-in account reached its usage limit: the earliest reset (null while one can still answer). */
+  pausedUntil: string | null;
+  lastError: string | null;
+  /** The subscriptions, in failover order. */
+  accounts: PlanAccount[];
+  /** Which account a sign-in in progress is for. */
+  pendingAccountId: string | null;
+}
+export const UpdateGeminiPlan = z.object({ welcomed: z.literal(true), resume: z.literal(true) }).partial().strict();
+export type UpdateGeminiPlan = z.infer<typeof UpdateGeminiPlan>;
+/** A model the signed-in account can use (the backend's live list, refreshed like Antigravity's own clients do). */
+export interface GeminiPlanModel {
+  id: string;
+  displayName: string;
+}
+
+/** Where the OAuth client comes from: the Console's credential page (the UI links there for « how do I get these »). */
+export const GEMINI_CONSOLE_URL = 'https://console.cloud.google.com/apis/credentials';
 
 /* ── Local models (design §5: the engine manages an Ollama server on its own machine) ─────────────────────── */
 

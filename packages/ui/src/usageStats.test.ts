@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { UsageSummary } from '@atlas/shared';
 import { axisTicks, dayTotal, tok, usageHeadline } from './usageStats.ts';
 
-const day = (d: string, p: Partial<Omit<UsageSummary['perDay'][number], 'day'>> = {}) => ({ day: d, anthropic: 0, chatgpt: 0, claude_plan: 0, openai_compat: 0, ...p });
+const day = (d: string, p: Partial<Omit<UsageSummary['perDay'][number], 'day'>> = {}): UsageSummary['perDay'][number] => ({ day: d, anthropic: 0, chatgpt: 0, claude_plan: 0, openai_compat: 0, gemini: 0, ...p });
 const count = (calls: number, input: number, output: number) => ({ calls, input, output });
 
 // The shape seen on 19 Nov 2026 (#228): today all on the Claude plan, the headline said « 0 · 43 calls ».

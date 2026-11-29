@@ -52,9 +52,9 @@ export class PlanLimitError extends ModelError {
   }
 }
 
-const NAME: Record<PlanProvider, string> = { claude_plan: 'Claude', chatgpt: 'ChatGPT' };
+const NAME: Record<PlanProvider, string> = { claude_plan: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini' };
 /** Keychain entry of the first account of each provider (the single sign-in before 0020 kept it). */
-const FIRST_SECRET: Record<PlanProvider, string> = { claude_plan: 'CLAUDE_TOKENS', chatgpt: 'CHATGPT_TOKENS' };
+const FIRST_SECRET: Record<PlanProvider, string> = { claude_plan: 'CLAUDE_TOKENS', chatgpt: 'CHATGPT_TOKENS', gemini: 'GEMINI_TOKENS' };
 
 
 const hhmm = (ms: number) => new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -267,10 +267,12 @@ export class PlanAccounts {
   }
 
   welcomed(provider: PlanProvider): boolean {
-    return !!this.db.prepare('SELECT 1 FROM settings WHERE key = ?').get(provider === 'claude_plan' ? 'claude_welcomed' : 'chatgpt_welcomed');
+    const key = provider === 'claude_plan' ? 'claude_welcomed' : provider === 'gemini' ? 'gemini_welcomed' : 'chatgpt_welcomed';
+    return !!this.db.prepare('SELECT 1 FROM settings WHERE key = ?').get(key);
   }
   setWelcomed(provider: PlanProvider): void {
-    this.db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')").run(provider === 'claude_plan' ? 'claude_welcomed' : 'chatgpt_welcomed');
+    const key = provider === 'claude_plan' ? 'claude_welcomed' : provider === 'gemini' ? 'gemini_welcomed' : 'chatgpt_welcomed';
+    this.db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')").run(key);
   }
   /** A small machine-wide value kept in settings (ChatGPT's host id). */
   setting(key: string, make: () => string): string {

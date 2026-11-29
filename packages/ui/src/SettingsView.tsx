@@ -5,6 +5,7 @@ import { AgentsView } from './AgentsView.tsx';
 import { MemoryPage } from './MemoryPage.tsx';
 import { AccountsSection } from './AccountsSection.tsx';
 import { ChatGptSection } from './ChatGptSection.tsx';
+import { GeminiSection } from './GeminiSection.tsx';
 import { ClaudePlanSection } from './ClaudePlanSection.tsx';
 import { LocalModels } from './LocalModels.tsx';
 import { ModelListSection } from './ModelSections.tsx';
@@ -184,9 +185,10 @@ export function SettingsView(props: {
               <SecretsPage agents={props.agents} cards={props.cards} models={props.models} status={props.secretStatus} userName={props.settings?.userName ?? null} stream={stream} onError={onError} />
             ) : page === 'subscriptions' ? (
               <>
-                <p className="set-lead">Claude and ChatGPT subscriptions your agents can run on.</p>
+                <p className="set-lead">Claude, ChatGPT and Gemini subscriptions your agents can run on.</p>
                 <ClaudePlanSection stream={stream} keyStore={keyStore} onChanged={modelsChanged} onError={onError} />
                 <ChatGptSection status={props.chatgpt} onChanged={modelsChanged} onError={onError} />
+                <GeminiSection stream={stream} keyStore={keyStore} onChanged={modelsChanged} onError={onError} />
               </>
             ) : page === 'api-keys' ? (
               <>

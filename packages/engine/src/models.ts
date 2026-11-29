@@ -23,6 +23,7 @@ export type ProviderFactory = (model: Model, env: NodeJS.ProcessEnv) => Provider
 export const realProviders: ProviderFactory = (m, env) => {
   if (m.provider === 'chatgpt') throw new ModelError(`model ${m.id} uses the ChatGPT plan, which this engine has no sign-in for`);
   if (m.provider === 'claude_plan') throw new ModelError(`model ${m.id} uses the Claude plan, which this engine has no sign-in for`);
+  if (m.provider === 'gemini') throw new ModelError(`model ${m.id} uses the Gemini plan, which this engine has no sign-in for`);
   const key = m.credentialEnv ? env[m.credentialEnv] : undefined;
   if (m.provider === 'anthropic') {
     if (!key)
@@ -52,9 +53,11 @@ export class Models {
           ? !!this.chatgpt?.status().planUsage
           : r.provider === 'claude_plan'
             ? !!this.claude?.status().signedIn
-            : this.pooled({ provider: r.provider, credentialEnv: r.credential_env })
-              ? this.accounts!.list().some((a) => a.enabled && a.keyPresent)
-              : !!(r.credential_env && this.env[r.credential_env]),
+            : r.provider === 'gemini'
+              ? !!this.gemini?.status().signedIn
+              : this.pooled({ provider: r.provider, credentialEnv: r.credential_env })
+                ? this.accounts!.list().some((a) => a.enabled && a.keyPresent)
+                : !!(r.credential_env && this.env[r.credential_env]),
       maxTokens: r.max_tokens,
       contextWindow: r.context_window,
       verifiedAt: r.verified_at,
@@ -190,6 +193,12 @@ export class Models {
     this.claude = c;
   }
 
+  /** The signed-in Gemini plan (gemini-plan.ts) serves 'gemini' models with real providers. */
+  private gemini: { provider(): Provider; status(): { signedIn: boolean } } | null = null;
+  setGemini(c: { provider(): Provider; status(): { signedIn: boolean } }) {
+    this.gemini = c;
+  }
+
   /** The provider for a model, with the same account protections for every request. */
   provider(id: string): { model: Model; provider: Provider } {
     const model = this.get(id);
@@ -199,6 +208,8 @@ export class Models {
         ? this.chatgpt.provider()
         : model.provider === 'claude_plan' && this.claude && this.factory === realProviders
           ? this.claude.provider()
+        : model.provider === 'gemini' && this.gemini && this.factory === realProviders
+          ? this.gemini.provider()
         : this.pooled(model)
           ? this.accounts!.provider()
           : this.factory(model, this.env);

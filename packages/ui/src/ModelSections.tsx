@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Agent, ChatGptModel, ChatGptStatus, ClaudePlanModel, ClaudePlanStatus, LocalModel, LocalStatus, Model, ModelTest } from '@atlas/shared';
+import type { Agent, ChatGptModel, ChatGptStatus, ClaudePlanModel, ClaudePlanStatus, GeminiPlanModel, GeminiPlanStatus, LocalModel, LocalStatus, Model, ModelTest } from '@atlas/shared';
 import { api } from './api.ts';
-import { chatgptSource, claudeSource, localSource, type AvailableRow, type AvailableSource } from './availableModels.ts';
+import { chatgptSource, claudeSource, geminiSource, localSource, type AvailableRow, type AvailableSource } from './availableModels.ts';
 import type { MessageStream } from './useMessages.ts';
 
 /**
@@ -72,6 +72,8 @@ function AvailableToAdd(props: {
   const [claude, setClaude] = useState<ClaudePlanStatus | null>(null);
   const [claudeModels, setClaudeModels] = useState<ClaudePlanModel[] | null>(null);
   const [gptModels, setGptModels] = useState<ChatGptModel[] | null>(null);
+  const [gemini, setGemini] = useState<GeminiPlanStatus | null>(null);
+  const [geminiModels, setGeminiModels] = useState<GeminiPlanModel[] | null>(null);
   const [local, setLocal] = useState<LocalStatus | null>(null);
   const [installed, setInstalled] = useState<LocalModel[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -79,15 +81,20 @@ function AvailableToAdd(props: {
   const loadLocal = useCallback(() => api.localModels().then((r) => setInstalled(r.models), onError), [onError]);
   useEffect(() => {
     api.claude().then(setClaude, onError);
+    api.gemini().then(setGemini, onError);
     api.local().then(setLocal, onError);
     const offClaude = stream.listen('claude', (e) => {
       if (e.type === 'claude') setClaude(e.status);
+    });
+    const offGemini = stream.listen('gemini', (e) => {
+      if (e.type === 'gemini') setGemini(e.status);
     });
     const offLocal = stream.listen('local', (e) => {
       if (e.type === 'local') setLocal(e.status);
     });
     return () => {
       offClaude();
+      offGemini();
       offLocal();
     };
   }, [stream, onError]);
@@ -103,6 +110,11 @@ function AvailableToAdd(props: {
     if (gptReady) api.chatgptModels().then(setGptModels, onError);
     else setGptModels(null);
   }, [gptReady, onError]);
+  const geminiReady = !!gemini?.available && gemini.signedIn;
+  useEffect(() => {
+    if (geminiReady) api.geminiModels().then(setGeminiModels, onError);
+    else setGeminiModels(null);
+  }, [geminiReady, onError]);
   const localReady = !!local?.binary && local.running;
   useEffect(() => {
     if (localReady) void loadLocal();
@@ -122,7 +134,7 @@ function AvailableToAdd(props: {
     }
   };
 
-  const sources: AvailableSource[] = [claudeSource(claude, claudeModels, props.models), chatgptSource(g, gptModels, props.models), localSource(local, installed)];
+  const sources: AvailableSource[] = [claudeSource(claude, claudeModels, props.models), chatgptSource(g, gptModels, props.models), geminiSource(gemini, geminiModels, props.models), localSource(local, installed)];
   return (
     <section className="set-sec">
       <header className="section-head">
@@ -191,7 +203,7 @@ function ModelRow(props: { model: Model; keyStore: string | null; stored: boolea
       <span className="dot-status" title={m.lastError ?? (m.verifiedAt ? 'answered ' + ago(m.verifiedAt) : 'not tested yet')} />
       <div className="model-main">
         <div className="model-title">
-          <b>{m.id}</b> <span className="muted">{m.provider === 'anthropic' ? 'Anthropic API' : m.provider === 'chatgpt' ? 'ChatGPT plan' : m.provider === 'claude_plan' ? 'Claude plan' : 'OpenAI-compatible'}</span>
+          <b>{m.id}</b> <span className="muted">{m.provider === 'anthropic' ? 'Anthropic API' : m.provider === 'chatgpt' ? 'ChatGPT plan' : m.provider === 'claude_plan' ? 'Claude plan' : m.provider === 'gemini' ? 'Gemini plan' : 'OpenAI-compatible'}</span>
           {props.usedBy.map((a) => (
             <span key={a} className="badge">
               @{a}
@@ -202,7 +214,7 @@ function ModelRow(props: { model: Model; keyStore: string | null; stored: boolea
           <div className="model-edit">
             <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="model name" />
             {m.provider === 'openai_compat' && <input value={draft.baseUrl} onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })} placeholder="http://127.0.0.1:11434/v1" />}
-            {m.provider !== 'claude_plan' && m.provider !== 'chatgpt' && <input value={draft.credentialEnv} onChange={(e) => setDraft({ ...draft, credentialEnv: e.target.value.toUpperCase() })} placeholder="KEY_ENV_VAR (optional)" />}
+            {m.provider !== 'claude_plan' && m.provider !== 'chatgpt' && m.provider !== 'gemini' && <input value={draft.credentialEnv} onChange={(e) => setDraft({ ...draft, credentialEnv: e.target.value.toUpperCase() })} placeholder="KEY_ENV_VAR (optional)" />}
             <label className="ctx-input" title="Tokens the model can read at once. Atlas summarizes older messages past 80 % of it. Test detects it for Ollama and llama.cpp.">
               <input type="number" min={2048} step={1024} value={draft.contextWindow} onChange={(e) => setDraft({ ...draft, contextWindow: e.target.value })} aria-invalid={!ctxValid} />
               <span className="muted">context tokens</span>

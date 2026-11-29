@@ -31,6 +31,7 @@ import { Local, type Run } from './local.ts';
 import { Accounts } from './accounts.ts';
 import { ChatGpt, type ChatGptOptions } from './chatgpt.ts';
 import { ClaudePlan, type ClaudePlanOptions } from './claude-plan.ts';
+import { GeminiPlan, type GeminiPlanOptions } from './gemini-plan.ts';
 import { Usage } from './usage.ts';
 import { PlanAccounts } from './plan-accounts.ts';
 import { Notifications } from './notifications.ts';
@@ -83,6 +84,7 @@ export interface EngineOptions {
   /** ChatGPT sign-in endpoints and callback port (tests point them at a fake OpenAI). */
   chatgpt?: ChatGptOptions;
   claude?: ClaudePlanOptions;
+  gemini?: GeminiPlanOptions;
   /**
    * Server mode (design §12): the login password (env ATLAS_PASSWORD). Without it the engine has no login and only
    * answers on a loopback host; it refuses to listen elsewhere.
@@ -156,6 +158,7 @@ export interface Engine {
   accounts: Accounts;
   chatgpt: ChatGpt;
   claude: ClaudePlan;
+  gemini: GeminiPlan;
   plans: PlanAccounts;
   notifications: Notifications;
   reads: ChatReads;
@@ -197,11 +200,13 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const reads = new ChatReads(db, bus, kanban);
   // Plan sign-ins (ChatGPT, Claude) need the keychain: a server's password store doesn't take them (#208).
   const planStore = opts.secrets?.lock ? undefined : opts.secrets;
-  const plans = new PlanAccounts(db, bus, planStore, notifications, opts.claude?.now ?? opts.chatgpt?.now);
+  const plans = new PlanAccounts(db, bus, planStore, notifications, opts.claude?.now ?? opts.chatgpt?.now ?? opts.gemini?.now);
   const chatgpt = new ChatGpt(bus, planStore, plans, opts.chatgpt);
   models.setChatGpt(chatgpt);
   const claude = new ClaudePlan(bus, planStore, env, plans, opts.claude);
   models.setClaude(claude);
+  const gemini = new GeminiPlan(bus, planStore, env, plans, opts.gemini);
+  models.setGemini(gemini);
   const usage = new Usage(db, bus);
   const memories = new Memories(db, bus);
   // Merge steps (#261) use the user's own gh login, with the login shell's PATH (shellEnv is made below, read when a step runs).
@@ -334,6 +339,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     accounts,
     chatgpt,
     claude,
+    gemini,
     plans,
     notifications,
     reads,
@@ -411,6 +417,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     accounts,
     chatgpt,
     claude,
+    gemini,
     plans,
     notifications,
     reads,
@@ -465,6 +472,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
       await bounded('stopping the local model server', local.shutdown());
       chatgpt.stop();
       claude.stop();
+      gemini.stop();
       step('stopping the network proxy');
       await bounded('stopping the network proxy', network.stop());
       step('closing the HTTP server');

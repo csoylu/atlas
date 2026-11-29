@@ -161,9 +161,10 @@ const SOURCE: Record<string, string> = {
   anthropic: 'Anthropic API',
   claude_plan: 'Claude plan',
   chatgpt: 'ChatGPT plan',
+  gemini: 'Gemini plan',
   openai_compat: 'Local',
 };
-const ORDER = ['claude_plan', 'chatgpt', 'anthropic', 'openai_compat'];
+const ORDER = ['claude_plan', 'chatgpt', 'gemini', 'anthropic', 'openai_compat'];
 
 /** Context fill at the latest answer, in percent of the answering model's window; null before the first answer. */
 export function contextPct(u: ChatUsage | null): number | null {
@@ -290,12 +291,14 @@ const SOURCES = [
   { key: 'anthropic', label: 'Anthropic API' },
   { key: 'claude_plan', label: 'Claude plan' },
   { key: 'chatgpt', label: 'ChatGPT plan' },
+  { key: 'gemini', label: 'Gemini plan' },
   { key: 'openai_compat', label: 'Local and other servers' },
 ] as const;
 const SOURCE_LABEL: Record<string, string> = {
   anthropic: 'Anthropic API',
   claude_plan: 'Claude plan',
   chatgpt: 'ChatGPT plan',
+  gemini: 'Gemini plan',
   openai_compat: 'Local / server',
 };
 

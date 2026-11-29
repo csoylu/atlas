@@ -39,10 +39,10 @@ export class SecretsUnavailable extends Error {}
 
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
 /**
- * Plan sign-in tokens (plan-accounts.ts): CLAUDE_TOKENS / CHATGPT_TOKENS for each provider's first subscription,
- * CLAUDE_TOKENS_<ID> / CHATGPT_TOKENS_<ID> for the others. Never in the engine env, the key list or the API.
+ * Plan sign-in tokens (plan-accounts.ts): CLAUDE_TOKENS / CHATGPT_TOKENS / GEMINI_TOKENS for each provider's first
+ * subscription, `<PROVIDER>_TOKENS_<ID>` for the others. Never in the engine env, the key list or the API.
  */
-export const isTokenEntry = (name: string) => /^(CLAUDE|CHATGPT)_TOKENS(_[A-Z0-9]+)?$/.test(name);
+export const isTokenEntry = (name: string) => /^(CLAUDE|CHATGPT|GEMINI)_TOKENS(_[A-Z0-9]+)?$/.test(name);
 /** Webhook tokens (#260, webhooks.ts): `hook:<id>`, a name no secret can have. Hidden from every output, given to no one. */
 export const isHookEntry = (name: string) => name.startsWith('hook:');
 /** Store entries that are not secrets of the Secrets list: plan sign-ins and webhook tokens. */
@@ -61,7 +61,7 @@ export function envWithSecrets(base: NodeJS.ProcessEnv, store?: SecretStore): No
 /** Values shorter than this are not hidden (they would match everywhere); the UI says so. */
 export const REDACT_MIN = 8;
 /** Never in an agent's shell, even when the engine's own environment has them (server mode). */
-const ENGINE_ONLY = ['ATLAS_PASSWORD', 'ATLAS_SECRETS_PASSWORD', 'ATLAS_CLAUDE_CLIENT_SECRET'];
+const ENGINE_ONLY = ['ATLAS_PASSWORD', 'ATLAS_SECRETS_PASSWORD', 'ATLAS_CLAUDE_CLIENT_SECRET', 'ATLAS_GEMINI_CLIENT_SECRET'];
 /** The keys the Claude plan provider reads from the environment (models.ts), whatever the models table says. */
 const MODEL_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
 

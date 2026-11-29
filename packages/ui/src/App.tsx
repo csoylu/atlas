@@ -19,6 +19,7 @@ import { Welcome } from './Profile.tsx';
 import { ChatView } from './ChatView.tsx';
 import { PlanWelcome } from './ChatGptSection.tsx';
 import { ClaudeWelcome } from './ClaudePlanSection.tsx';
+import { GeminiWelcome } from './GeminiSection.tsx';
 import { useTheme } from './theme.ts';
 import { SettingsView } from './SettingsView.tsx';
 import { UpdateBadge, UpdateDialog } from './UpdateDialog.tsx';
@@ -163,6 +164,7 @@ export function App() {
   const [chatsLoaded, setChatsLoaded] = useState(false);
   const [chatgpt, setChatgpt] = useState<ChatGptStatus | null>(null);
   const [claudeWelcome, setClaudeWelcome] = useState(false);
+  const [geminiWelcome, setGeminiWelcome] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const [inbox, setInbox] = useState<InboxData | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -285,6 +287,10 @@ export function App() {
           stream.push('claude', { type: 'claude', status: e.status });
           setClaudeWelcome(e.status.showWelcome);
           api.models().then(setModels, (err: Error) => setError(err.message));
+        } else if (e.type === 'gemini.updated') {
+          stream.push('gemini', { type: 'gemini', status: e.status });
+          setGeminiWelcome(e.status.showWelcome);
+          api.models().then(setModels, (err: Error) => setError(err.message));
         }
       },
       (up) => {
@@ -302,6 +308,7 @@ export function App() {
           api.secretsStatus().then(setSecretStatus, (e: Error) => setError(e.message));
           api.chatgpt().then(setChatgpt, (e: Error) => setError(e.message));
           api.claude().then((c) => setClaudeWelcome(c.showWelcome), (e: Error) => setError(e.message));
+          api.gemini().then((c) => setGeminiWelcome(c.showWelcome), (e: Error) => setError(e.message));
           api.models().then(setModels, (e: Error) => setError(e.message));
           api.chats().then((cs) => {
             setChats(cs);
@@ -998,6 +1005,7 @@ export function App() {
       ) : null}
       {settings?.userName && settings.userAbout && chatgpt?.showWelcome && <PlanWelcome onDone={() => api.updateChatgpt({ welcomed: true }).then(setChatgpt, fail)} />}
       {settings?.userName && settings.userAbout && claudeWelcome && !chatgpt?.showWelcome && <ClaudeWelcome onDone={() => api.updateClaude({ welcomed: true }).then((c) => setClaudeWelcome(c.showWelcome), fail)} />}
+      {settings?.userName && settings.userAbout && geminiWelcome && !chatgpt?.showWelcome && !claudeWelcome && <GeminiWelcome onDone={() => api.updateGemini({ welcomed: true }).then((c) => setGeminiWelcome(c.showWelcome), fail)} />}
     </div>
     </ProjectsCtx.Provider>
   );

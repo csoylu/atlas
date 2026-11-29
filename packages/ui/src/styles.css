@@ -54,10 +54,11 @@
   --scrim: rgba(0, 0, 0, 0.6);
   --siwc-bg: #ffffff;
   --siwc-ink: #0d0d0d;
-  /* Usage by source (Usage page chart): Claude API clay, Claude plan violet, ChatGPT green, local/other slate. */
+  /* Usage by source (Usage page chart): Claude API clay, Claude plan violet, ChatGPT green, Gemini blue, local/other slate. */
   --src-anthropic: #d9825c;
   --src-claude-plan: #a78bfa;
   --src-chatgpt: #34b088;
+  --src-gemini: #5c9ce6;
   --src-local: #8b939c;
 }
 :root[data-theme='light'] {
@@ -96,6 +97,7 @@
   --src-anthropic: #c8693f;
   --src-claude-plan: #7c5cd6;
   --src-chatgpt: #12936f;
+  --src-gemini: #3b74c4;
   --src-local: #7d8691;
 }
 /*
@@ -1185,6 +1187,7 @@ form .actions .btn, .nc-foot .btn, .wf-form-foot .btn, .profile-actions .btn { h
 .src-anthropic { background: var(--src-anthropic); }
 .src-claude_plan { background: var(--src-claude-plan); }
 .src-chatgpt { background: var(--src-chatgpt); }
+.src-gemini { background: var(--src-gemini); }
 .src-openai_compat { background: var(--src-local); }
 .usage-axis { position: relative; height: calc(var(--fs-small) * 1.3); font-size: var(--fs-small); line-height: var(--lh-tight); color: var(--faint); margin-top: -8px; }
 .usage-tick { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }

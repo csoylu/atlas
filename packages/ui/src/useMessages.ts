@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { BrowserSelection, BrowserTab, Doc, Folder, Memory, MemoryProposal, PanelTab, ClaudePlanStatus, LocalPull, LocalStatus, Message, Run, ToolCallTiming, VoiceStatus, WorkflowRun } from '@atlas/shared';
+import type { BrowserSelection, BrowserTab, Doc, Folder, Memory, MemoryProposal, PanelTab, ClaudePlanStatus, GeminiPlanStatus, LocalPull, LocalStatus, Message, Run, ToolCallTiming, VoiceStatus, WorkflowRun } from '@atlas/shared';
 
 /** Fan-out of live chat events to whichever card panel is listening. */
 export type LiveEvent =
@@ -17,6 +17,7 @@ export type LiveEvent =
   | { type: 'pull'; pull: LocalPull }
   | { type: 'usage' }
   | { type: 'claude'; status: ClaudePlanStatus }
+  | { type: 'gemini'; status: GeminiPlanStatus }
   | { type: 'doc'; doc: Doc }
   /** An artifact was deleted for good (#242; keys 'docs' and 'doc:<id>'). */
   | { type: 'docDeleted'; id: string }

@@ -77,7 +77,7 @@ export function PlanAccountList(props: {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [adding, setAdding] = useState(false);
-  const word = provider === 'claude_plan' ? 'Claude' : 'ChatGPT';
+  const word = provider === 'claude_plan' ? 'Claude' : provider === 'gemini' ? 'Gemini' : 'ChatGPT';
   const act = async (f: () => Promise<unknown>) => {
     try {
       await f();
