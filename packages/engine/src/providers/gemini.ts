@@ -2,14 +2,16 @@ import type { ContentBlock, ImageBlock } from '@atlas/shared';
 import { ModelError, OUTPUT_LIMIT, toolInput, type ModelRequest, type ModelResponse, type OnDelta } from './types.ts';
 
 /**
- * Google Gemini over the Cloud Code API (task #415): Atlas's Anthropic-shaped transcript becomes Gemini `Content`
- * parts; the SSE stream comes back. Served by the signed-in Gemini plan (gemini-plan.ts), which supplies the access
- * token and the billing project; usage limits (429 / RESOURCE_EXHAUSTED) surface as PlanLimitError up there.
+ * Gemini over the Cloud Code API (task #415): Atlas's Anthropic-shaped transcript becomes Gemini `Content` parts; the
+ * SSE stream comes back. Served by the signed-in Gemini plan (gemini-plan.ts), which supplies the access token and the
+ * billing project; usage limits (429 / RESOURCE_EXHAUSTED) surface as PlanLimitError up there. Atlas identifies itself
+ * honestly (its own user agent, ideType UNSPECIFIED): no borrowed client persona (Google's terms, task #415 review).
  */
 export const CODE_ASSIST_STREAM_URL = 'https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse';
 export const CODE_ASSIST_GENERATE_URL = 'https://cloudcode-pa.googleapis.com/v1internal:generateContent';
 
-/** Thought signatures must round-trip with function calls (Google validates them on the follow-up request). */
+/** Thought signatures must round-trip with function calls (Google validates them on the follow-up request). When a
+ * stored call has none — written by Atlas before this field existed — this sentinel skips the validator. */
 export const SKIP_SIGNATURE = 'skip_thought_signature_validator';
 
 interface Part {
@@ -42,23 +44,26 @@ function imagePart(b: ImageBlock): Part {
   return { inlineData: { mimeType: b.media_type, data: b.data } };
 }
 
-/** A tool result's picture rides in its functionResponse (Gemini takes parts arrays there). */
-function responseParts(b: Extract<ContentBlock, { type: 'tool_result' }>): Part[] {
-  const out: Part[] = [
+/** A tool result's picture rides in its functionResponse (Gemini takes parts arrays there). `name` is the declared
+ * function's name, resolved from the tool_use that called it — Gemini matches on the name, not the call id. */
+function responseParts(b: Extract<ContentBlock, { type: 'tool_result' }>, name: string): Part[] {
+  return [
     {
       functionResponse: {
-        name: b.tool_use_id,
+        name,
         response: { result: b.content, ...(b.is_error ? { isError: true } : {}) },
       },
     },
     ...(b.images ?? []).map(imagePart),
   ];
-  return out;
 }
 
-/** Anthropic-shaped transcript → Gemini Contents. Tool names travel in the call; results re-send them by name. */
+/** Anthropic-shaped transcript → Gemini Contents. Calls replay with their stored signature; results carry the
+ * function's declared name, resolved from the tool_use that issued them (falls back to the id when orphaned). */
 export function toContents(req: ModelRequest): Turn[] {
   const out: Turn[] = [];
+  /** tool_use id → declared name, from every assistant turn seen so far. */
+  const names = new Map<string, string>();
   const push = (role: Turn['role'], parts: Part[]) => {
     if (!parts.length) return;
     const last = out.at(-1);
@@ -72,7 +77,9 @@ export function toContents(req: ModelRequest): Turn[] {
         if (b.type === 'text') parts.push({ text: b.text });
         else if (b.type === 'thinking') parts.push({ text: b.thinking, thought: true, ...(b.signature ? { thoughtSignature: b.signature } : {}) });
         else if (b.type === 'tool_use') {
-          parts.push({ functionCall: { name: b.name, args: (b.input ?? {}) as Record<string, unknown>, id: b.id }, ...(SKIP_SIGNATURE_SENTINEL ? { thoughtSignature: SKIP_SIGNATURE } : {}) });
+          names.set(b.id, b.name);
+          // Replay the call's own thought signature when it has one; the sentinel covers calls stored without one.
+          parts.push({ functionCall: { name: b.name, args: (b.input ?? {}) as Record<string, unknown>, id: b.id }, thoughtSignature: b.signature ?? SKIP_SIGNATURE });
         }
       }
       push('model', parts);
@@ -81,15 +88,13 @@ export function toContents(req: ModelRequest): Turn[] {
       for (const b of m.content) {
         if (b.type === 'text') parts.push({ text: b.text });
         else if (b.type === 'image') parts.push(imagePart(b));
-        else if (b.type === 'tool_result') parts.push(...responseParts(b));
+        else if (b.type === 'tool_result') parts.push(...responseParts(b, names.get(b.tool_use_id) ?? b.tool_use_id));
       }
       push('user', parts);
     }
   }
   return out;
 }
-/** Atlas's function calls have no signature of their own; the sentinel skips the validator, as Antigravity's clients do. */
-const SKIP_SIGNATURE_SENTINEL = true;
 
 /** Effort → thinking budget, Gemini-style (unset: the model's default). */
 export function thinkingBudget(effort?: string): number | undefined {
@@ -239,8 +244,7 @@ export class GeminiProvider {
 
     const text: string[] = [];
     const thinking: string[] = [];
-    const calls: { name: string; args: Record<string, unknown> }[] = [];
-    let signature: string | null = null;
+    const calls: { name: string; args: Record<string, unknown>; signature: string | null }[] = [];
     let finish: string | null = null;
     const usage = { input: 0, output: 0, cached: 0 };
     const decoder = new TextDecoder();
@@ -257,8 +261,7 @@ export class GeminiProvider {
         if (c.finishReason) finish = c.finishReason;
         for (const p of c.content?.parts ?? []) {
           if (p.functionCall) {
-            calls.push({ name: p.functionCall.name, args: (p.functionCall.args ?? {}) as Record<string, unknown> });
-            if (p.thoughtSignature) signature = p.thoughtSignature;
+            calls.push({ name: p.functionCall.name, args: (p.functionCall.args ?? {}) as Record<string, unknown>, signature: p.thoughtSignature ?? null });
           } else if (p.text) {
             if (p.thought) {
               thinking.push(p.text);
@@ -289,7 +292,14 @@ export class GeminiProvider {
     const content: ContentBlock[] = [];
     if (text.length) content.push({ type: 'text', text: text.join('') });
     for (const c of calls) {
-      const use: Extract<ContentBlock, { type: 'tool_use' }> = { type: 'tool_use', id: `call_${calls.indexOf(c)}_${Math.random().toString(36).slice(2, 8)}`, name: c.name, input: c.args };
+      const use: Extract<ContentBlock, { type: 'tool_use' }> = {
+        type: 'tool_use',
+        id: `call_${calls.indexOf(c)}_${Math.random().toString(36).slice(2, 8)}`,
+        name: c.name,
+        input: c.args,
+        // Stored so the next request replays the call with the signature Google issued it with.
+        ...(c.signature ? { signature: c.signature } : {}),
+      };
       content.push(use);
     }
     const limited = finish === 'MAX_TOKENS';

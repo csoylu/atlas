@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { GeminiPlanStatus } from '@atlas/shared';
 import { startEngine, type Engine } from './index.ts';
 import { CODE_ASSIST_API } from './gemini-plan.ts';
-import { geminiLimitUntil, toContents, requestBody, thinkingBudget } from './providers/gemini.ts';
+import { geminiLimitUntil, toContents, requestBody, thinkingBudget, SKIP_SIGNATURE } from './providers/gemini.ts';
 
 const CLIENT_ID = 'atlas-test-client.apps.googleusercontent.com';
 const CLIENT_SECRET = 'atlas-test-secret';
@@ -274,9 +274,13 @@ describe('Gemini provider translation (pure)', () => {
     expect(turns).toHaveLength(3);
     expect(turns[0]).toEqual({ role: 'user', parts: [{ text: 'hello' }] });
     expect(turns[1]!.role).toBe('model');
-    const call = turns[1]!.parts.find((p) => p.functionCall)!.functionCall!;
-    expect(call.name).toBe('read_file');
+    const callPart = turns[1]!.parts.find((p) => p.functionCall)!;
+    expect(callPart.functionCall!.name).toBe('read_file');
+    // A stored call without a signature replays with the sentinel; thinking replays with its own.
+    expect(callPart.thoughtSignature).toBe(SKIP_SIGNATURE);
     expect(turns[1]!.parts.some((p) => p.thought && p.text === 'hmm' && p.thoughtSignature === 'sig1')).toBe(true);
+    // The result addresses the function by its declared name, not the generated call id.
+    expect(turns[2]!.parts[0]!.functionResponse!.name).toBe('read_file');
     expect(turns[2]!.parts[0]!.functionResponse!.response!.result).toBe('file body');
   });
 

@@ -251,7 +251,7 @@ export const ContentBlock = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
   z.object({ type: z.literal('thinking'), thinking: z.string(), signature: z.string() }),
   z.object({ type: z.literal('redacted_thinking'), data: z.string() }),
-  z.object({ type: z.literal('tool_use'), id: z.string(), name: z.string(), input: z.unknown() }),
+  z.object({ type: z.literal('tool_use'), id: z.string(), name: z.string(), input: z.unknown(), /** Gemini: the call's thought signature, replayed with the call (task #415). */ signature: z.string().optional() }),
   z.object({
     type: z.literal('tool_result'),
     tool_use_id: z.string(),

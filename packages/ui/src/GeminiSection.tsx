@@ -58,7 +58,7 @@ export function GeminiSection(props: { stream: MessageStream; keyStore: string |
         <p>
           Sign in with one or more Gemini subscriptions (Google AI Pro / Ultra) using OAuth. Connect one Google OAuth
           client first (the « Connection settings » below links to where) — then every Google account signs in with one
-          click, and none of your passwords or conversations ever reach Atlas.
+          click, and none of your passwords or conversations ever reach Atlas. Your plan's terms govern this use.
         </p>
       </header>
       {!s ? null : !s.available ? (

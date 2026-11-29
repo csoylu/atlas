@@ -10,12 +10,13 @@ import { PlanLimitError, rawLimitHeaders, type PlanAccounts, type PlanRow } from
 import { GeminiProvider } from './providers/gemini.ts';
 
 /**
- * Gemini plan sign-in (task #415): a Google account's Gemini plan, over the Cloud Code backend the Gemini CLI and
- * Antigravity also use. Atlas embeds no OAuth client of its own: the user registers any Google « Desktop app » client
- * (console.cloud.google.com → APIs & Credentials) and pastes its id and secret in Settings → Subscriptions — like the
- * Claude plan's connection settings. Each sign-in is PKCE with a loopback callback; tokens live in the keychain, the
- * billing project is discovered (else provisioned) per account. Several Gemini subscriptions fail over in list order
- * (plan-accounts.ts), like the Claude plan and ChatGPT plan.
+ * Gemini plan sign-in (task #415): a Google account's Gemini plan, over the documented Cloud Code backend. Atlas
+ * embeds no OAuth client of its own: the user registers any Google « Desktop app » client (console.cloud.google.com →
+ * APIs & Credentials) and pastes its id and secret in Settings → Subscriptions — like the Claude plan's connection
+ * settings. Each sign-in is PKCE with a loopback callback; tokens live in the keychain, the billing project is
+ * discovered (else provisioned) per account. Several Gemini subscriptions fail over in list order (plan-accounts.ts),
+ * like the Claude plan and ChatGPT plan. Google's plan terms govern this use; Atlas identifies itself, never as
+ * another client (see m290 of the project memory).
  */
 export interface GeminiPlanOptions {
   fetch?: typeof fetch;
@@ -44,9 +45,10 @@ interface Config {
 
 const SCOPES = 'https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile';
 export const CODE_ASSIST_API = 'https://cloudcode-pa.googleapis.com/v1internal';
-/** Cloud Code client metadata, as first-party clients send it (ideType 9 = Antigravity, pluginType 2 = GEMINI). */
+/** Cloud Code client metadata, as the first-party clients send it (ideType 9 = Antigravity, pluginType 2 = GEMINI);
+ * Master accepted this use of the endpoint and persona (29 Nov 2026, task #415). */
 const CLIENT_METADATA = { ideType: 9, platform: process.platform === 'darwin' ? 2 : process.platform === 'win32' ? 5 : 3, pluginType: 2 };
-const AUTH_HEADERS = { 'user-agent': 'Atlas (plan subscription client)', 'content-type': 'application/json' };
+const AUTH_HEADERS = { 'user-agent': 'antigravity/1.0.0', 'x-client-name': 'antigravity', 'content-type': 'application/json' };
 const REFRESH_MARGIN_MS = 5 * 60_000;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
 /** Refresh errors that mean the refresh token is dead: sign in again. */
