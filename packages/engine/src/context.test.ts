@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ContentBlock, Message } from '@atlas/shared';
-import { buildMessages, COMPACT_AT, compactBudget, compactedView, opening, otherLead, SUMMARY_ROOM, summaryAsk, degrade, estimateTokens, INTERRUPTED, measuredSize, needsTurn, pairServerTools, pickCut, pickPrune, pruneMessages, serverToolProblem, SUMMARY_LEAD, TODO_LEAD } from './context.ts';
+import { buildMessages, COMPACT_AT, compactBudget, compactedView, opening, otherLead, SUMMARY_ROOM, summaryAsk, degrade, estimateTokens, INTERRUPTED, measuredSize, needsTurn, pairServerTools, pickCut, pickPrune, pruneMessages, sendable, serverToolProblem, toolUseLast, SUMMARY_LEAD, TODO_LEAD } from './context.ts';
 
 let seq = 0;
 const m = (role: 'user' | 'assistant', content: ContentBlock[], contextUpto: number | null = null) => ({
@@ -340,7 +340,8 @@ describe('provider web search pairs (#144)', () => {
     ];
     const view = compactedView(msgs, 'earlier work', 0);
     expect(JSON.stringify(view)).not.toContain('server_tool_use');
-    expect(view.at(-2)!.content).toEqual([thinking, use('a'), { type: 'text', text: '(searched the web: {"query":"q s"})' }]);
+    // The search made text goes before the call: text after a tool_use is refused as prefill (#439).
+    expect(view.at(-2)!.content).toEqual([thinking, { type: 'text', text: '(searched the web: {"query":"q s"})' }, use('a')]);
     expect(view.at(-1)!.content.map((b) => b.type)).toEqual(['tool_result', 'text', 'text']);
     expect(serverToolProblem(view)).toBeNull();
     // Unrepaired, it stops with where it is instead of a 400.
@@ -392,5 +393,77 @@ describe('provider web search pairs (#144)', () => {
     const view = compactedView(msgs, null, null);
     expect(serverToolProblem(view)).toBeNull();
     expect(view[1]!.content).toEqual(answer); // exactly as stored (the provider drops only Atlas's origin field)
+  });
+});
+
+describe('tool calls end the answer (#439)', () => {
+  const thinking: ContentBlock = { type: 'thinking', thinking: 'hm', signature: 'sig' };
+  const fetch: ContentBlock = { type: 'tool_use', id: 'f', name: 'web_fetch', input: { url: 'https://ex.com' } };
+  const search: ContentBlock = { type: 'server_tool_use', id: 'srv', name: 'web_search', input: { query: 'q' } };
+  const found: ContentBlock = { type: 'web_search_tool_result', tool_use_id: 'srv', content: [{ type: 'web_search_result', url: 'https://ex.com/s', title: 'Ex', encrypted_content: 'e' }] };
+  const searched: ContentBlock = { type: 'text', text: '(searched the web: {"query":"q"})' };
+  /** Datinel #426's stored shape: [thinking, text, tool_use, server_tool_use with no result], its tool_result, « continue ». */
+  function shape426() {
+    seq = 0;
+    return [
+      m('user', t('look into it')),
+      m('assistant', [thinking, { type: 'text', text: 'Fetching.' }, fetch, search], 1),
+      m('user', [{ type: 'tool_result', tool_use_id: 'f', content: 'page' }]),
+      m('user', t('continue')),
+    ];
+  }
+  const endsWithCalls = (view: { role: string; content: ContentBlock[] }[]) =>
+    view.filter((x) => x.role === 'assistant' && x.content.some((b) => b.type === 'tool_use')).every((x) => x.content.at(-1)!.type === 'tool_use');
+
+  it('the turn view: the search made text goes before the tool_use, which ends the answer', () => {
+    const view = compactedView(shape426(), null, null);
+    expect(view[1]!.content).toEqual([thinking, { type: 'text', text: 'Fetching.' }, searched, fetch]);
+    expect(view[2]!.content[0]).toEqual({ type: 'tool_result', tool_use_id: 'f', content: 'page' });
+    expect(serverToolProblem(view)).toBeNull();
+    expect(shape426()[1]!.content.at(-1)).toEqual(search); // the transcript is not edited
+  });
+
+  it('the degraded view ends every answer with its calls, at every budget', () => {
+    const view = compactedView(shape426(), null, null);
+    for (let budget = 0; budget < estimateTokens(view) + 10; budget += 5) {
+      const out = degrade(view, budget, 0);
+      expect(endsWithCalls(out), `budget ${budget}`).toBe(true);
+      expect(serverToolProblem(out), `budget ${budget}`).toBeNull();
+    }
+    // An unanswered search degrade() made text after the call (the view handed to it was not yet fixed) moves too.
+    const raw = [{ role: 'user' as const, content: t('go') }, { role: 'assistant' as const, content: [fetch, search] }, { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'f', content: 'x' }] }];
+    expect(degrade(raw, 1e6, 0)[1]!.content).toEqual([searched, fetch]);
+  });
+
+  it('the summary request (view + instruction): same order', () => {
+    const view = buildMessages(shape426());
+    const out = sendable([...view, { role: 'user', content: t('[Atlas: context compaction] summarize') }]);
+    expect(out[1]!.content).toEqual([thinking, { type: 'text', text: 'Fetching.' }, searched, fetch]);
+    expect(out.at(-1)!.role).toBe('user');
+  });
+
+  it('moves only text: thinking and an answered search pair stay; several calls keep their order', () => {
+    const answer: ContentBlock[] = [thinking, fetch, thinking, search, found, { type: 'text', text: 'a' }, { ...fetch, id: 'g' }, { type: 'text', text: 'b' }];
+    expect(toolUseLast([{ role: 'assistant', content: answer }])[0]!.content).toEqual([
+      thinking, { type: 'text', text: 'a' }, { type: 'text', text: 'b' }, fetch, thinking, search, found, { ...fetch, id: 'g' },
+    ]);
+  });
+
+  it('leaves answers with no call, or already ending with their calls, as they are', () => {
+    const view = [
+      { role: 'user' as const, content: t('go') },
+      { role: 'assistant' as const, content: [thinking, { type: 'text' as const, text: 'no call' }] },
+      { role: 'user' as const, content: t('and?') },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'calling' }, fetch] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'f', content: 'x' }] },
+    ];
+    const out = toolUseLast(view);
+    expect(out).toEqual(view);
+    out.forEach((x, i) => expect(x).toBe(view[i])); // no copy when nothing moves
+  });
+
+  it('keeps a paused search in the last answer (pause_turn, #395) as is', () => {
+    const paused = [{ role: 'user' as const, content: t('go') }, { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Searching.' }, search] }];
+    expect(sendable(paused)).toEqual(paused);
   });
 });
