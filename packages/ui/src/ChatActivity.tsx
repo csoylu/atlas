@@ -1,6 +1,6 @@
 import { useStepWanted } from './quoteFlash.ts';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { KIND_WORD, type Message, type ToolCallTiming, type parseDocRef } from '@atlas/shared';
+import { KIND_WORD, type Exchange, type Message, type ToolCallTiming, type parseDocRef } from '@atlas/shared';
 import { useArtifactState } from './artifacts.ts';
 import { ChatRow, PathObject, RowIconSvg, RowMeta } from './ChatRow.tsx';
 import { isDangerous, todoList, type Artifact } from './cardModal.ts';
@@ -14,6 +14,7 @@ import { duration, type ToolOutcome } from './toolRows.ts';
 import { SecretText, hiddenPill } from './SecretMarks.tsx';
 import type { MessageStream } from './useMessages.ts';
 import { KindIcon } from './Viewer.tsx';
+import { SentBack, SentLine, useExchanges } from './AgentMessages.tsx';
 
 /** A document part to show in the panel (CardPanel's MessageRef). */
 type DocRef = NonNullable<ReturnType<typeof parseDocRef>>;
@@ -41,10 +42,19 @@ export function Turn(props: {
   const failedEnd = props.last && !props.live ? endedOnFailure(segments) : null;
   const now = useNow(props.live);
   const at = props.messages[0]?.at;
+  // A reply that went back as an agent message's answer (#441): « ↳ Sent back … » under its last text.
+  const xv = useExchanges();
+  const sentBack = new Map<string, Exchange>();
+  if (xv)
+    for (const m of props.messages) {
+      const x = xv.answer(m.seq);
+      const last = x && segments.filter((s) => s.kind === 'text' && s.key.startsWith(m.id + ':')).at(-1);
+      if (x && last) sentBack.set(keyOf(last), x);
+    }
   return (
     <TurnContext.Provider value={ctx}>
       {segments.map((s) => (
-        <SegmentView key={keyOf(s)} s={s} {...props} now={now} at={at} failedEnd={failedEnd} />
+        <SegmentView key={keyOf(s)} s={s} {...props} now={now} at={at} failedEnd={failedEnd} sentBack={sentBack.get(keyOf(s))} />
       ))}
     </TurnContext.Provider>
   );
@@ -55,9 +65,17 @@ export const TurnContext = createContext<DetailContext>({ renderText: (t) => t }
 
 const keyOf = (s: Segment) => (s.kind === 'text' || s.kind === 'group' ? s.key : s.step.id);
 
-function SegmentView(p: Parameters<typeof Turn>[0] & { s: Segment; now: number; at?: string; failedEnd: Step | null }) {
+function SegmentView(p: Parameters<typeof Turn>[0] & { s: Segment; now: number; at?: string; failedEnd: Step | null; sentBack?: Exchange }) {
   const { s } = p;
+  if (s.kind === 'text' && p.sentBack)
+    return (
+      <div className="amsg-reply" data-amsg={`reply-${p.sentBack.id}`}>
+        {p.renderText(s.text, s.key)}
+        <SentBack x={p.sentBack} />
+      </div>
+    );
   if (s.kind === 'text') return <>{p.renderText(s.text, s.key)}</>;
+  if (s.kind === 'pin' && s.pin === 'msg') return <SentLine step={s.step} />;
   if (s.kind === 'group') return <StepsGroup steps={s.steps} timings={p.timings} now={p.now} at={s.steps[0]!.at} failedEnd={p.failedEnd} live={!!s.live} />;
   const plan = s.kind === 'pin' && s.pin === 'plan';
   const row = <StepRow step={s.step} timing={p.timings.get(s.step.id)} now={p.now} at={s.step.at} defaultOpen={plan} plan={plan} />;

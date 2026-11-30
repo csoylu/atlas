@@ -4,7 +4,7 @@ import { MdCode, NoFileLinks } from './FileRefs.tsx';
 import { AgentFace } from './AgentFace.tsx';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { USER, isPaneLine, opensInTab, paneLabel, parseDocRef, stallText, type Agent, type Card, type Message, type Model, type PaneSees, type Run, type Timeline, type ToolCallTiming } from '@atlas/shared';
+import { USER, isPaneLine, parseExchangeReply, opensInTab, paneLabel, parseDocRef, stallText, type Agent, type Card, type Message, type Model, type PaneSees, type Run, type Timeline, type ToolCallTiming } from '@atlas/shared';
 import { EyeIcon, PaneEye } from './PaneEye.tsx';
 import { api } from './api.ts';
 import { useMinute } from './useMinute.ts';
@@ -43,6 +43,7 @@ import { RewindConfirm, RewindIcon, RewindNote, useRewind, type Rewind } from '.
 import { clearPoint, distribute, isMemoryNote, memoryRow, messageRow, timelineRows, type SysRow } from './sysRows.ts';
 import { parseSlash, slashKey, slashMatches, type SlashName } from './slashCommands.ts';
 import { SystemRow } from './SystemRow.tsx';
+import { AnswerCard, ExchangeContext, ReceivedCard, useExchangeView } from './AgentMessages.tsx';
 import { focusSeqFor, groupForSeq } from './memoryView.ts';
 import { NO_DRAFT, addDelta, draftMarkdown, rehypeCaret, useThrottledDraft, type Draft } from './streamDraft.ts';
 import { EmptyState } from './Kit.tsx';
@@ -96,6 +97,7 @@ export function useCardConversation(card: Card, stream: MessageStream, onError: 
     });
     const offRun = stream.listen(card.id, (e) => {
       if (e.type === 'toolcall') setTimings((t) => new Map(t).set(e.call.toolUseId, e.call));
+      if (e.type === 'exchange') void reloadTimeline();
       if (e.type !== 'run') return;
       const key = e.run.id + ':' + e.run.status;
       if (lastRun.current !== key) void reloadTimeline();
@@ -423,6 +425,9 @@ export function Activity(props: {
     const at = m ? { seq: m.seq, block: Number(key.slice(cut + 1)), who: m.author } : undefined;
     return <TextBlock key={key} text={t} cardLinks={cardLinks} qb={at} marks={at ? quote.marks(at.seq, at.block) : undefined} />;
   };
+  // Messages between agents (#441): their cards, linked to each other through the engine's exchanges.
+  const listRoot = useMemo(() => ({ get current() { return listBox.current?.parentElement ?? null; } }), []);
+  const exchanges = useExchangeView({ chatId: card.id, exchanges: timeline.exchanges, messages, root: listRoot, cards: cardLinks, renderText });
   const renderTurn = (ms: Message[], live: boolean, last: boolean) => (
     <Turn messages={ms} results={results} timings={timings} live={live} last={last} stream={props.stream} renderText={renderText} onOpenArtifact={props.onOpenRef} cards={cardLinks} cardId={card.id} />
   );
@@ -479,7 +484,7 @@ export function Activity(props: {
     />
   );
   return (
-    <>
+    <ExchangeContext.Provider value={exchanges}>
       <span ref={listBox} hidden />
       {messages.length === 0 && !asking && <EmptyState className="center" title={props.empty} />}
       {fold > 0 && shown.length === 0 && !draft && !asking && <EmptyState className="center" title="Context cleared" />}
@@ -491,6 +496,13 @@ export function Activity(props: {
         const merged = memRows.get(i);
         if (merged === null) return <Fragment key={m.id}>{after}</Fragment>;
         const event = merged ?? messageRow(m, card.assignee);
+        if (event?.exchange)
+          return (
+            <Fragment key={m.id}>
+              <ReceivedCard message={m} prefix={event.exchange} receiver={card.assignee} />
+              {after}
+            </Fragment>
+          );
         if (event)
           return (
             <Fragment key={m.id}>
@@ -586,7 +598,7 @@ export function Activity(props: {
       )}
       <div ref={end} />
       {props.comments && <QuoteLayer root={quote.root} resolve={quote.resolve} comments={props.comments} within={quote.root} />}
-    </>
+    </ExchangeContext.Provider>
   );
 }
 
@@ -613,7 +625,11 @@ function DraftView({ segments, cardLinks }: { segments: Segment[]; cardLinks?: C
 function SystemMessage({ message: m, landed, cards, onOpenCard }: { message: Message; landed?: boolean; cards?: CardLinks; onOpenCard?(id: string): void }) {
   const text = m.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ');
   const r = parseReport(text);
-  if (!r) return <SysNote text={text} onOpenCard={onOpenCard} />;
+  if (!r) {
+    // The answer to a message this agent sent (#441).
+    const reply = parseExchangeReply(text);
+    return reply ? <AnswerCard message={m} reply={reply} /> : <SysNote text={text} onOpenCard={onOpenCard} />;
+  }
   const done = r.verb === 'finished';
   const id = cards?.card?.(r.card)?.id;
   const outcome = done ? r.summary || 'done' : r.verb;

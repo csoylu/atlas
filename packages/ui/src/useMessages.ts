@@ -11,6 +11,8 @@ export type LiveEvent =
   | { type: 'toolcall'; call: ToolCallTiming }
   /** A rewind hid messages, or its undo brought them back: reload the conversation. */
   | { type: 'rewound' }
+  /** A message between agents this chat sent or received was sent, answered or read (#441, key: the card id). */
+  | { type: 'exchange' }
   /** Library folders changed (key 'folders'). */
   | { type: 'folders'; folders: Folder[] }
   | { type: 'local'; status: LocalStatus }

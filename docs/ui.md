@@ -53,7 +53,7 @@ messages or the composer, the modal or panel off-screen, uncaught page errors, a
   checks an engine you started instead (outside the sandbox: a copy of the live data on Master's Mac).
 - **Seeded vs live data.** The seed has 4 agents, one chat of ~30 mixed messages (prose, list, table, code, a long unbroken
   word), 9 tasks in every column (short and very long titles, one long brief), 5 documents (markdown, html, diagram, link,
-  one in a folder), 4 memories. What it lacks against the live app: hundreds of tasks and chats, real long titles and
+  one in a folder), 4 memories, and messages between agents (#441: paris's task asks zurich, answered, and munih, waiting, and gets a task message from munih's task; screens `chat-amsg`, `chat-amsg-in`). What it lacks against the live app: hundreds of tasks and chats, real long titles and
   messages, other projects (ui-check adds its own « Datinel » fixture), real model names and plan accounts, schedules and
   workflows' history. So a screen's overflow with a very long real title, or a list that scrolls only at 300 rows, can
   pass here and fail live. The seed's own fixtures and every check are the same in both; ask Master for a run with

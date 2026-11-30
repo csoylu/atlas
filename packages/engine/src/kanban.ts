@@ -22,6 +22,7 @@ import {
   parseComment,
   parseQuote,
   stripExchangePrefix,
+  currentToolName,
 } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
@@ -1046,7 +1047,7 @@ export class Kanban {
       .all(from.conversation_id, r.from_agent, r.at) as { content: string }[];
     for (const m of calls)
       for (const b of JSON.parse(m.content) as ContentBlock[]) {
-        if (b.type !== 'tool_use' || used.has(b.id) || (b.name !== 'agent_message' && b.name !== 'task_message')) continue;
+        if (b.type !== 'tool_use' || used.has(b.id) || (b.name !== 'agent_message' && currentToolName(b.name) !== 'task_message')) continue;
         const i = (b.input ?? {}) as { text?: unknown };
         if (typeof i.text === 'string' && i.text.trim() === words) return b.id;
       }
