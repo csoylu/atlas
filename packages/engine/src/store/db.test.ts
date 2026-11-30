@@ -366,3 +366,36 @@ describe('store', () => {
     never.close();
   });
 });
+
+describe('0076 agent message exchanges (#441)', () => {
+  it('gives answered rows their outcome, and failed ones the stored error, from the note in the sender chat', () => {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), 'migrations');
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+    db.pragma('foreign_keys = OFF');
+    for (const f of readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f) && f < '0076').sort()) {
+      db.exec(readFileSync(join(dir, f), 'utf8'));
+      db.prepare('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)').run(f, 'x');
+    }
+    db.prepare("INSERT INTO conversations (id, kind) VALUES ('k', 'chat')").run();
+    db.prepare("INSERT INTO cards (id, title, status, conversation_id, created_by, created_at, updated_at) VALUES ('c', 't', 'done', 'k', 'user', 'x', 'x')").run();
+    const note = (seq: number, text: string) =>
+      db.prepare("INSERT INTO messages (id, conversation_id, seq, role, author, content, at) VALUES (?, 'k', ?, 'user', 'system', ?, 'x')").run('m' + seq, seq, JSON.stringify([{ type: 'text', text }]));
+    note(1, 'reply from @munih: Port 4317.');
+    note(2, '@munih could not answer: its run failed: fake: script exhausted.');
+    note(3, '@munih could not answer: the conversation your message went to was deleted.');
+    const row = db.prepare("INSERT INTO agent_messages (from_agent, from_card, to_agent, to_card, message_id, seq, at, replied_at, reply_seq) VALUES ('atlas', 'c', 'munih', 'd', 'x', 1, 'x', ?, ?)");
+    row.run('y', 1);
+    row.run('y', 2);
+    row.run('y', 3);
+    row.run(null, null);
+    expect(migrate(db)[0]).toBe('0076_agent_message_exchanges.sql');
+    expect(db.prepare('SELECT kind, outcome, error FROM agent_messages ORDER BY id').all()).toEqual([
+      { kind: 'agent', outcome: 'answered', error: null },
+      { kind: 'agent', outcome: 'failed', error: 'its run failed: fake: script exhausted' },
+      { kind: 'agent', outcome: 'gone', error: null },
+      { kind: 'agent', outcome: null, error: null },
+    ]);
+    db.close();
+  });
+});

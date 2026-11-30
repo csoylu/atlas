@@ -20,6 +20,8 @@ export interface TeamToolContext {
   source?: Source | null;
   /** Get the card's agent to read a new message (chat run, or next turn of a running one). */
   deliver(cardId: string): void;
+  /** The tool call's id: a message to another agent is linked to its line in this chat (#441). */
+  toolUseId?: string;
 }
 
 const memoryId = z.union([z.string(), z.number().int()]).describe('e.g. m12');
@@ -138,7 +140,7 @@ export const TEAM_TOOLS = {
     run: ({ id: ref, text }, ctx) => {
       const id = ctx.kanban.reach(ctx.agentId, ctx.cardId, ctx.kanban.resolve(ref)).id;
       if (id === ctx.cardId) throw new Error('that is your own task: just answer here');
-      ctx.kanban.appendMessage(id, 'user', ctx.agentId, [{ type: 'text', text: `[from @${ctx.agentId}, task ${ctx.kanban.ref(ctx.cardId)}] ${text}` }]);
+      ctx.kanban.sendTaskMessage(ctx.agentId, ctx.cardId, id, text, ctx.toolUseId ?? null);
       ctx.deliver(id);
       return `message posted on ${ctx.kanban.ref(id)}`;
     },
@@ -151,7 +153,7 @@ export const TEAM_TOOLS = {
     run: ({ agent, text }, ctx) => {
       const to = agent.replace(/^@/, '');
       ctx.kanban.reachAgent(ctx.agentId, ctx.cardId, to);
-      const target = ctx.kanban.sendAgentMessage(ctx.agentId, ctx.cardId, to, text);
+      const target = ctx.kanban.sendAgentMessage(ctx.agentId, ctx.cardId, to, text, ctx.toolUseId ?? null);
       ctx.deliver(target.id);
       return `message sent to @${to} (${target.board === 'direct' ? 'its main chat' : `its task ${ctx.kanban.ref(target.id)}`}); its answer will come back here`;
     },

@@ -842,6 +842,7 @@ export class Runner {
                 workCard,
                 source: { conversationId: card.conversationId, seq: reply.seq },
                 deliver: (id) => this.deliver(id),
+                toolUseId: u.id,
               });
               // The agent's own memory change: its tool result already says so, no [memory] note for it. (runTeamTool is
               // synchronous, so nothing else changed memory in between.)
