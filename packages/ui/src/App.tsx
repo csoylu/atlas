@@ -228,6 +228,7 @@ export function App() {
         else if (e.type === 'run.updated') stream.push(e.run.cardId, { type: 'run', run: e.run });
         else if (e.type === 'toolcall.updated') stream.push(e.cardId, { type: 'toolcall', call: e.call });
         else if (e.type === 'conversation.rewound') stream.push(e.conversationId, { type: 'rewound' });
+        else if (e.type === 'exchange.updated') for (const id of e.cardIds) stream.push(id, { type: 'exchange' });
         else if (e.type === 'folders.updated') stream.push('folders', { type: 'folders', folders: e.folders });
         else if (e.type === 'document.updated') {
           stream.push('doc:' + e.doc.id, { type: 'doc', doc: e.doc });

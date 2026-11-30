@@ -31,6 +31,14 @@ export function ChatRow(props: {
   under?: (open: boolean) => ReactNode;
   className?: string;
   title?: string;
+  /** Right after the verb (#441: a message card's sender, face and place). */
+  lead?: ReactNode;
+  /** Under the body, inside the fold (#441: what became of a message). */
+  foot?: ReactNode;
+  /** A state tag on the line, before the time, in the text font (#441: a message's Waiting / Answered / Read). */
+  tag?: ReactNode;
+  /** The jump target name of a message card (#441, data-amsg). */
+  anchor?: string;
 }) {
   // Opening is Master's choice (#382: nothing opens or closes a row by itself), except forceOpen.
   const [open, setOpen] = useState(props.defaultOpen ?? props.forceOpen ?? false);
@@ -47,7 +55,7 @@ export function ChatRow(props: {
   const toggle = () => expandable && setOpen((o) => !o);
   const cls = ['chat-row', 'tone-' + (props.tone ?? 'plain'), open && expandable && 'open', props.running && 'running', props.nested && 'nested', props.className];
   return (
-    <div className={cls.filter(Boolean).join(' ')}>
+    <div className={cls.filter(Boolean).join(' ')} data-amsg={props.anchor}>
       <div
         className={'chat-row-line' + (expandable ? ' expandable' : '')}
         role={expandable ? 'button' : undefined}
@@ -65,9 +73,11 @@ export function ChatRow(props: {
       >
         <span className="chat-row-icon">{props.running ? <span className="step-sq" role="img" aria-label="running" /> : props.icon}</span>
         <span className="chat-row-verb">{props.verb}</span>
+        {props.lead}
         {props.object !== undefined && props.object !== '' && <span className={'chat-row-obj' + (props.mono ? ' mono' : '')}>{props.object}</span>}
         <span className="chat-row-rest">{props.rest}</span>
         {props.meta && <span className="chat-row-meta">{props.meta}</span>}
+        {props.tag}
         {props.at && <span className="chat-row-time">{rowTime(props.at)}</span>}
         <span className="chat-row-chev" aria-hidden>
           {expandable ? '›' : ''}
@@ -80,6 +90,7 @@ export function ChatRow(props: {
             <div className="chat-row-body" id={id}>
               {props.children}
             </div>
+            {props.foot}
           </div>
         </div>
       )}
@@ -153,6 +164,8 @@ const PATHS: Record<RowIcon, string> = {
   rewind: 'M3 3.5v3h3 M3.4 6.5A5 5 0 1 1 3.8 10',
   compress: 'M8 2.5v4M6 4.5l2 2 2-2 M8 13.5v-4M6 11.5l2-2 2 2 M3 8h10',
   trash: 'M2.8 4.4h10.4M6.4 2.4h3.2l.8 2H5.6zM4.4 4.4l.6 8.8h6l.6-8.8M6.8 6.8v4M9.2 6.8v4',
+  send: 'M13.5 2.5 2.5 7l4.5 2 2 4.5z M7 9l2.5-2.5',
+  back: 'M4 3v5.5a2 2 0 0 0 2 2h7 M10.5 8l2.5 2.5-2.5 2.5',
   wrench: 'M10.2 2.6a3 3 0 0 0-3.4 4L2.9 10.5a1.3 1.3 0 0 0 1.8 1.8l3.9-3.9a3 3 0 0 0 4-3.4l-1.8 1.8-1.6-.4-.4-1.6z',
 };
 

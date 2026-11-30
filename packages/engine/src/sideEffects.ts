@@ -171,7 +171,7 @@ export class SideEffects {
           else left.push(`${e.label} was ${c ? 'reopened' : 'deleted'} since, so it was left as it is`);
         }
         if (u.messageId) this.db.prepare('UPDATE messages SET rewind_id = NULL WHERE id = ? AND rewind_id = ?').run(u.messageId, rewindId);
-        if (u.agentMessage) this.db.prepare('UPDATE agent_messages SET replied_at = NULL, reply_delivered_at = NULL, reply_seq = NULL WHERE id = ?').run(u.agentMessage);
+        if (u.agentMessage) this.db.prepare('UPDATE agent_messages SET replied_at = NULL, reply_delivered_at = NULL, reply_seq = NULL, outcome = NULL, error = NULL WHERE id = ?').run(u.agentMessage);
         if (u.memory) {
           if (this.memories.get(u.memory).status === 'archived') this.memories.update(u.memory, { status: 'active' }, USER);
           else left.push(`${e.label} was changed since, so it was left as it is`);

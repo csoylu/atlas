@@ -499,7 +499,7 @@ export function createApi(deps: {
   /** What the chat shows between messages (#66): unfinished runs, rewinds in effect, where the context summary ends. */
   app.get('/api/cards/:id/timeline', (req, res) => {
     const id = req.params.id;
-    const timeline: Timeline = { runs: runner.endedRuns(id), rewinds: rewinds.events(id), summary: runner.summaryOf(id), clears: slash.events(id) };
+    const timeline: Timeline = { runs: runner.endedRuns(id), rewinds: rewinds.events(id), summary: runner.summaryOf(id), clears: slash.events(id), exchanges: kanban.exchanges(id) };
     res.json(timeline);
   });
   /**

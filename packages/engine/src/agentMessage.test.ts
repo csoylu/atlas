@@ -133,4 +133,77 @@ describe('agent_message', () => {
     expect(texts(e, chat.id)[0]).toBe('system: @munih could not answer: its run failed: fake: script of @munih exhausted.');
     expect(e.runner.runs(target.id).map((r) => r.status)).toEqual(['failed']); // tried once, no retry loop
   });
+
+  it('lists the exchange in both chats (#441): the call, the places, the state, the answer on both sides', async () => {
+    const call: ContentBlock = { type: 'tool_use', id: 't_ask', name: 'agent_message', input: { agent: 'munih', text: 'Which port?' } };
+    const fake = new AgentFake({ atlas: [[call], text('Asked.'), text('Thanks.')], munih: [text('Port 4317.')] });
+    const e = await setup(fake);
+    e.agents.create({ id: 'munih', modelId: 'sonnet' });
+    const asker = e.kanban.create({ title: 'UI', assignee: 'atlas', status: 'done' }, 'user');
+    const events: string[][] = [];
+    e.bus.on((ev) => ev.type === 'exchange.updated' && events.push(ev.cardIds));
+    e.kanban.appendMessage(asker.id, 'user', 'user', text('ask munih'));
+    e.runner.wake(asker.id);
+    await until(() => e.kanban.pendingAgentMessages().length === 0 && !e.runner.current(asker.id) && fake.scripts.atlas!.length === 0, 'reply read by atlas');
+    const main = e.kanban.mainChat('munih');
+    const [x] = e.kanban.exchanges(asker.id);
+    const answer = e.kanban.messages(main.id).find((m) => m.role === 'assistant')!;
+    const note = e.kanban.messages(asker.id).find((m) => m.author === 'system')!;
+    expect(x).toMatchObject({
+      kind: 'agent',
+      from: 'atlas',
+      to: 'munih',
+      fromPlace: { cardId: asker.id, label: e.kanban.ref(asker.id), title: 'UI' },
+      toPlace: { cardId: main.id, label: 'main chat', title: null },
+      toolUseId: 't_ask',
+      seq: 1,
+      state: 'answered',
+      error: null,
+      answerSeq: answer.seq,
+      replySeq: note.seq,
+    });
+    expect(x!.doneAt).toEqual(expect.any(String));
+    // The receiver's chat lists the same exchange.
+    expect(e.kanban.exchanges(main.id)).toEqual([x]);
+    // Both chats were told when it was sent and when it was answered.
+    expect(events.filter((c) => c.includes(asker.id) && c.includes(main.id)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a failed answer keeps its error; an old row (no tool_use_id) finds its call by its words', async () => {
+    const e = await setup(new AgentFake({}), { dispatch: false });
+    e.agents.create({ id: 'munih', modelId: 'sonnet' });
+    const chat = e.kanban.mainChat('atlas');
+    e.kanban.appendMessage(chat.id, 'assistant', 'atlas', [{ type: 'tool_use', id: 't_old', name: 'agent_message', input: { agent: '@munih', text: 'hello?' } }]);
+    e.kanban.sendAgentMessage('atlas', chat.id, 'munih', 'hello?');
+    const [row] = e.kanban.pendingAgentMessages();
+    e.kanban.replyAgentMessage(row!.id, '@munih could not answer: its run failed: boom.', { state: 'failed', error: 'its run failed: boom' });
+    expect(e.kanban.exchanges(chat.id)[0]).toMatchObject({ toolUseId: 't_old', state: 'failed', error: 'its run failed: boom', fromPlace: { label: 'main chat' }, answerSeq: null });
+  });
+
+  it('task_message (#441): « main chat » instead of a raw id, an exchange that turns read with the first reply that saw it', async () => {
+    const e = await setup(new AgentFake({}), { dispatch: false });
+    e.agents.create({ id: 'munih', modelId: 'sonnet' });
+    const chat = e.kanban.mainChat('atlas');
+    const work = e.kanban.create({ title: 'API', assignee: 'munih', status: 'running' }, 'user');
+    const ctx = { kanban: e.kanban, agentId: 'atlas', cardId: chat.id, deliver: () => {}, toolUseId: 't_tm' } as unknown as TeamToolContext;
+    expect(runTeamTool('task_message', { id: e.kanban.ref(work.id), text: 'Check the port.' }, ctx)).toEqual({ output: `message posted on ${e.kanban.ref(work.id)}`, isError: false });
+    expect(e.kanban.messages(work.id).at(-1)).toMatchObject({ author: 'atlas', content: text('[from @atlas, main chat] Check the port.') });
+    const seq = e.kanban.messages(work.id).at(-1)!.seq;
+    expect(e.kanban.exchanges(chat.id)).toEqual([
+      expect.objectContaining({ kind: 'task', toolUseId: 't_tm', state: 'unread', doneAt: null, fromPlace: { cardId: chat.id, label: 'main chat', title: null }, toPlace: { cardId: work.id, label: e.kanban.ref(work.id), title: 'API' } }),
+    ]);
+    // Never pending: nobody is woken until it answers.
+    expect(e.kanban.pendingAgentMessages()).toEqual([]);
+    // A reply that didn't have it in view doesn't read it; the first that did does.
+    e.kanban.appendMessage(work.id, 'assistant', 'munih', text('busy'), seq - 1);
+    expect(e.kanban.exchanges(work.id)[0]!.state).toBe('unread');
+    const events: string[][] = [];
+    e.bus.on((ev) => ev.type === 'exchange.updated' && events.push(ev.cardIds));
+    const read = e.kanban.appendMessage(work.id, 'assistant', 'munih', text('On it.'), seq);
+    expect(e.kanban.exchanges(work.id)[0]).toMatchObject({ state: 'read', doneAt: read.at });
+    expect(events).toEqual([[work.id, chat.id]]);
+    e.kanban.appendMessage(work.id, 'assistant', 'munih', text('Done.'), seq + 2);
+    expect(events).toHaveLength(1); // read once
+  });
 });
+

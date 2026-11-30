@@ -145,6 +145,38 @@ const tasks: [string, string, string, string][] = [
 ];
 for (const [title, status, body, assignee] of tasks) await call('POST', '/cards', { title, status, body, ...(assignee ? { assignee } : {}) });
 
+// Messages between agents (#441): paris's task asks zurich (answered) and munih (waiting), and gets a task message
+// from munih's task (read). The screens chat-amsg (paris's task: the sent lines, the answer, the received card) and
+// chat-amsg-in (zurich's chat: the received card and « Sent back ») show them.
+{
+  const all = engine.kanban.list();
+  const byTitle = (t: string) => all.find((c) => c.title.startsWith(t))!;
+  const mock = byTitle('Mockup for the Workspaces');
+  const fix = byTitle('Fix the sidebar scroll');
+  const k = engine.kanban;
+  const use = (id: string, name: string, input: unknown): ContentBlock => ({ type: 'tool_use', id, name, input });
+  const result = (id: string, content: string): ContentBlock => ({ type: 'tool_result', tool_use_id: id, content });
+  k.appendMessage(mock.id, 'user', 'user', text('Make the mockup for the Workspaces settings page: the three states.'));
+  const ask = 'Which sandbox states can the Workspaces page show today?\n\nI need the exact list before I draw the three states: **ok**, **unavailable**, and what a change pending looks like.';
+  k.appendMessage(mock.id, 'assistant', 'paris', [...text('I check the states with zurich first.'), use('tu_amsg_ask', 'agent_message', { agent: 'zurich', text: ask })]);
+  k.appendMessage(mock.id, 'user', 'tool', [result('tu_amsg_ask', 'message sent to @zurich (its main chat); its answer will come back here')]);
+  const zchat = k.sendAgentMessage('paris', mock.id, 'zurich', ask, 'tu_amsg_ask');
+  const answer = 'Three states today: **ok** (the sandbox runs), **unavailable** (no Seatbelt or bwrap: commands are refused), and **change pending** (a new network level waits for the next run). Nothing else is reachable from the UI.';
+  k.appendMessage(zchat.id, 'assistant', 'zurich', text(answer));
+  const row = k.pendingAgentMessages().find((m) => m.toCard === zchat.id)!;
+  k.replyAgentMessage(row.id, `reply from @zurich: ${answer}`);
+  const fixRef = k.ref(fix.id);
+  const note = 'The sidebar fix changes the settings nav height on phones: keep the Workspaces page header to one row.';
+  k.appendMessage(fix.id, 'assistant', 'munih', [use('tu_amsg_note', 'task_message', { id: k.ref(mock.id), text: note })]);
+  k.appendMessage(fix.id, 'user', 'tool', [result('tu_amsg_note', `message posted on ${k.ref(mock.id)}`)]);
+  k.sendTaskMessage('munih', fix.id, mock.id, note, 'tu_amsg_note');
+  const seen = k.messages(mock.id).at(-1)!.seq;
+  const q = 'Does the phone nav keep the page title in one row, or does it wrap under the tabs?';
+  k.appendMessage(mock.id, 'assistant', 'paris', [...text(`Noted for ${fixRef}: the header stays one row. One more check with munih.`), use('tu_amsg_q', 'agent_message', { agent: 'munih', text: q })], seen);
+  k.appendMessage(mock.id, 'user', 'tool', [result('tu_amsg_q', 'message sent to @munih (its main chat); its answer will come back here')]);
+  k.sendAgentMessage('paris', mock.id, 'munih', q, 'tu_amsg_q');
+}
+
 // Documents of every kind (the Library lists, the panel opens them).
 const docs: [string, 'markdown' | 'html' | 'diagram' | 'url', string][] = [
   // A short title: the composer's eye chip (#305) shows it and shrinks to « Release… » at 390 px, which the label check reads as wrong.

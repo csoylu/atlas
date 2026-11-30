@@ -13,6 +13,7 @@ export * from './pane.ts';
 export * from './browser.ts';
 export * from './files.ts';
 export * from './plainText.ts';
+export * from './exchanges.ts';
 import { TaskFile } from './files.ts';
 import type { BrowserSelection, BrowserTab } from './browser.ts';
 import { PaneSees } from './pane.ts';
@@ -421,6 +422,45 @@ export interface Timeline {
   summary: { uptoSeq: number; text: string; byUser?: boolean } | null;
   /** /clear points in effect, oldest first. Absent from engines before #99. */
   clears?: ClearEvent[];
+  /** Messages between agents this chat sent or received (#441), oldest first. Absent from engines before #441. */
+  exchanges?: Exchange[];
+}
+
+/** Where a message between agents was written from or went to: a task (« #12 ») or a direct chat (« main chat »). */
+export interface ExchangePlace {
+  cardId: string;
+  /** « #12 » or « main chat ». */
+  label: string;
+  /** The task's title; null for a chat. */
+  title: string | null;
+}
+/**
+ * A message between agents (#441), from its agent_messages row: agent_message (`kind` 'agent', its answer goes back to the
+ * sender) or task_message ('task', one-way). The chat links the message, the sender's call and the answer by it.
+ * States: 'waiting', 'answered', 'failed' (`error`), 'gone' (the receiver's chat was deleted) for 'agent';
+ * 'unread', 'read' (the receiver's first reply that had it in view) for 'task'.
+ */
+export interface Exchange {
+  id: number;
+  kind: 'agent' | 'task';
+  from: string;
+  to: string;
+  /** null: that chat was deleted. */
+  fromPlace: ExchangePlace | null;
+  toPlace: ExchangePlace | null;
+  at: string;
+  /** The sender's tool call (its line in the sender's chat); null when it can't be found (older rows). */
+  toolUseId: string | null;
+  /** The message's seq in the receiver's chat. */
+  seq: number;
+  state: 'waiting' | 'answered' | 'failed' | 'gone' | 'unread' | 'read';
+  error: string | null;
+  /** When it was answered, failed or read. */
+  doneAt: string | null;
+  /** The receiver's reply that went back as the answer (its seq in the receiver's chat). */
+  answerSeq: number | null;
+  /** The answer's note in the sender's chat (its seq there). */
+  replySeq: number | null;
 }
 /** A /clear in effect (#99): the agent forgets every message with seq ≤ uptoSeq; the chat folds them behind the row. */
 export interface ClearEvent {
@@ -1218,6 +1258,8 @@ export type ServerEvent =
   | { type: 'message.appended'; message: Message }
   /** Messages were hidden by a rewind or brought back by its undo: reload the conversation. */
   | { type: 'conversation.rewound'; cardId: string; conversationId: string }
+  /** A message between agents was sent, answered or read (#441): these chats reload their exchanges. */
+  | { type: 'exchange.updated'; cardIds: string[] }
   | { type: 'run.updated'; run: Run }
   | { type: 'run.delta'; runId: string; conversationId: string; text: string }
   /** Thinking text as the model streams it (#80): shown live above the reply, not spoken. */

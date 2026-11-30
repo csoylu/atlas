@@ -14,7 +14,7 @@ import { priorityName } from './priority.ts';
 export type RowIcon =
   | 'read' | 'write' | 'edit' | 'search' | 'folder' | 'term' | 'bg' | 'stop' | 'globe' | 'link' | 'card' | 'cardp' | 'msg'
   | 'board' | 'canvas' | 'panel' | 'mem' | 'todo' | 'clock' | 'think' | 'check' | 'x' | 'alert' | 'hand' | 'inbox'
-  | 'history' | 'wrench' | 'play' | 'rewind' | 'compress' | 'trash';
+  | 'history' | 'wrench' | 'play' | 'rewind' | 'compress' | 'trash' | 'send' | 'back';
 
 /** A piece of the faint, tabular meta slot: plain text, a status pill, or a +/− line count. */
 export type Meta = { text: string } | { pill: 'ok' | 'bad' | 'warn'; text: string } | { add: number; del: number };

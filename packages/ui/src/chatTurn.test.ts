@@ -19,6 +19,12 @@ const ok = (content: string): ToolOutcome => ({ content, isError: false });
 const kinds = (s: Segment[]) => s.map((x) => (x.kind === 'group' ? `group(${x.steps.length})` : x.kind === 'pin' ? `pin:${x.pin}` : x.kind));
 
 describe('groupTurn', () => {
+  it('takes a sent message out of the steps box as its own line (#441); a failed send stays a step', () => {
+    const ms = [msg([use('a', 'read_file', { path: 'x' }), use('b', 'grep', { pattern: 'y' }), use('m', 'agent_message', { agent: 'paris', text: 'hi' }), use('c', 'shell', { command: 'ls' }), use('t', 'card_message', { id: '#3', text: 'yo' }), use('f', 'task_message', { id: '#4', text: 'no' })])];
+    const res = new Map([['a', ok('1|x')], ['b', ok('x')], ['m', ok('message sent to @paris (its main chat); its answer will come back here')], ['c', ok('exit 0')], ['t', ok('message posted on #3')], ['f', { content: 'task #4 not found', isError: true }]]);
+    expect(kinds(groupTurn(ms, res, { live: false }))).toEqual(['group(2)', 'pin:msg', 'step', 'pin:msg', 'step']);
+  });
+
   it('keeps old canvas_* calls and an old panel_open({ canvas }) as plain steps, never an artifact chip (#342)', () => {
     const ms = [msg([use('a', 'canvas_write', { id: 'cv_1' }), use('b', 'canvas_read', { id: 'cv_1' }), use('c', 'panel_open', { canvas: 'cv_1' })])];
     const res = new Map([['a', ok('canvas cv_1 is now v2 with 1 node')], ['b', ok('{}')], ['c', ok('opened canvas')]]);

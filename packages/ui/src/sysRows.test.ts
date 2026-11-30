@@ -53,7 +53,16 @@ describe('messageRow', () => {
     const r = messageRow(msg('user', 'atlas', '[from @atlas, card #58] The **reusable** row is in.\n\nDetails here.'), 'atlas')!;
     expect(r).toMatchObject({ icon: 'msg', tone: 'acc', verb: 'Message from', ref: '#58', object: '@atlas', rest: 'The reusable row is in.' });
     expect(r.body).toEqual({ kind: 'markdown', text: 'The **reusable** row is in.\n\nDetails here.' });
-    expect(messageRow(msg('user', 'scout', '[from @scout, card c_0a1b2c3d] hi'), null)).toMatchObject({ ref: 'c_0a1b2c3d', object: '@scout' });
+    expect(messageRow(msg('user', 'scout', '[from @scout, card c_0a1b2c3d] hi'), null)).toMatchObject({ object: '@scout', exchange: { kind: 'task', from: 'scout', where: 'c_0a1b2c3d', text: 'hi' } });
+  });
+
+  it('every stored prefix of a message between agents is a message card (#441): old and new task_message, agent_message', () => {
+    expect(messageRow(msg('user', 'atlas', '[from @atlas, task #439] hi'), 'munih')!.exchange).toEqual({ kind: 'task', from: 'atlas', where: '#439', text: 'hi' });
+    expect(messageRow(msg('user', 'atlas', '[from @atlas, task c_9a9ec867] hi'), 'munih')!.exchange).toEqual({ kind: 'task', from: 'atlas', where: 'c_9a9ec867', text: 'hi' });
+    expect(messageRow(msg('user', 'atlas', '[from @atlas, main chat] hi'), 'munih')!.exchange).toEqual({ kind: 'task', from: 'atlas', where: 'main chat', text: 'hi' });
+    const a = messageRow(msg('user', 'paris', '[message from @paris (task #440); your answer is sent back to them] Do you know one?'), 'atlas')!;
+    expect(a).toMatchObject({ ref: '#440', rest: 'Do you know one?', exchange: { kind: 'agent', from: 'paris', where: '#440', text: 'Do you know one?' } });
+    expect(messageRow(msg('user', 'zurich', '[message from @zurich (main chat); your answer is sent back to them] green?'), 'atlas')!.exchange).toMatchObject({ kind: 'agent', where: 'main chat' });
   });
 
   it('a scheduled run: the prompt, and when', () => {

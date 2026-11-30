@@ -1590,6 +1590,64 @@ a.task-note:focus-visible { outline: 2px solid var(--accent); outline-offset: 1p
 .row-stack-ic.rowic-x { color: var(--neg-ink); }
 .chat-row.steps > .chat-row-line .chat-row-icon { width: auto; }
 .chat-row.steps > .chat-row-line .chat-row-rest { color: var(--text); }
+/* ── Messages between agents (#441, design #440): a message card, its answer, the sender's own line ── */
+/* One card for both kinds (task_message, agent_message). It reuses .chat-row (line, fold, body, chevron) and .badge.
+   Received messages and answers sit on --raised, like Master's own bubble: words written TO this agent. */
+.chat-row.amsg { background: var(--raised); border-color: var(--line-2); container-type: inline-size; }
+.chat-row.amsg > .chat-row-line { gap: 8px; overflow: hidden; }
+.chat-row.amsg > .chat-row-line .chat-row-icon { color: var(--accent); }
+.chat-row.amsg.tone-bad > .chat-row-line .chat-row-icon { color: var(--neg-ink); }
+/* « From [face] atlas · main chat »: who first, then where from (a #ref or « main chat », never a c_ id). */
+.amsg-who { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--text); font-weight: var(--fw-medium); white-space: nowrap; }
+.amsg-who .dot-avatar { width: 18px; height: 18px; }
+.amsg-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.amsg-where .chat-row-ref { font-weight: var(--fw-medium); }
+/* The preview only shows when the card is folded to its line. */
+.chat-row.amsg.open > .chat-row-line .chat-row-rest { visibility: hidden; }
+.chat-row.amsg > .chat-row-line .badge { flex: none; }
+.chat-row.amsg > .chat-row-line .badge svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.chat-row.amsg > .chat-row-fold > div > .chat-row-body { padding: 10px 14px 12px 36px; }
+/* The words, as markdown, folded after 6 lines with « Show all ». */
+.amsg-text { font-size: var(--fs-base); line-height: var(--lh-long); overflow-wrap: anywhere; }
+.amsg-text.folded { max-height: calc(6 * 1.8em); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent); mask-image: linear-gradient(to bottom, #000 62%, transparent); }
+.amsg-more { margin-top: 6px; }
+/* « ↑ Re: your message … » on an answer: one line, back to the message it answers. */
+.amsg-re { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; margin: 0 0 8px; padding: 0 0 8px; border: 0; border-bottom: 1px solid var(--line); background: none; font: inherit; font-size: var(--fs-small); color: var(--muted); text-align: left; cursor: pointer; }
+.amsg-re > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amsg-re b { color: var(--text); font-weight: var(--fw-medium); }
+.amsg-re:hover > span { color: var(--text); }
+.amsg-re:focus-visible, .amsg-jump:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The foot: where the answer went (or why there is none), with a jump to it. */
+.amsg-foot { display: flex; align-items: flex-start; gap: 8px; min-height: 36px; padding: 6px var(--row-pad-x) 6px 36px; border-top: 1px solid var(--line); font-size: var(--fs-small); line-height: var(--lh-normal); color: var(--muted); }
+.amsg-foot .row-ic { flex: none; margin: 2px 0 0 -25px; width: 15px; height: 15px; }
+.amsg-foot > span { flex: 1 1 auto; min-width: 0; }
+.amsg-foot.ok .row-ic { color: var(--st-green); }
+.amsg-foot.bad { color: var(--neg-ink); }
+.amsg-foot .chat-row-ref { font-size: var(--fs-small); }
+.amsg-jump { margin-left: auto; background: none; border: 0; padding: 0; font: inherit; color: var(--accent); font-weight: var(--fw-medium); cursor: pointer; white-space: nowrap; }
+.amsg-jump:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* The sender's own line (« To [face] atlas »): in its turn, between its steps, folded like a step. */
+.chat-row.amsg.out { background: none; border-color: var(--line); }
+.msg-body > .amsg-reply + .chat-row, .msg-body > .chat-row + .amsg-reply { margin-top: 8px; }
+/* Under the receiver's reply: the text that went back as the answer. */
+.amsg-sent { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: var(--fs-small); color: var(--muted); }
+.amsg-sent .row-ic { width: 15px; height: 15px; color: var(--st-green); }
+/* A jump lands here: a short flash (none with Reduce motion, the rule at the end). */
+.amsg-flash { animation: x-flash var(--t-loop) var(--ease); }
+/* A narrow card (a phone, a task panel, a narrow window): the line drops the preview; the place is the one to shorten. */
+@container (max-width: 440px) {
+  .chat-row.amsg > .chat-row-line .chat-row-rest { display: none; }
+  .chat-row.amsg > .chat-row-line .amsg-where { flex: 1 1 auto; }
+  .chat-row.amsg > .chat-row-fold > div > .chat-row-body { padding-left: 14px; }
+  .amsg-foot { padding-left: 34px; flex-wrap: wrap; row-gap: 2px; }
+  .amsg-foot > span { flex-basis: 100%; }
+  .amsg-jump { margin-left: 0; }
+}
+/* A phone-narrow card: the state tag keeps its icon and colour only (the words in its title and aria). */
+@container (max-width: 360px) {
+  .chat-row.amsg > .chat-row-line .badge .amsg-bl, .chat-row.amsg .amsg-bt { display: none; }
+  .chat-row.amsg > .chat-row-line .badge { padding: 0 6px; }
+}
 .chat-row.steps > .chat-row-fold > div > .chat-row-body { padding: 4px 4px 6px; }
 .steps-tl { display: flex; flex-direction: column; }
 .chat-row.nested { --row-h: 28px; --tl-w: 1px; position: relative; border: 0; border-radius: 0; }

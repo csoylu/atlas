@@ -1,4 +1,4 @@
-import { RESUME_KICK, TRIAGE_KICK, USER, WORK_KICK, type ClearEvent, type EndedRun, type FileChange, type Message, type RewindEvent, type SideEffect, type Timeline } from '@atlas/shared';
+import { parseExchangePrefix, RESUME_KICK, TRIAGE_KICK, USER, WORK_KICK, type ClearEvent, type ExchangePrefix, type EndedRun, type FileChange, type Message, type RewindEvent, type SideEffect, type Timeline } from '@atlas/shared';
 import type { RowTone } from './chatRow.ts';
 import { outcomeLine, REWOUND } from './rewindText.ts';
 import type { RowIcon } from './toolRows.ts';
@@ -29,6 +29,8 @@ export interface SysRow {
   open?: boolean;
   /** A quiet row (#143): no border, small type. */
   quiet?: boolean;
+  /** A message from another agent (#441): the chat draws it as a message card (AgentMessages.tsx), not as this row. */
+  exchange?: ExchangePrefix;
 }
 
 /** One memory in a « N memories changed » row (#143). */
@@ -63,7 +65,6 @@ const quoted = (s: string) => `“${s}”`;
 
 /** The engine's note that memory changed mid-conversation (memory.ts memoryDeltaNote). */
 const MEMORY_NOTE = '[memory] ';
-const FROM = /^\[from @([\w.-]+), (?:card|task) (#\d+|c_[0-9a-f]{8})\]\s*([\s\S]*)$/;
 const SCHEDULE = /\n\n— from (?:schedule|workflow) (\S+?), ([\s\S]*?)\.?\s*$/;
 
 /**
@@ -88,11 +89,11 @@ export function messageRow(m: Message, assignee: string | null): SysRow | null {
     const prompt = s ? text.slice(0, s.index) : text;
     return { ...base, icon: 'clock', tone: 'acc', verb: 'Scheduled run', object: cut(plain(prompt), 120), rest: s?.[2], body: { kind: 'markdown', text: prompt } };
   }
-  // Another agent wrote on this card (card_message).
-  const f = FROM.exec(text);
-  if (!f) return null;
-  const [, from, card, said] = f as unknown as [string, string, string, string];
-  return { ...base, icon: 'msg', tone: 'acc', verb: 'Message from', ref: card, object: `@${from}`, rest: cut(plain(said), 160), body: { kind: 'markdown', text: said } };
+  // Another agent wrote here (task_message, agent_message; every stored form of their prefix, #441).
+  const x = parseExchangePrefix(text);
+  if (!x) return null;
+  const ref = x.where.startsWith('#') ? x.where : undefined;
+  return { ...base, icon: 'msg', tone: 'acc', verb: 'Message from', ref, object: `@${x.from}`, rest: cut(plain(x.text), 160), body: { kind: 'markdown', text: x.text }, exchange: x };
 }
 
 /** The engine's [memory] note (memory.ts memoryDeltaNote). */

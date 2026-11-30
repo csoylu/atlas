@@ -14,11 +14,15 @@ import {
   type Card,
   type CardStatus,
   type ContentBlock,
+  type Exchange,
+  type ExchangePlace,
   type Message,
   type PaneSees,
   type TodoItem,
   parseComment,
   parseQuote,
+  stripExchangePrefix,
+  currentToolName,
 } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
@@ -82,6 +86,10 @@ interface AgentMessageRow {
   replied_at: string | null;
   reply_seq: number | null;
   reply_delivered_at: string | null;
+  kind: 'agent' | 'task';
+  tool_use_id: string | null;
+  outcome: 'answered' | 'failed' | 'gone' | null;
+  error: string | null;
 }
 /** An agent_message on its way: waiting for the target's answer (repliedAt null), or for the sender to read it. */
 export interface AgentMessage {
@@ -840,9 +848,21 @@ export class Kanban {
   }
 
   private emitMessage(id: string, card: Card): Message {
-    const message = toMessage(this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow);
+    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as MessageRow & { context_upto: number | null };
+    const message = toMessage(row);
     this.bus.emit({ type: 'message.appended', message });
     if (card.board === 'direct') this.emit(card.id);
+    // The receiver's first reply that had a task message in view reads it (#441): the sender's chat shows « Read ».
+    if (row.role === 'assistant' && row.context_upto) {
+      const read = this.db
+        .prepare(
+          `SELECT DISTINCT a.from_card FROM agent_messages a WHERE a.kind = 'task' AND a.to_card = ? AND a.to_agent = ? AND a.seq <= ?
+             AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = ? AND m.role = 'assistant' AND m.author = a.to_agent
+               AND m.seq > a.seq AND m.seq < ? AND m.context_upto >= a.seq AND m.rewind_id IS NULL)`,
+        )
+        .all(card.id, row.author, row.context_upto, row.conversation_id, row.seq) as { from_card: string }[];
+      if (read.length) this.emitExchange([card.id, ...read.map((r) => r.from_card)]);
+    }
     return message;
   }
 
@@ -906,28 +926,137 @@ export class Kanban {
    * wakes the target until it has answered, even after a restart (deliverAgentMessages). `fromCard`: the sender's
    * conversation, where the answer goes.
    */
-  sendAgentMessage(from: string, fromCard: string, to: string, text: string): Card {
+  sendAgentMessage(from: string, fromCard: string, to: string, text: string, toolUseId: string | null = null): Card {
     if (to === from) throw new InvalidError('that is you: you cannot send a message to yourself');
     if (!text.trim()) throw new InvalidError('empty message: give a text');
     const source = this.get(fromCard);
     const target = this.agentInbox(to, source.projectId);
-    const where = source.board === 'direct' ? 'main chat' : `task ${this.ref(fromCard)}`;
-    const content: ContentBlock[] = [{ type: 'text', text: `[message from @${from} (${where}); your answer is sent back to them] ${text}` }];
+    const content: ContentBlock[] = [{ type: 'text', text: `[message from @${from} (${this.placeOf(source)}); your answer is sent back to them] ${text}` }];
+    this.postExchange('agent', from, fromCard, target, content, toolUseId);
+    return target;
+  }
+
+  /**
+   * task_message: an agent's message in another task's chat, one-way (its agent replies there). Recorded as an exchange
+   * (#441) so both chats show it as a card with its state; it is never pending (nobody is woken until it answers).
+   */
+  sendTaskMessage(from: string, fromCard: string, toCard: string, text: string, toolUseId: string | null = null): void {
+    const source = this.get(fromCard);
+    const target = this.get(toCard);
+    const content: ContentBlock[] = [{ type: 'text', text: `[from @${from}, ${this.placeOf(source)}] ${text}` }];
+    this.postExchange('task', from, fromCard, target, content, toolUseId);
+  }
+
+  /** « task #12 », or « main chat » for a direct chat (never its raw c_ id, #441). */
+  private placeOf(card: Card): string {
+    return card.board === 'direct' ? 'main chat' : `task ${this.ref(card.id)}`;
+  }
+
+  /** The message in the target's chat and its agent_messages row, in one transaction; both chats are told. */
+  private postExchange(kind: 'agent' | 'task', from: string, fromCard: string, target: Card, content: ContentBlock[], toolUseId: string | null): void {
     let messageId = '';
     this.tx(() => {
       messageId = this.insertMessage(target, 'user', from, content, null);
       const { seq } = this.db.prepare('SELECT seq FROM messages WHERE id = ?').get(messageId) as { seq: number };
+      const now = new Date().toISOString();
       this.db
-        .prepare('INSERT INTO agent_messages (from_agent, from_card, to_agent, to_card, message_id, seq, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(from, fromCard, to, target.id, messageId, seq, new Date().toISOString());
+        .prepare('INSERT INTO agent_messages (from_agent, from_card, to_agent, to_card, message_id, seq, at, kind, tool_use_id, reply_delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(from, fromCard, target.assignee ?? '', target.id, messageId, seq, now, kind, toolUseId, kind === 'task' ? now : null);
     });
     this.emitMessage(messageId, target);
-    return target;
+    this.emitExchange([fromCard, target.id]);
+  }
+
+  private emitExchange(cardIds: string[]): void {
+    this.bus.emit({ type: 'exchange.updated', cardIds: [...new Set(cardIds)] });
+  }
+
+  /**
+   * The messages between agents a chat sent or received (#441), oldest first, with what became of each: the UI shows
+   * them as cards linked to their answers. Rows from before #441 have no tool_use_id: the sender's call is found by its
+   * words. The answer that went back is the receiver's last reply with text before the answer was taken (answerTo).
+   */
+  exchanges(cardId: string): Exchange[] {
+    const rows = this.db.prepare('SELECT * FROM agent_messages WHERE from_card = ? OR to_card = ? ORDER BY id').all(cardId, cardId) as AgentMessageRow[];
+    if (!rows.length) return [];
+    const places = new Map<string, ExchangePlace | null>();
+    const place = (id: string) => {
+      if (!places.has(id)) {
+        const c = this.db.prepare('SELECT id, number, board, title FROM cards WHERE id = ?').get(id) as { id: string; number: number | null; board: string; title: string } | undefined;
+        places.set(id, c ? (c.board === 'direct' ? { cardId: id, label: 'main chat', title: null } : { cardId: id, label: cardRef(c), title: c.title }) : null);
+      }
+      return places.get(id)!;
+    };
+    const convo = (id: string) => (this.db.prepare('SELECT conversation_id FROM cards WHERE id = ?').get(id) as { conversation_id: string } | undefined)?.conversation_id;
+    const usedCalls = new Set(rows.flatMap((r) => (r.tool_use_id ? [r.tool_use_id] : [])));
+    return rows.map((r): Exchange => {
+      const to = convo(r.to_card);
+      let state: Exchange['state'];
+      let doneAt: string | null = null;
+      let answerSeq: number | null = null;
+      if (r.kind === 'task') {
+        const read = to
+          ? (this.db
+              .prepare("SELECT at FROM messages WHERE conversation_id = ? AND role = 'assistant' AND author = ? AND seq > ? AND context_upto >= ? AND rewind_id IS NULL ORDER BY seq LIMIT 1")
+              .get(to, r.to_agent, r.seq, r.seq) as { at: string } | undefined)
+          : undefined;
+        state = read ? 'read' : 'unread';
+        doneAt = read?.at ?? null;
+      } else {
+        state = !r.replied_at ? 'waiting' : (r.outcome ?? 'gone');
+        doneAt = r.replied_at;
+        if (state === 'answered' && to) {
+          const replies = this.db
+            .prepare("SELECT seq, content FROM messages WHERE conversation_id = ? AND role = 'assistant' AND author = ? AND seq > ? AND at <= ? AND rewind_id IS NULL ORDER BY seq DESC")
+            .all(to, r.to_agent, r.seq, r.replied_at) as { seq: number; content: string }[];
+          answerSeq = replies.find((m) => (JSON.parse(m.content) as ContentBlock[]).some((b) => b.type === 'text' && b.text.trim()))?.seq ?? null;
+        }
+      }
+      let toolUseId = r.tool_use_id;
+      if (!toolUseId) {
+        toolUseId = this.findSendCall(r, usedCalls);
+        if (toolUseId) usedCalls.add(toolUseId);
+      }
+      return {
+        id: r.id,
+        kind: r.kind,
+        from: r.from_agent,
+        to: r.to_agent,
+        fromPlace: place(r.from_card),
+        toPlace: to ? place(r.to_card) : null,
+        at: r.at,
+        toolUseId,
+        seq: r.seq,
+        state,
+        error: r.error,
+        doneAt,
+        answerSeq,
+        replySeq: r.reply_seq,
+      };
+    });
+  }
+
+  /** A row from before #441: the sender's latest agent_message / task_message call with the same words, not yet matched. */
+  private findSendCall(r: AgentMessageRow, used: Set<string>): string | null {
+    const from = this.db.prepare('SELECT conversation_id FROM cards WHERE id = ?').get(r.from_card) as { conversation_id: string } | undefined;
+    const sent = this.db.prepare('SELECT content FROM messages WHERE id = ?').get(r.message_id) as { content: string } | undefined;
+    if (!from || !sent) return null;
+    const words = stripExchangePrefix((JSON.parse(sent.content) as ContentBlock[]).flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n')).trim();
+    const calls = this.db
+      .prepare("SELECT content FROM messages WHERE conversation_id = ? AND role = 'assistant' AND author = ? AND at <= ? ORDER BY seq DESC LIMIT 50")
+      .all(from.conversation_id, r.from_agent, r.at) as { content: string }[];
+    for (const m of calls)
+      for (const b of JSON.parse(m.content) as ContentBlock[]) {
+        if (b.type !== 'tool_use' || used.has(b.id) || (b.name !== 'agent_message' && currentToolName(b.name) !== 'task_message')) continue;
+        const i = (b.input ?? {}) as { text?: unknown };
+        if (typeof i.text === 'string' && i.text.trim() === words) return b.id;
+      }
+    return null;
   }
 
   /** agent_message rows whose target hasn't answered yet, or whose answer the sender hasn't read yet (oldest first). */
   pendingAgentMessages(): AgentMessage[] {
-    return (this.db.prepare('SELECT * FROM agent_messages WHERE reply_delivered_at IS NULL ORDER BY id').all() as AgentMessageRow[]).map((r) => ({
+    return (this.db.prepare("SELECT * FROM agent_messages WHERE reply_delivered_at IS NULL AND kind = 'agent' ORDER BY id").all() as AgentMessageRow[]).map((r) => ({
       id: r.id,
       from: r.from_agent,
       fromCard: r.from_card,
@@ -944,7 +1073,7 @@ export class Kanban {
    * The target's answer (or why there is none) as a system note in the sender's conversation, in one transaction with
    * the outbox update. A sender that is gone: nothing to tell, the row is closed.
    */
-  replyAgentMessage(id: number, text: string): void {
+  replyAgentMessage(id: number, text: string, outcome: { state: 'answered' | 'failed' | 'gone'; error?: string | null } = { state: 'answered' }): void {
     const row = this.db.prepare('SELECT * FROM agent_messages WHERE id = ? AND replied_at IS NULL').get(id) as AgentMessageRow | undefined;
     if (!row) return;
     const now = new Date().toISOString();
@@ -953,9 +1082,12 @@ export class Kanban {
     this.tx(() => {
       if (chat) messageId = this.insertMessage(this.toCard(chat, []), 'user', 'system', [{ type: 'text', text }], null);
       const seq = messageId ? (this.db.prepare('SELECT seq FROM messages WHERE id = ?').get(messageId) as { seq: number }).seq : null;
-      this.db.prepare('UPDATE agent_messages SET replied_at = ?, reply_seq = ?, reply_delivered_at = ? WHERE id = ?').run(now, seq, chat ? null : now, id);
+      this.db
+        .prepare('UPDATE agent_messages SET replied_at = ?, reply_seq = ?, reply_delivered_at = ?, outcome = ?, error = ? WHERE id = ?')
+        .run(now, seq, chat ? null : now, outcome.state, outcome.error ?? null, id);
     });
     if (messageId && chat) this.emitMessage(messageId, this.toCard(chat, []));
+    this.emitExchange([row.from_card, row.to_card]);
   }
 
   /**

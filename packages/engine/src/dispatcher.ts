@@ -10,7 +10,7 @@ import { REWOUND } from './rewind.ts';
 import { stopNote } from './loopGuard.ts';
 import type { Stalls } from './stalls.ts';
 
-import { TRIAGE_KICK, WORK_KICK } from '@atlas/shared';
+import { GONE_REASON, TRIAGE_KICK, WORK_KICK } from '@atlas/shared';
 export { TRIAGE_KICK, WORK_KICK };
 const TRANSIENT_RETRY_MS = 60_000;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -231,10 +231,11 @@ export class Dispatcher {
       this.kanban.replyAgentMessage(
         m.id,
         t.state === 'gone'
-          ? `@${m.to} could not answer: the conversation your message went to was deleted.`
+          ? `@${m.to} could not answer: ${GONE_REASON}.`
           : t.state === 'failed'
             ? `@${m.to} could not answer: ${t.text}.`
             : `reply from @${m.to}: ${t.text ?? '(it answered without any text)'}`,
+        t.state === 'failed' ? { state: 'failed', error: t.text } : { state: t.state },
       );
       // Wake the sender now; a later tick marks the answer read.
       this.nudge(m.fromCard, m.from, Number.MAX_SAFE_INTEGER, new Date().toISOString(), '');

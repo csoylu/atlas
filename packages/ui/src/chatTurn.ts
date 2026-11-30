@@ -30,7 +30,8 @@ export interface Step {
   who?: string;
 }
 
-export type Pin = 'doc' | 'ask' | 'plan';
+/** msg (#441): a message to another agent, its own « To @x » line out of the steps box. */
+export type Pin = 'doc' | 'ask' | 'plan' | 'msg';
 
 export type Segment =
   | { kind: 'text'; key: string; text: string }
@@ -111,9 +112,16 @@ export function stepArtifact(s: Pick<Step, 'name' | 'input' | 'result'>): Artifa
   return artifactOf(s.name, s.input, s.result.content);
 }
 
+/** agent_message and task_message: the calls that send a message to another agent (#441). */
+export const isSendCall = (name: string) => {
+  const n = currentToolName(name);
+  return n === 'agent_message' || n === 'task_message';
+};
+
 function pinOf(s: Step, livePlan: boolean): Pin | null {
   if (currentToolName(s.name) === 'task_block') return 'ask';
   if (s.name === 'todo_write' && livePlan) return 'plan';
+  if (isSendCall(s.name) && s.state !== 'failed') return 'msg';
   if (stepArtifact(s)) return 'doc';
   return null;
 }
