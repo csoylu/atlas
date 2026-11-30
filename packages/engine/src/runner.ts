@@ -40,7 +40,7 @@ import {
   PRUNE_TAIL,
   opening,
   renderForSummary,
-  pairServerTools,
+  sendable,
   serverToolProblem,
   SUMMARY_GUIDE,
   SUMMARY_MAX_TOKENS,
@@ -1164,7 +1164,7 @@ export class Runner {
         maxTokens,
         system: shape.system.text,
         // The ask after the view: a search still open in its last answer (pause_turn) goes as text (#395).
-        messages: pairServerTools([...(await shape.wire(view)), { role: 'user', content: [{ type: 'text', text: ask }] }]),
+        messages: sendable([...(await shape.wire(view)), { role: 'user', content: [{ type: 'text', text: ask }] }]),
         tools: shape.tools,
         webSearch: shape.webSearch,
         cache: { systemStable: shape.system.stable, tail: 1 },

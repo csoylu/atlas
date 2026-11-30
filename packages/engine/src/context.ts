@@ -237,7 +237,7 @@ export function compactedView(
   self?: string,
 ): Turn[] {
   const rest = uptoSeq == null ? transcript : transcript.filter((m) => m.seq > uptoSeq);
-  const view = pairServerTools(buildMessages(pruneMessages(rest, pruneUpto), self));
+  const view = sendable(buildMessages(pruneMessages(rest, pruneUpto), self));
   const lead: ContentBlock[] = [];
   if (summary) lead.push({ type: 'text', text: `${SUMMARY_LEAD}\n\n${summary}` });
   const todoVisible = rest.some((m) => m.content.some((b) => b.type === 'tool_use' && b.name === 'todo_write'));
@@ -307,6 +307,28 @@ export function pairServerTools(view: Turn[]): Turn[] {
   for (const t of merged) if (t.role === 'user') t.content.sort((a, b) => rank(a) - rank(b));
   return merged;
 }
+
+/**
+ * An assistant answer with tool calls ends with its calls (#439). Claude 4.6+ reads an answer that has text after its
+ * first tool_use, followed only by tool results, as the assistant continuing its own answer (prefill) and refuses it
+ * (400 « does not support assistant message prefill », on every retry). Here, on the view: text blocks after the first
+ * tool_use (a search pairServerTools made text, text the model wrote between calls) move to just before it, in order.
+ * Thinking blocks (signed) and answered web search pairs stay where they are. Returns copies of the changed messages only.
+ */
+export function toolUseLast(view: Turn[]): Turn[] {
+  return view.map((t) => {
+    if (t.role !== 'assistant') return t;
+    const first = t.content.findIndex((b) => b.type === 'tool_use');
+    if (first < 0) return t;
+    const after = t.content.slice(first);
+    const moved = after.filter((b) => b.type === 'text');
+    if (!moved.length) return t;
+    return { role: t.role, content: [...t.content.slice(0, first), ...moved, ...after.filter((b) => b.type !== 'text')] };
+  });
+}
+
+/** The view as the API takes it: web searches paired (pairServerTools), then tool calls last (toolUseLast). Every request path goes through it. */
+export const sendable = (view: Turn[]): Turn[] => toolUseLast(pairServerTools(view));
 
 /**
  * Why the API would refuse this view's web search blocks (#144), or null: names the message and block, so a run that
@@ -485,9 +507,9 @@ export function degrade(view: Turn[], budget: number, overhead: number): Turn[] 
   for (const pass of passes)
     for (const t of older)
       for (let i = 0; i < t.content.length; i++) {
-        if (size() <= budget) return pairServerTools(out);
+        if (size() <= budget) return sendable(out);
         const r = pass(t.content[i]!, t);
         if (r) t.content[i] = r;
       }
-  return pairServerTools(out);
+  return sendable(out);
 }

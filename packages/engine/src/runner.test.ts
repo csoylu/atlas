@@ -528,6 +528,36 @@ describe('context management (design §8)', () => {
     expect(engine.kanban.messages(card.id)[1]!.content[2]).toEqual(search); // the stored history is not edited
   });
 
+  it("#426's stored shape (text and an open search after a tool call) goes with the call last, in the turn and the summary call (#439)", async () => {
+    const fake = new FakeProvider(responder(3, 'They looked it up.', 'Carrying on.'));
+    const { engine } = await setup(fake);
+    engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
+    const card = engine.kanban.create({ title: 'Prefill', assignee: 'atlas' }, 'user');
+    engine.kanban.appendMessage(card.id, 'user', 'user', text('look into it'));
+    const fetch = { type: 'tool_use' as const, id: 'f', name: 'web_fetch', input: { url: 'https://ex.com' } };
+    const search = { type: 'server_tool_use' as const, id: 'srv_426', name: 'web_search', input: { query: 'x' } };
+    engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [{ type: 'thinking', thinking: 'hm', signature: 'sig' }, { type: 'text', text: 'Fetching.' }, fetch, search], 1);
+    engine.kanban.appendMessage(card.id, 'user', 'tool', [{ type: 'tool_result', tool_use_id: 'f', content: 'page' }]);
+    engine.kanban.appendMessage(card.id, 'user', 'user', text('continue'));
+    const callsLast = (req: ModelRequest) => {
+      const answer = req.messages.find((x) => x.role === 'assistant' && x.content.some((b) => b.type === 'tool_use'))!;
+      expect(answer.content.map((b) => b.type)).toEqual(['thinking', 'text', 'text', 'tool_use']);
+      expect(answer.content[2]).toEqual({ type: 'text', text: '(searched the web: {"query":"x"})' });
+      expect(serverToolProblem(req.messages)).toBeNull();
+    };
+    engine.runner.wake(card.id);
+    await engine.runner.settled(card.id);
+    callsLast(fake.calls[0]!);
+    // Over the threshold by the provider's count: the summary call repeats the view (#376), call last too.
+    engine.db.prepare('UPDATE conversations SET last_input_tokens = 33000, last_input_upto = 5 WHERE id = ?').run(card.conversationId);
+    engine.kanban.appendMessage(card.id, 'user', 'user', text('again'));
+    engine.runner.wake(card.id);
+    await engine.runner.settled(card.id);
+    const sum = fake.calls.find(isSummary)!;
+    callsLast(sum);
+    expect(engine.kanban.messages(card.id)[1]!.content.slice(2)).toEqual([fetch, search]); // the stored history is not edited
+  });
+
   it('decides with the provider’s real token count, chars/4 only without one', async () => {
     const fake = new FakeProvider(responder(4, 'They said hello.', 'Hi again.'));
     const { engine } = await setup(fake);
