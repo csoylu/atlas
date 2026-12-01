@@ -116,7 +116,17 @@ const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '_');
 export const partitionOf = (projectId: string | null, agentId: string | null): string =>
   projectId && agentId ? `persist:ws-${safe(projectId)}-${safe(agentId)}` : 'persist:master';
 
+/**
+ * An agent's browser call that takes longer than this fails with an error (#452, rule 3). A CDP command can never
+ * answer: Input.dispatchMouseEvent waits for the page to take the event, which a page with a dialog open (alert,
+ * confirm) or a page that does not draw (frozen) never does; #423 waited on a scroll for 5 h 49 min. Above the
+ * legitimate worst case: three settles of 15 s each and a large accessibility tree.
+ */
+export const BROWSER_CALL_MS = 60_000;
+
 export class Browser {
+  /** The bound of one agent browser call (browserTools.ts); tests shorten it. */
+  callMs = BROWSER_CALL_MS;
   private live = new Map<string, Live>();
   /** Tabs handed to the host by this process (views die with the process). */
   private opened = new Set<string>();

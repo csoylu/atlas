@@ -4,7 +4,7 @@ import { launch } from '../test/kit/index.ts';
 import type { BrowserHost, HostEvent, HostTab } from './browser.ts';
 import type { ModelRequest } from './providers/types.ts';
 import type { SecretStore } from './secrets.ts';
-import { BUSY, HANDED_BACK, keyEvents, renderAxTree, runBrowserTool } from './browserTools.ts';
+import { BUSY, HANDED_BACK, keyEvents, renderAxTree, runBrowserTool, timedOut } from './browserTools.ts';
 
 /** #298 S7: the agent's browser tools against a fake BrowserHost that answers CDP for a small page. */
 
@@ -50,8 +50,11 @@ class FakeHost implements BrowserHost {
   signal(_id: string, s: { caption: string; point: { x: number; y: number } | null }) {
     this.signals.push(s);
   }
+  /** CDP methods the page never answers (#452: a dialog open, a page that does not draw). */
+  silent = new Set<string>();
   async send(id: string, method: string, params?: Record<string, unknown>) {
     this.sent.push({ method, ...(params ? { params } : {}) });
+    if (this.silent.has(method)) return new Promise(() => {});
     const cur = this.entries.length - 1;
     switch (method) {
       case 'Page.getNavigationHistory':
@@ -298,6 +301,57 @@ describe('browser tools (#298 S7)', () => {
     const again = await l.tool('browser_act', { action: 'click', ref: 5 });
     expect(again.output).not.toContain(HANDED_BACK);
     expect(l.host.sent.some((s) => s.method === 'Input.dispatchMouseEvent')).toBe(true);
+  });
+});
+
+describe('a page that never answers (#452)', () => {
+  it('the call fails within the bound, naming what it waited for; the next call works once the page answers', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/settings' });
+    l.engine.browser.callMs = 1_000;
+    l.host.silent.add('Input.dispatchMouseEvent');
+    const t0 = Date.now();
+    const r = await l.tool('browser_act', { action: 'scroll', text: 'down' });
+    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(r.isError).toBe(true);
+    expect(r.output).toBe(timedOut(1_000, 'Input.dispatchMouseEvent'));
+    expect(r.output).toContain('within 1 s');
+    l.host.silent.clear();
+    expect((await l.tool('browser_act', { action: 'scroll', text: 'down' })).isError).toBe(false);
+    // A snapshot that hangs too: the same bound.
+    l.host.silent.add('Accessibility.getFullAXTree');
+    expect((await l.tool('browser_snapshot', {})).output).toContain('waiting for Accessibility.getFullAXTree');
+  });
+
+  it('a run: the hung browser_act comes back as an error result and the run goes on to the next turn', async () => {
+    const host = new FakeHost();
+    const l = await launch({
+      dispatch: false,
+      env: {},
+      browser: host,
+      script: [use('t1', 'browser_open', { url: 'http://localhost:5173/' }), use('t2', 'browser_act', { action: 'scroll', text: 'down' }), [{ type: 'text', text: 'carried on' }]],
+    });
+    l.engine.browser.callMs = 1_000;
+    host.silent.add('Input.dispatchMouseEvent');
+    const card = l.engine.kanban.create({ title: 'b', assignee: 'atlas' }, 'user');
+    l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
+    l.engine.runner.wake(card.id);
+    await l.engine.runner.settled(card.id);
+    expect(l.fake.calls).toHaveLength(3);
+    const r = lastResult(l.fake.calls[2]!);
+    expect(r.is_error).toBe(true);
+    expect(r.content).toContain('The browser did not answer within');
+    expect(r.content).toContain('waiting for Input.dispatchMouseEvent');
+  });
+
+  it('a stop still ends the wait at once, as a stop (not a tool error)', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/' });
+    l.host.silent.add('Input.dispatchMouseEvent');
+    const stop = new AbortController();
+    const p = runBrowserTool('browser_act', { action: 'scroll', text: 'down' }, { browser: l.engine.browser, chatId: l.chat.id, workdir: l.workdir, signal: stop.signal });
+    setTimeout(() => stop.abort(new Error('stopped')), 20);
+    await expect(p).rejects.toThrow('stopped');
   });
 });
 

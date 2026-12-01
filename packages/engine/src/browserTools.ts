@@ -30,6 +30,10 @@ export interface BrowserToolContext {
   redact?: (text: string) => string;
 }
 
+/** What the agent reads when a call hit the bound: what it waited for and what to do next. */
+export const timedOut = (ms: number, waiting: string | null) =>
+  `The browser did not answer within ${ms / 1000} s${waiting ? ` (waiting for ${waiting})` : ''}: the page may have a dialog open (alert, confirm), be frozen, or not be drawing. The action may or may not have happened. Take a browser_snapshot, or browser_open the page again; if it still does not answer, browser_ask Master to look at the page.`;
+
 /** A snapshot longer than this is cut in the middle. */
 export const SNAPSHOT_CHARS = 20_000;
 /** A click's navigation starts a moment after the click: the snapshot waits this long before reading the page. */
@@ -72,12 +76,23 @@ export async function runBrowserTool(name: string, raw: unknown, ctx: BrowserToo
   if (!spec) return { output: `unknown tool ${name}`, isError: true };
   const parsed = spec.input.safeParse(raw);
   if (!parsed.success) return { output: `invalid input for ${name}: ${parsed.error.message}`, isError: true };
+  // Every call is bounded (#452): the deadline aborts the call's own signal, which every wait below listens to.
+  const ms = ctx.browser.callMs;
+  const bound = new AbortController();
+  const inner: BrowserToolContext & { waiting?: string | null } = { ...ctx, signal: bound.signal, waiting: null };
+  const onStop = () => bound.abort(ctx.signal.reason);
+  ctx.signal.addEventListener('abort', onStop, { once: true });
+  if (ctx.signal.aborted) onStop();
+  const timer = setTimeout(() => bound.abort(new Error(timedOut(ms, inner.waiting ?? null))), ms);
   try {
-    return { ...(await call(name as keyof typeof SPECS, parsed.data, ctx)), isError: false };
+    return { ...(await call(name as keyof typeof SPECS, parsed.data, inner)), isError: false };
   } catch (e) {
     if (ctx.signal.aborted) throw e;
     if (e instanceof BrowserBusyError) return { output: BUSY, isError: true };
     return { output: e instanceof Error ? e.message : String(e), isError: true };
+  } finally {
+    clearTimeout(timer);
+    ctx.signal.removeEventListener('abort', onStop);
   }
 }
 
@@ -162,8 +177,12 @@ async function shown(ctx: BrowserToolContext, o: Input<'browser_act'>): Promise<
  * CDP on the chat's tab, as the agent (refused while Master has it). A page that never answers (a dialog, a frozen
  * renderer) no longer holds the run: a stop or the engine's shutdown ends the wait (#375).
  */
-const cdp = <T = Record<string, unknown>>(ctx: BrowserToolContext, method: string, params?: Record<string, unknown>) =>
-  untilAborted(ctx.browser.cdp(ctx.chatId, method, params, 'agent') as Promise<T>, ctx.signal);
+async function cdp<T = Record<string, unknown>>(ctx: BrowserToolContext & { waiting?: string | null }, method: string, params?: Record<string, unknown>): Promise<T> {
+  ctx.waiting = method; // named by the timeout's message (#452)
+  const r = await untilAborted(ctx.browser.cdp(ctx.chatId, method, params, 'agent') as Promise<T>, ctx.signal);
+  ctx.waiting = null;
+  return r;
+}
 
 /** `p`, or the signal's reason as soon as it aborts (the CDP call itself has no signal). */
 function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
