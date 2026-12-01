@@ -9,7 +9,7 @@ import { memoryHref } from './memoryView.ts';
 import { friendlyModel, friendlyModelOf } from './modelNames.ts';
 import { useProjects } from './projects.tsx';
 import { effortName } from './Usage.tsx';
-import { verdictSteps } from './workflowView.ts';
+import { triageSteps, verdictSteps } from './workflowView.ts';
 
 /**
  * Settings → Agents (redesign #272, mockup « Agents »): one row per agent (face, role and projects, friendly model
@@ -69,6 +69,13 @@ function AgentList(props: {
   const pinfo = useProjects();
   const [adding, setAdding] = useState(false);
   const busy = (id: string) => isBusy(id, props.cards, props.chats);
+  // Who triages (#423): the agents of the Triage workflows that are on.
+  const [workflows, setWorkflows] = useState<Workflow[] | null>(null);
+  const { onError } = props;
+  useEffect(() => {
+    api.workflows().then(setWorkflows, onError);
+  }, [onError]);
+  const triagers = new Set(triageSteps(workflows ?? []).map((t) => t.agentId));
   return (
     <section className="set-page">
       {/* The header names the page (#307): « New agent » sits in its row. */}
@@ -93,7 +100,7 @@ function AgentList(props: {
       ) : (
         <div className="set-list agl" role="list" aria-label="Agents">
           {props.agents.map((a) => {
-            const roles = [a.rolePrompt.split('\n')[0]?.trim() || 'no role', props.settings?.triageAgent === a.id && 'triage'].filter(Boolean).join(' · ');
+            const roles = [a.rolePrompt.split('\n')[0]?.trim() || 'no role', triagers.has(a.id) && 'triage'].filter(Boolean).join(' · ');
             const projects = pinfo.active.filter((p) => p.members.some((m) => m.agentId === a.id)).map((p) => p.name);
             const mem = props.memories?.filter((m) => m.scope === 'agent:' + a.id).length;
             const model = props.models.find((m) => m.id === a.modelId);
@@ -154,13 +161,14 @@ function AgentPage(props: {
     api.memories({ scope: `agent:${a.id}`, status: 'active' }).then(setMemory, onError);
     api.memoryBudget(a.id).then(setBudget, onError);
   }, [a.id, onError]);
-  // Where it gives the verdict on PRs (#334): the agent steps with « Verdict on the PR » on that chose it.
+  // Where it gives the verdict on PRs (#334): the agent steps with « Verdict on the PR » on that chose it. Where it
+  // triages (#423): the Triage workflows that are on and chose it.
   const [workflows, setWorkflows] = useState<Workflow[] | null>(null);
   useEffect(() => {
     api.workflows().then(setWorkflows, onError);
   }, [onError]);
   const [confirming, setConfirming] = useState(false);
-  /** Why the engine refused to delete (open cards, triage agent): shown on the page, not a far-away banner. */
+  /** Why the engine refused to delete (open cards, it triages, it leads): shown on the page, not a far-away banner. */
   const [refusal, setRefusal] = useState<string | null>(null);
   const remove = () =>
     api.deleteAgent(a.id).then(
@@ -177,7 +185,7 @@ function AgentPage(props: {
   const dirty = JSON.stringify(draft) !== JSON.stringify(a);
   const model = props.models.find((m) => m.id === draft.modelId);
   const projects = pinfo.active.filter((p) => p.members.some((m) => m.agentId === a.id));
-  const triage = props.settings?.triageAgent === a.id;
+  const triages = triageSteps(workflows ?? []).filter((t) => t.agentId === a.id);
   const verdicts = verdictSteps(workflows ?? []).filter((v) => v.agentId === a.id);
   const running = props.cards.filter((c) => c.assignee === a.id && c.status === 'running');
   const now = running[0];
@@ -233,7 +241,7 @@ function AgentPage(props: {
               </button>
             )}
             {!a.enabled && <span className="badge">off</span>}
-            {triage && <span className="badge">triage</span>}
+            {triages.length > 0 && <span className="badge">triage</span>}
             {modelBadge && <span className="badge bad">{modelBadge}</span>}
           </div>
         </div>
@@ -241,22 +249,36 @@ function AgentPage(props: {
           {running.length}/{a.maxRuns} runs
         </span>
       </header>
-      <p className="set-lead">
-        {verdicts.length > 0 && (
-          <>
-            Gives the verdict on PRs in{' '}
-            {verdicts.map((v, i) => (
-              <span key={v.workflowId}>
-                {i > 0 && (i === verdicts.length - 1 ? ' and ' : ', ')}
-                <a href={`#/workflows/${encodeURIComponent(v.workflowId)}`}>{v.workflowName}</a>
-                {v.projectId && ` (${pinfo.byId(v.projectId)?.name ?? v.projectId})`}
-              </span>
-            ))}
-            .{' '}
-          </>
-        )}
-        The triage role is set in <a href="#/settings/board">Board &amp; triage</a>.
-      </p>
+      {(verdicts.length > 0 || triages.length > 0) && (
+        <p className="set-lead">
+          {triages.length > 0 && (
+            <>
+              Triages new tasks in{' '}
+              {triages.map((t, i) => (
+                <span key={t.workflowId}>
+                  {i > 0 && (i === triages.length - 1 ? ' and ' : ', ')}
+                  <a href={`#/workflows/${encodeURIComponent(t.workflowId)}`}>{t.workflowName}</a>
+                  {t.projectId && ` (${pinfo.byId(t.projectId)?.name ?? t.projectId})`}
+                </span>
+              ))}
+              .{' '}
+            </>
+          )}
+          {verdicts.length > 0 && (
+            <>
+              Gives the verdict on PRs in{' '}
+              {verdicts.map((v, i) => (
+                <span key={v.workflowId}>
+                  {i > 0 && (i === verdicts.length - 1 ? ' and ' : ', ')}
+                  <a href={`#/workflows/${encodeURIComponent(v.workflowId)}`}>{v.workflowName}</a>
+                  {v.projectId && ` (${pinfo.byId(v.projectId)?.name ?? v.projectId})`}
+                </span>
+              ))}
+              .
+            </>
+          )}
+        </p>
+      )}
       <SetSec title="Identity and model">
         <SetRows>
           <SetRow label="Enabled" help="Off: none of its tasks or chats start." auto>
@@ -362,10 +384,10 @@ function AgentPage(props: {
       {refusal && (
         <ErrorState as="p">
           {refusal}
-          {/triage agent/.test(refusal) && (
+          {triages.length > 0 && / triages in /.test(refusal) && (
             <>
               {' '}
-              <a href="#/settings/board">Open Board settings</a>
+              <a href={`#/workflows/${encodeURIComponent(triages[0]!.workflowId)}/step/triage`}>Open {triages[0]!.workflowName}</a>
             </>
           )}
           {/open (cards|tasks)/.test(refusal) && (

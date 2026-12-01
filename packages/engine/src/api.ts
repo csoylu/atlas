@@ -23,6 +23,7 @@ import type { Documents } from './documents.ts';
 import type { WorkspaceFiles } from './workspaceFiles.ts';
 import type { Projects } from './projects.ts';
 import type { ReviewFlow } from './reviewFlow.ts';
+import type { TriageFlow } from './triageFlow.ts';
 import { ClientEvent, PaneSees, servedFile, textPage, withPaneHelper } from '@atlas/shared';
 import type { NotifierStatus, SandboxStatus } from '@atlas/shared';
 import { PanePresence, paneNote } from './pane.ts';
@@ -114,12 +115,13 @@ export function createApi(deps: {
   projects: Projects;
   /** The default Review workflow of each project (#263). */
   reviewFlow: ReviewFlow;
+  triageFlow: TriageFlow;
   /** Pictures of commented page areas (#304); null: none. */
   pageShot?: PageShot | null;
   /** The desktop app's notifier (#350); absent: the page shows notifications. */
   notifier?: NotifierHost;
 }): Server {
-  const { kanban, agents, models, runner, rewinds, slash, dispatcher, settings, documents, memories, cleanup, workflows, local, accounts, chatgpt, claude, plans, notifications, reads, usage, bus, auth, projects, reviewFlow } = deps;
+  const { kanban, agents, models, runner, rewinds, slash, dispatcher, settings, documents, memories, cleanup, workflows, local, accounts, chatgpt, claude, plans, notifications, reads, usage, bus, auth, projects, reviewFlow, triageFlow } = deps;
   const app = express();
   const uploads = new Uploads(deps.dataDir);
   const taskImages = new TaskImages(deps.dataDir, uploads);
@@ -1160,7 +1162,6 @@ export function createApi(deps: {
   /** Name, lead, members, colour; a repo only while it has none. */
   app.patch('/api/projects/:id', (req, res) => {
     res.json(projects.update(req.params.id, req.body));
-    dispatcher.tick(); // a new lead triages the waiting tasks
   });
   /** A workspace's own internet setting (#298 §2.4): {network, allowedHosts}, each null = the project's. */
   app.patch('/api/projects/:id/members/:agent', (req, res) => {
@@ -1240,13 +1241,17 @@ export function createApi(deps: {
   app.post('/api/workflows/:id/reject', (req, res) => {
     res.json(workflows.reject(req.params.id));
   });
-  /** « Reset to default » of a project's Review workflow (#263): its seven steps, links and layout come back. */
+  /** « Reset to default » of a project's Review (#263) or Triage (#423) workflow: its steps, links and layout come back. */
   app.post('/api/workflows/:id/reset', (req, res) => {
     res.json(workflows.resetReview(req.params.id));
   });
   /** « Turn it on » (#263): the project's Review workflow on again, or made again from the default if deleted. */
   app.post('/api/projects/:id/review-workflow', (req, res) => {
     res.json(reviewFlow.turnOn(projects.get(req.params.id).id));
+  });
+  /** « Turn it on » (#423): the project's Triage workflow on again, or made again from the default if deleted. */
+  app.post('/api/projects/:id/triage-workflow', (req, res) => {
+    res.json(triageFlow.turnOn(projects.get(req.params.id).id));
   });
   app.patch('/api/workflows/:id', (req, res) => {
     res.json(workflows.update(req.params.id, req.body));

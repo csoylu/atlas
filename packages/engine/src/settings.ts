@@ -1,7 +1,6 @@
 import { UpdateSettings, type Settings as SettingsT } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import { ConflictError } from './kanban.ts';
-import { defaultProjectId, leadOf } from './projects.ts';
 
 /**
  * The voice orb's place relative to its display (desktop app, see apps/desktop/src/orb/model.ts): Electron display id,
@@ -31,8 +30,6 @@ export class Settings {
     const rows = this.db.prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[];
     const map = new Map(rows.map((r) => [r.key, r.value]));
     return {
-      // The default project's lead (#213): Settings → Board's triage agent until the Projects page replaces it.
-      triageAgent: this.defaultLead(),
       userName: map.get('user_name') || null,
       userAbout: map.get('user_about') || null,
       memoryReviewModel: map.get('memory_review_model') || null,
@@ -42,30 +39,8 @@ export class Settings {
     };
   }
 
-  private defaultLead(): string | null {
-    const r = this.db.prepare("SELECT id FROM projects WHERE status = 'active' ORDER BY created_at, rowid LIMIT 1").get() as { id: string } | undefined;
-    return r ? leadOf(this.db, r.id) : null;
-  }
-
   update(patch: unknown): SettingsT {
     const p = UpdateSettings.parse(patch);
-    if (p.triageAgent !== undefined) {
-      if (p.triageAgent && !this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(p.triageAgent))
-        throw new ConflictError(`agent ${p.triageAgent} does not exist`);
-      const project = defaultProjectId(this.db);
-      this.db.transaction(() => {
-        this.db.prepare('UPDATE projects SET lead = ? WHERE id = ?').run(p.triageAgent, project);
-        // The lead is always a member.
-        if (p.triageAgent)
-          this.db
-            // In its own workdir unless it already works in another project from there (then a clone: Projects.resume).
-            .prepare(
-              `INSERT OR IGNORE INTO project_members (project_id, agent_id, clone_state, home, joined_at)
-               SELECT ?, ?, CASE WHEN h.n THEN 'pending' ELSE 'ready' END, NOT h.n, ? FROM (SELECT COUNT(*) > 0 AS n FROM project_members WHERE agent_id = ? AND home = 1) h`,
-            )
-            .run(project, p.triageAgent, new Date().toISOString(), p.triageAgent);
-      })();
-    }
     if (p.notifyReplies !== undefined) this.set('notify_replies', p.notifyReplies ? '1' : '0');
     if (p.countBadge !== undefined) this.set('count_badge', p.countBadge ? '1' : '0');
     if (p.userName !== undefined) this.set('user_name', p.userName);

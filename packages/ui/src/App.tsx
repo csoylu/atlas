@@ -948,6 +948,7 @@ export function App() {
           onCreate={api.createCard}
           onError={fail}
           onMove={(id, status) => api.moveCard(id, status).catch(fail)}
+          workflows={workflows}
           createAsk={createAsk}
           onCreateAsked={clearCreateAsk}
         />

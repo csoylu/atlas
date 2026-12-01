@@ -69,10 +69,8 @@ describe('projects (#213)', () => {
     expect(e.kanban.newChat('munih').projectId).toBe('atlas');
     expect(e.workflows.createOneStep({ agentId: 'munih', prompt: 'p', kind: 'cron', cron: '0 9 * * *' }, 'user').projectId).toBe('atlas');
     expect(e.documents.createFolder('Feeds').projectId).toBe('atlas');
-    // The triage agent setting is the Atlas lead.
-    e.settings.update({ triageAgent: 'munih' });
-    expect(e.projects.get('atlas').lead).toBe('munih');
-    expect(e.settings.get().triageAgent).toBe('munih');
+    // The triage agent setting is gone (#423): who triages is the agent of the project's Triage workflow.
+    expect(() => e.settings.update({ triageAgent: 'munih' })).toThrow();
   });
 
   it('creates, edits and archives through the API; the repo is fixed once set', async () => {
@@ -169,13 +167,13 @@ describe('projects (#213)', () => {
     expect(() => e.workflows.update(e.workflows.list({ project: 'datinel', archived: true }).find((w) => w.projectId)!.id, { enabled: true })).toThrow(/archived/);
   });
 
-  it('gives a project its new tasks to triage: the lead', async () => {
+  it("a project's new task lands in Triage; with no Triage workflow on, it says nothing triages it (#423)", async () => {
     const { e } = await twoProjects();
     const d = e.kanban.create({ title: 'raw idea', projectId: 'datinel' }, 'user');
     expect(d.status).toBe('triage');
     expect(e.kanban.leadOf(d.projectId)).toBe('dina');
-    e.projects.update('datinel', { lead: null });
-    expect(e.dispatcher.reason(e.kanban.get(d.id))).toMatch(/no triage agent set/);
+    expect(e.kanban.get(d.id).triageOff).toMatchObject({ projectId: 'datinel', projectName: 'Datinel', workflowId: null });
+    expect(e.dispatcher.reason(e.kanban.get(d.id))).toBe('nothing triages it: Triage is off');
   });
 
   it('scopes the agent tools to the run project; only a lead crosses', async () => {

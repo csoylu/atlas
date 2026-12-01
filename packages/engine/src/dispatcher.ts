@@ -10,8 +10,8 @@ import { REWOUND } from './rewind.ts';
 import { stopNote } from './loopGuard.ts';
 import type { Stalls } from './stalls.ts';
 
-import { GONE_REASON, TRIAGE_KICK, WORK_KICK } from '@atlas/shared';
-export { TRIAGE_KICK, WORK_KICK };
+import { GONE_REASON, WORK_KICK } from '@atlas/shared';
+export { WORK_KICK };
 const TRANSIENT_RETRY_MS = 60_000;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -29,8 +29,8 @@ const hhmm = (iso: string) => {
 
 /**
  * Moves cards along the board (design §7): promotes todo → ready when parents are done, starts ready cards when the
- * assignee has a free slot, hands triage cards to the triage agent, retries transient blocks, and turns the end of a
- * run into the right card status. Every « not starting » reason is computed from the tables (no hidden guards).
+ * assignee has a free slot, retries transient blocks, and turns the end of a run into the right card status. Tasks in
+ * Triage are their project's Triage workflow's (#423), not the dispatcher's. Every « not starting » reason is computed from the tables (no hidden guards).
  */
 export class Dispatcher {
   private timer: NodeJS.Timeout | undefined;
@@ -48,6 +48,9 @@ export class Dispatcher {
   /** Set by the PR watcher (#189): why a task In review isn't moving, and Retry on one. */
   reviewReason: (c: Card) => string | null = () => 'in review';
   recheck: (cardId: string) => void = () => {};
+  /** Set by the engine (#423): a task in Triage is its project's Triage workflow's (triageFlow.ts). */
+  triageReason: (c: Card) => string | null = () => null;
+  retriage: (cardId: string) => void = () => {};
   /** Stuck tasks (#237), looked at on this tick; omitted in tests that don't need them. */
   stalls: Stalls | null = null;
 
@@ -113,16 +116,6 @@ export class Dispatcher {
             if (this.runner.runs(c.id).some((r) => r.kind === 'work'))
               this.kanban.appendMessage(c.id, 'user', 'system', [{ type: 'text', text: `The tasks this one waited on are done (${c.parents.map((p) => this.kanban.ref(p)).join(', ')}). Continue where you left off.` }]);
           }
-        });
-      for (const c of this.kanban.list())
-        this.guard(c, () => {
-          // A project's new tasks go to its lead (#213).
-          const triageAgent = c.status === 'triage' ? this.kanban.leadOf(c.projectId) : null;
-          if (c.status !== 'triage' || !triageAgent || this.runner.current(c.id)) return;
-          if (this.agentUsable(triageAgent) || this.failedSinceCanWrote(c.id)) return;
-          const fresh = this.runner.runs(c.id).length === 0;
-          if (fresh || this.runner.owesReply(c.id))
-            this.runner.wake(c.id, { agentId: triageAgent, kind: 'triage', kick: fresh ? TRIAGE_KICK : undefined });
         });
       for (const c of this.kanban.list()) {
         if (this.failures.get(c.id)?.status !== c.status) this.failures.delete(c.id);
@@ -274,6 +267,7 @@ export class Dispatcher {
     const c = this.kanban.get(cardId);
     // In review (#189) waits for QA: writing there is a chat with the builder, the task stays in review.
     if (c.status === 'blocked') this.kanban.update(c.id, { status: 'ready' }, 'user');
+    // In Triage the Triage workflow's Wait « Your answer in the task » sees it and wakes its agent (#423).
     else if (c.status === 'triage') this.soon();
     else this.runner.wake(c.id, { kind: c.status === 'running' ? 'work' : 'chat' });
   }
@@ -293,9 +287,6 @@ export class Dispatcher {
       else if (run.limit) this.kanban.block(c.id, { kind: 'needs_input', reason: `${stopNote(run.limit)} Write what to do next: a reply resumes the task.` }, 'dispatcher');
       else this.kanban.block(c.id, { kind: 'needs_input', reason: this.lastText(c.id) ?? 'The agent stopped without finishing. What next?' }, 'dispatcher');
     }
-    // A failed triage leaves the card in triage (no block): the Inbox still says so, with Retry.
-    if (run.kind === 'triage' && run.status === 'failed' && !transient && c.board === 'main')
-      this.kanban.notifyNow({ kind: 'run.failed', title: c.title, body: `Triage failed: ${run.error ?? 'the run failed'}`, cardId: c.id });
     this.soon();
   }
 
@@ -327,22 +318,18 @@ export class Dispatcher {
     }).catch((e: unknown) => console.error(`after the run on ${cardId}`, e));
   }
 
-  /** The last run failed and the user hasn't written or pressed Retry since: retrying would fail the same way. */
-  private failedSinceCanWrote(cardId: string): string | null {
-    const last = this.runner.runs(cardId)[0];
-    if (last?.status !== 'failed') return null;
-    const wrote = this.kanban.messages(cardId).some((m) => m.author === 'user' && m.at > last.startedAt);
-    return wrote || this.kanban.lastEventAt(cardId, 'retry') > last.startedAt ? null : (last.error ?? 'the last run failed');
-  }
-
   /**
    * Another agent wrote on this card: its agent replies (or reads it at the next turn). On a ready task it can start,
    * the message starts the work (#327): a chat reply would do the task while the card stays in Ready.
    */
   onAgentMessage(cardId: string): void {
     const c = this.kanban.get(cardId);
-    if (c.status === 'triage') this.soon();
-    else this.answerOn(c);
+    if (c.status === 'triage') {
+      // In Triage (#423) the agent that last ran on it answers (a background exit note, a teammate's message), else its
+      // assignee; the Triage workflow's steps start their own runs.
+      const agentId = this.runner.runs(c.id)[0]?.agentId ?? c.assignee;
+      if (agentId) this.runner.wake(c.id, { kind: 'chat', agentId });
+    } else this.answerOn(c);
   }
 
   /** Wake the card's agent to answer: the work run on a running task, or on a ready one it can start now; else a chat run. */
@@ -357,8 +344,9 @@ export class Dispatcher {
   /** The model of the agent that would act on this card, if it is marked failed. */
   private failedModelFor(cardId: string): string | null {
     const c = this.kanban.get(cardId);
-    const agentId = c.status === 'triage' ? this.kanban.leadOf(c.projectId) : c.assignee;
-    const own = c.status === 'triage' ? null : c.modelId;
+    // In Triage the workflow's agent step runs, not the assignee (#423): its Couldn't run says what fails.
+    const agentId = c.status === 'triage' ? null : c.assignee;
+    const own = c.modelId;
     const modelId = own ?? (agentId ? this.agents.list().find((a) => a.id === agentId)?.modelId : undefined);
     return modelId && this.models.list().find((m) => m.id === modelId)?.lastError ? modelId : null;
   }
@@ -381,10 +369,11 @@ export class Dispatcher {
     // Working with no run on it (#237 « Restart the run »): back to Ready, the next tick starts a fresh work run.
     else if (c.status === 'running' && !this.runner.current(c.id)) this.kanban.update(c.id, { status: 'ready' }, 'user');
     else if (c.status === 'review') this.recheck(c.id);
+    else if (c.status === 'triage') this.retriage(c.id);
     else {
       this.kanban.emit(c.id);
       // A chat reply that failed (Retry on the chat's « Run failed » row): the agent answers again.
-      if (c.status !== 'triage' && c.status !== 'ready' && this.runner.owesReply(c.id)) this.runner.wake(c.id, { kind: c.status === 'running' ? 'work' : 'chat' });
+      if (c.status !== 'ready' && this.runner.owesReply(c.id)) this.runner.wake(c.id, { kind: c.status === 'running' ? 'work' : 'chat' });
     }
     this.soon();
   }
@@ -425,16 +414,9 @@ export class Dispatcher {
   /** The plain-words « why isn't this moving » shown on the card. */
   reason(c: Card): string | null {
     switch (c.status) {
-      case 'triage': {
-        const t = this.kanban.leadOf(c.projectId);
-        if (!t) return 'no triage agent set: choose the project lead';
-        if (this.runner.current(c.id)) return null;
-        const bad = this.agentUsable(t);
-        if (bad) return bad;
-        const failed = this.failedSinceCanWrote(c.id);
-        if (failed) return `triage failed: ${failed}. Write here or press Retry.`;
-        return this.runner.runs(c.id).length ? 'waiting for your answer' : 'triage starting…';
-      }
+      case 'triage':
+        // Its project's Triage workflow moves it (#423): its run's step, or « nothing triages it ».
+        return this.runner.current(c.id) ? null : this.triageReason(c);
       case 'todo': {
         const open = this.kanban.openParents(c);
         if (c.retry && !open.length) return `retrying at ${hhmm(c.retry.at)}` + (c.retry.reason ? ` · ${c.retry.reason.split('\n')[0]}` : '');

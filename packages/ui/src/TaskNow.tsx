@@ -30,6 +30,15 @@ export const TaskNow = forwardRef<HTMLElement, { card: Card; run: Run | null; on
   const running = card.status === 'running' || run?.status === 'running';
   // « No Review workflow is on in <project> » (#263): nothing reviews it; Master turns it on or validates by hand.
   const off = card.status === 'review' && card.reviewOff ? card.reviewOff : null;
+  // « Nothing triages it » (#423): its project's Triage workflow is off or deleted; Turn it on (makes it again).
+  const triageOff = card.status === 'triage' && card.triageOff ? card.triageOff : null;
+  const turnOnTriage = () => {
+    setBusy(true);
+    api.turnOnTriage(triageOff!.projectId).then(
+      () => setBusy(false),
+      (e: unknown) => (setBusy(false), onError(e)),
+    );
+  };
   const openPr = card.prs.find((p) => p.state === 'open');
   const turnOn = () => {
     setBusy(true);
@@ -78,7 +87,7 @@ export const TaskNow = forwardRef<HTMLElement, { card: Card; run: Run | null; on
           </button>
         )}
       </div>
-      {(v.line || v.branch || v.prNote || act || retry || off) && (
+      {(v.line || v.branch || v.prNote || act || retry || off || triageOff) && (
         <div className={'now-l2' + (v.tone !== 'muted' ? ' ' + v.tone : '')}>
           {v.line && <span>{/[.!?:]$/.test(v.line) ? v.line : v.line + '.'} </span>}
           {v.prNote &&
@@ -107,9 +116,14 @@ export const TaskNow = forwardRef<HTMLElement, { card: Card; run: Run | null; on
               {act.label}
             </button>
           )}
-          {retry && !off && (
+          {retry && !off && !triageOff && (
             <button type="button" className="btn small now-act" onClick={() => api.retry(card.id).catch(onError)}>
               Retry
+            </button>
+          )}
+          {triageOff && (
+            <button type="button" className="btn small primary now-act" disabled={busy} onClick={turnOnTriage}>
+              Turn it on
             </button>
           )}
           {off && (

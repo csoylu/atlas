@@ -4,7 +4,7 @@ import { findSettings, SETTINGS_GROUPS, SETTINGS_PAGES, settingsLabel, settingsP
 describe('settings routes', () => {
   it('has the navigation of the remake (#307): Team, Models (four pages), App', () => {
     expect(SETTINGS_GROUPS.map((g) => [g.title, g.pages.map((p) => p.id)])).toEqual([
-      ['Team', ['projects', 'agents', 'workspaces', 'memory', 'secrets', 'board']],
+      ['Team', ['projects', 'agents', 'workspaces', 'memory', 'secrets']],
       ['Models', ['model-list', 'subscriptions', 'api-keys', 'local']],
       ['App', ['profile', 'appearance', 'voice', 'usage', 'about']],
     ]);
@@ -22,7 +22,8 @@ describe('settings routes', () => {
     expect(settingsPageOf('agents', undefined)).toBe('agents');
     expect(settingsPageOf('models', undefined)).toBe('subscriptions');
     expect(settingsPageOf('settings', 'models')).toBe('subscriptions');
-    expect(settingsPageOf('settings', 'board')).toBe('board');
+    // Board & triage is gone (#423: triage is a workflow): its old hash opens Agents, like any unknown page.
+    expect(settingsPageOf('settings', 'board')).toBe('agents');
     expect(settingsPageOf('settings', 'nope')).toBe('agents');
     expect(settingsRoute('#/settings/nope')).toEqual({ page: 'agents', rest: '', path: '#/settings/agents' });
     expect(settingsRoute('#/agents')).toEqual({ page: 'agents', rest: '', path: '#/settings/agents' });
@@ -77,7 +78,7 @@ describe('find a setting', () => {
     expect(findSettings('ollama')).toEqual(['local']);
     expect(findSettings('chatgpt')).toEqual(['subscriptions']);
     expect(findSettings('tasks at once')).toEqual(['agents']);
-    expect(findSettings('triage')).toEqual(['board']);
+    expect(findSettings('triage')).toEqual([]);
     expect(findSettings('version')).toEqual(['about']);
     expect(findSettings('allowed hosts')).toEqual(['workspaces']);
     expect(findSettings('internet')).toEqual(['workspaces']);

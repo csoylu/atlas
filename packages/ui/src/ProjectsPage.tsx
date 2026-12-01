@@ -407,7 +407,9 @@ function NewProject({ agents, onDone, onError }: { agents: Agent[]; onDone(): vo
             </option>
           ))}
         </select>
-        <span className="pj-check">Gets the project's new tasks and sorts them, like triage today. Always a member.</span>
+        <span className="pj-check">
+          Leads the team: steps in when a run is stopped by the loop guard. Who triages new tasks is the agent of <a href="#/workflows">Workflows → Triage</a>. Always a member.
+        </span>
       </label>
       <div className="field">
         Members
@@ -486,6 +488,7 @@ function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onErro
   const open = projCards.filter(isOpen);
   const running = projCards.filter((c) => c.status === 'running');
   const wfs = workflows.filter((w) => w.projectId === p.id);
+  const triageWf = wfs.find((w) => w.origin === 'triage');
   const save = (patch: Parameters<typeof api.updateProject>[1]) => {
     setSaving(true);
     setFormError(null);
@@ -551,7 +554,15 @@ function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onErro
               <RepoCheckLine repo={repo} check={check} />
             </div>
           )}
-          <SetRow label="Lead" help="Gets the project's new tasks.">
+          <SetRow
+            label="Lead"
+            help={
+              <>
+                Leads the team: steps in when a run is stopped by the loop guard. Who triages new tasks is the agent of{' '}
+                <a href={triageWf ? `#/workflows/${encodeURIComponent(triageWf.id)}` : '#/workflows'}>Workflows → Triage</a>.
+              </>
+            }
+          >
             <select aria-label="Lead" value={p.lead ?? ''} disabled={archived || saving} onChange={(e) => void save({ lead: e.target.value || null })}>
               {!p.lead && <option value="">Nobody (new tasks wait)</option>}
               {agents.map((a) => (
@@ -641,11 +652,11 @@ function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onErro
                   <ul>
                     {run ? (
                       <li>
-                        Its run on #{run.number} stops; {theirs.length > 1 ? `its ${theirs.length} open tasks go` : `#${run.number} goes`} back to Triage for {p.lead} (lead).
+                        Its run on #{run.number} stops; {theirs.length > 1 ? `its ${theirs.length} open tasks go` : `#${run.number} goes`} back to Triage, assigned to {p.lead} (lead).
                       </li>
                     ) : theirs.length ? (
                       <li>
-                        Its {plural(theirs.length, 'open task')} ({theirs.map((c) => '#' + c.number).join(', ')}) {theirs.length === 1 ? 'goes' : 'go'} back to Triage for {p.lead} (lead).
+                        Its {plural(theirs.length, 'open task')} ({theirs.map((c) => '#' + c.number).join(', ')}) {theirs.length === 1 ? 'goes' : 'go'} back to Triage, assigned to {p.lead} (lead).
                       </li>
                     ) : (
                       <li>It has no open task in {p.name}: nothing to hand back.</li>

@@ -98,7 +98,7 @@ describe('the default Review workflow (#263)', () => {
     expect(back.nodes.map((n) => n.config)).toEqual(reviewGraph({ reviewer: 'zurich', other: 'atlas' }).nodes.map((n) => expect.objectContaining(n.config as object)));
     expect(back.enabled).toBe(false); // on/off stays as it was
     const other = e.workflows.create({ name: 'Mine', enabled: false, projectId: 'atlas', nodes: [{ id: 'trigger', kind: 'trigger', x: 0, y: 0, config: { kind: 'manual' } }], edges: [] }, 'user');
-    expect(() => e.workflows.resetReview(other.id)).toThrow(/not a default Review workflow/);
+    expect(() => e.workflows.resetReview(other.id)).toThrow(/not a default workflow/);
   });
 
   it('Review off: the task says « No Review workflow is on », Master gets one Inbox item; Turn it on starts its run and archives it', async () => {

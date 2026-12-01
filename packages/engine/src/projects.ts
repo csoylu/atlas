@@ -19,6 +19,7 @@ interface ProjectRow {
   ci_job: string | null;
   lead: string | null;
   review_seeded: number;
+  triage_seeded: number;
   colour: number;
   network: NetworkLevel;
   allowed_hosts: string;

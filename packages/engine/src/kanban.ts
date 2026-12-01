@@ -33,6 +33,7 @@ import { stripData } from './images.ts';
 import { cardPrs, parsePrUrl } from './prs.ts';
 import { stallOf } from './stalls.ts';
 import { reviewOffOf } from './reviewFlow.ts';
+import { triageOffOf } from './triageFlow.ts';
 import { recordPrEvent, recordTaskEvent } from './workflowEvents.ts';
 import { assertActive, defaultProjectId, defaultProjectOrNull, isMember, leadOf, projectForNewCard, projectRow, resolveProject, scopeFor } from './projects.ts';
 
@@ -244,6 +245,7 @@ export class Kanban {
       statusSince: r.status_since,
       stall: r.board === 'main' ? stallOf(this.db, r.id) : null,
       reviewOff: reviewOffOf(this.db, { id: r.id, status: r.status, board: r.board, projectId: r.project_id }),
+      triageOff: triageOffOf(this.db, { id: r.id, status: r.status, board: r.board, projectId: r.project_id }),
     };
     card.waiting = this.waitingReason(card);
     return card;
@@ -333,7 +335,7 @@ export class Kanban {
     throw new InvalidError(`@${to} is not a member of project ${projectRow(this.db, project).name}: only a project's lead can reach agents of another project`);
   }
 
-  /** The lead of a project (#213): it triages the project's new tasks. */
+  /** The lead of a project (#213): it steps in when the loop guard stops a run (who triages is the Triage workflow's agent, #423). */
   leadOf(projectId: string): string | null {
     return leadOf(this.db, projectId);
   }
