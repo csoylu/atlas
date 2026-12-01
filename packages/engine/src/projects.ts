@@ -8,7 +8,7 @@ import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanba
 
 /**
  * Projects (#213, design §17). A project owns tasks and chats (cards.project_id), artifacts and folders, workflows
- * (null = global) and memories. Agents are global and members of projects; the lead gets the project's new tasks.
+ * (null = global) and memories. Agents are global and members of projects; the lead leads (loop guard), its Triage workflow shapes new tasks (#423).
  * With one project nothing behaves differently from before projects: everything defaults to it.
  */
 

@@ -485,6 +485,11 @@ const REVIEW_GRAPH = {"nodes": [{"id": "trigger", "kind": "trigger", "x": 40, "y
 // The trigger as the API returns it (defaults filled by the schema on save).
 REVIEW_GRAPH.nodes[0].config = { from: [], status: [], assignee: [], ...REVIEW_GRAPH.nodes[0].config };
 const WORKFLOW_REVIEW = { ...WORKFLOW, id: 'wf_uicheckreview', name: 'Review', origin: 'review', projectId: 'atlas', lastRun: null, recentRuns: [], ...REVIEW_GRAPH };
+// #423: the default Triage workflow (triageGraph, prompt cut), on and off.
+const TRIAGE_GRAPH = {"nodes":[{"id":"trigger","kind":"trigger","x":40,"y":80,"config":{"kind":"task","event":"created","status":["triage"],"maxRunsPerHour":10}},{"id":"triage","kind":"agent","x":272,"y":80,"config":{"title":"Triage the task","agentId":"atlas","prompt":"Triage {{task.ref}}, a raw idea from Master, into work agents can do (not the work itself).\n- One piece: task_update it (clear title, body with context and acceptance criteria, assignee, priority 0-3)","newTaskEachRun":false,"inThread":true,"verdict":false}},{"id":"still","kind":"condition","x":504,"y":80,"config":{"test":"fields","title":"Still in Triage?","match":"all","tests":[{"field":"task.status","op":"is","value":"triage"}]}},{"id":"failed","kind":"action","x":272,"y":288,"config":{"do":"notify","title":"Tell you it failed","text":"Triage of {{task.ref}} failed: {{last.summary}}. Write in the task to try again."}},{"id":"answer","kind":"wait","x":504,"y":288,"config":{"title":"Your answer in the task","for":"reply","limitMin":43200}}],"edges":[{"from":"trigger","exit":"start","to":"triage"},{"from":"triage","exit":"done","to":"still"},{"from":"triage","exit":"not done","to":"failed"},{"from":"still","exit":"yes","to":"answer"},{"from":"failed","exit":"done","to":"answer"},{"from":"answer","exit":"event","to":"triage"}]};
+TRIAGE_GRAPH.nodes[0].config = { from: [], assignee: [], ...TRIAGE_GRAPH.nodes[0].config };
+const WORKFLOW_TRIAGE = { ...WORKFLOW, id: 'wf_uichecktriage', name: 'Triage', origin: 'triage', projectId: 'atlas', enabled: true, lastRun: null, recentRuns: [], ...TRIAGE_GRAPH };
+const WORKFLOW_TRIAGE_OFF = { ...WORKFLOW_TRIAGE, id: 'wf_uichecktriageoff', enabled: false };
 const WORKFLOW_REVIEW_EMPTY = {
   ...WORKFLOW_REVIEW, id: 'wf_uicheckreview0', enabled: true,
   nodes: REVIEW_GRAPH.nodes.map((n) => (n.kind === 'agent' ? { ...n, config: { ...n.config, agentId: null } } : n.id === 'own' ? { ...n, config: { ...n.config, tests: [{ ...n.config.tests[0], value: '' }] } } : n)),
@@ -742,6 +747,10 @@ const SCREENS = [
   { name: 'workflow-webhook-call', hash: '#/workflows/wf_uicheckhook', ready: '.wf-node, .wf-phone', workflows: true, then: { js: `document.querySelector('.wf-plane .wf-node[data-id="trigger"]')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, isPrimary: true })); document.querySelector('.wf-plane .wf-node[data-id="trigger"]')?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, isPrimary: true })); await new Promise((r) => setTimeout(r, 200)); for (let i = 0; i < 40 && !document.querySelector('.wf-hookbody'); i++) await new Promise((r) => setTimeout(r, 50)); document.querySelector('.wf-pflt')?.scrollIntoView({ block: 'start' }); document.body.dataset.wfSel = '1';`, ready: 'body[data-wf-sel]' }, keys: ['.wf-title'] },
   { name: 'workflow-fields', hash: '#/workflows/wf_uicheckev', ready: '.wf-node, .wf-phone', workflows: true, then: { js: `const n = document.querySelector('.wf-plane .wf-node[data-id="fix"]'); if (n) { n.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, isPrimary: true })); n.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, isPrimary: true })); for (let i = 0; i < 40 && !document.querySelector('.wf-ins > button'); i++) await new Promise((r) => setTimeout(r, 50)); document.querySelector('.wf-ins > button')?.click(); for (let i = 0; i < 40 && !document.querySelector('.wf-picker'); i++) await new Promise((r) => setTimeout(r, 50)); } document.body.dataset.wfSel = '1';`, ready: 'body[data-wf-sel]' }, keys: ['.wf-title', '.wf-side .sd-head b'] },
   { name: 'workflow-review', hash: '#/workflows/wf_uicheckreview/step/review', ready: '.wf-side, .wf-phone', workflows: true, keys: ['.wf-title', '.wf-side .sd-head b', '.wf-switch-row b'] },
+  { name: 'workflows-triage', hash: '#/workflows', ready: '.wf-row', workflows: true, triage: true, keys: ['.wfl-name', '.wfl-def'] },
+  { name: 'workflow-triage', hash: '#/workflows/wf_uichecktriage/step/triage', ready: '.wf-side, .wf-phone', workflows: true, triage: true, keys: ['.wf-title', '.wf-side .sd-head b'] },
+  { name: 'workflow-triage-wait', hash: '#/workflows/wf_uichecktriage/step/answer', ready: '.wf-side, .wf-phone', workflows: true, triage: true, keys: ['.wf-title', '.wf-side .sd-head b'] },
+  { name: 'workflow-triage-off', hash: '#/workflows/wf_uichecktriageoff', ready: '.wf-off', workflows: true, triage: true, keys: ['.wf-off', '.wf-title'] },
   { name: 'workflow-review-empty', hash: '#/workflows/wf_uicheckreview0/step/review', ready: '.wf-noagent', workflows: true, keys: ['.wf-noagent b', '.wf-title'] },
   { name: 'workflow-run-pr', hash: '#/workflows/wf_uicheckev/runs/wr_uicheckev', ready: '.wf-run, .wf-phone', workflows: true, keys: ['.wf-title', '.wf-runs button'] },
   { name: 'workflow-loop', hash: '#/workflows/wf_uicheckloop', ready: '.wf-node, .wf-phone', workflows: true, keys: ['.wf-title'] },
@@ -898,14 +907,14 @@ handlers.set('Fetch.requestPaused', async ({ requestId, request }) => {
     if (screen?.secrets && request.method === 'GET' && url.pathname === '/api/secrets/status') return await json(screen.secrets);
     if (request.method === 'GET' && url.pathname === `/api/cards/${encodeURIComponent(modalCard.id)}/workflows` && screen?.taskWorkflows) return await json(TASK_WORKFLOWS);
     if (screen?.workflows && request.method === 'GET') {
-      const W = [WORKFLOW, WORKFLOW_OFF, WORKFLOW_EV, WORKFLOW_LOOP, WORKFLOW_HOOK, WORKFLOW_REVIEW, WORKFLOW_REVIEW_EMPTY];
+      const W = [WORKFLOW, WORKFLOW_OFF, WORKFLOW_EV, WORKFLOW_LOOP, WORKFLOW_HOOK, WORKFLOW_REVIEW, WORKFLOW_REVIEW_EMPTY, ...(screen.triage ? [WORKFLOW_TRIAGE, WORKFLOW_TRIAGE_OFF] : [])];
       if (url.pathname === '/api/workflows') return await json([...W, ...(await get('/workflows'))]);
       const one = W.find((w) => url.pathname === `/api/workflows/${w.id}`);
       if (one) return await json(one);
       if (url.pathname === '/api/workflows/wf_uicheck/runs') return await json([WF_RUN, WF_RUN1].map(({ steps, ...r }) => r));
       if (url.pathname === '/api/workflows/wf_uicheckoff/runs') return await json([]);
       if (url.pathname === '/api/workflows/wf_uicheckev/runs' || url.pathname === '/api/workflows/wf_uicheckloop/runs') return await json([WF_EV_RUN].map(({ steps, ...r }) => r));
-      if (url.pathname === '/api/workflows/wf_uicheckhook/runs' || url.pathname.startsWith('/api/workflows/wf_uicheckreview')) return await json([]);
+      if (url.pathname === '/api/workflows/wf_uicheckhook/runs' || url.pathname.startsWith('/api/workflows/wf_uicheckreview') || url.pathname.startsWith('/api/workflows/wf_uichecktriage')) return await json([]);
       if (url.pathname === '/api/workflows/wf_uicheckhook/hook') return await json(WF_HOOK);
       if (/^\/api\/workflows\/[^/]+\/fields$/.test(url.pathname)) return await json(WF_FIELDS);
       if (/^\/api\/workflow-runs\/[^/]+\/context$/.test(url.pathname)) return await json({ ...WF_CONTEXT, runId: url.pathname.split('/')[3] });

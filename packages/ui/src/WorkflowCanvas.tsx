@@ -330,7 +330,7 @@ export function WorkflowCanvas(props: {
     />
   ) : !w.enabled && !w.commandSteps.some((c) => !c.approved) ? (
     <div className="wf-off">
-"      {w.origin === 'review'
+      {w.origin === 'review'
         ? "Off: no pull request of this project is reviewed or merged. Its tasks In review say so, with Turn it on and Validate by hand."
         : w.origin === 'triage'
           ? "Off: nothing triages this project's new tasks. They stay in Triage and say so, with Turn it on, and each one gets an Inbox item."

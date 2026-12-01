@@ -48,7 +48,7 @@ export function ProjectsPage(props: { rest: string; agents: Agent[]; cards: Card
       </HeaderActions>
       <p className="set-lead">
         A project is a repo your agents work on, with its own tasks, chats, artifacts, memory, secrets and workflows. Each member works in its own clone of the
-        repo; the lead gets the project's new tasks.
+        repo; its Triage workflow shapes the project's new tasks.
       </p>
       {all.length === 1 && (
         <div className="pj-note">
