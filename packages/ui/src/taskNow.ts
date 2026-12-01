@@ -26,7 +26,7 @@ export interface NowView {
 }
 
 export function taskNow(
-  card: Pick<Card, 'status' | 'block' | 'waiting' | 'stall' | 'statusSince' | 'prs' | 'assignee'> & { reviewOff?: Card['reviewOff'] },
+  card: Pick<Card, 'status' | 'block' | 'waiting' | 'stall' | 'statusSince' | 'prs' | 'assignee'> & { reviewOff?: Card['reviewOff']; triageOff?: Card['triageOff'] },
   run: Pick<Run, 'status' | 'agentId'> | null,
   now = Date.now(),
 ): NowView {
@@ -45,7 +45,11 @@ export function taskNow(
     view.line = stallText(card.stall, card.statusSince, now);
     view.tone = 'stuck';
   } else if (!card.block) {
-    if (card.waiting) {
+    if (card.status === 'triage' && card.triageOff) {
+      // Nothing triages it (#423): its project's Triage workflow is off or deleted; Turn it on, no fallback.
+      view.line = `Nothing triages it: ${card.triageOff.projectName}'s Triage workflow is off.`;
+      view.tone = 'warn';
+    } else if (card.waiting) {
       view.line = card.waiting;
       if (prUnreadable(card) || (card.status === 'review' && card.reviewOff)) view.tone = 'warn';
     } else if (run?.status === 'running') view.line = `@${run.agentId || card.assignee} is working.`;

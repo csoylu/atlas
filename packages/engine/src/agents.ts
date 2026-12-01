@@ -2,6 +2,7 @@ import { join, resolve } from 'node:path';
 import { cardRef, CreateAgent, UpdateAgent, type Agent } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import { ConflictError, NotFoundError } from './kanban.ts';
+import { triagersOf } from './triageFlow.ts';
 
 interface AgentRow {
   id: string;
@@ -69,8 +70,9 @@ export class Agents {
     return this.get(c.id);
   }
 
-  /** Delete an agent. Refused while open cards are assigned to it (a running one included: no implicit kill), or it
-   * triages (reassign first). Done, closed (cancelled) and archived cards don't count. */
+  /** Delete an agent. Refused while open cards are assigned to it (a running one included: no implicit kill), while it
+   * triages in a Triage workflow that is on (#423: choose another agent there first), or while it leads a project.
+   * Done, closed (cancelled) and archived cards don't count. */
   remove(id: string): void {
     this.get(id);
     const cards = this.db
@@ -78,9 +80,14 @@ export class Agents {
       .all(id) as { id: string; number: number | null }[];
     if (cards.length)
       throw new ConflictError(`@${id} still has open tasks: ${cards.map(cardRef).join(', ')}. Reassign, finish or close them first.`);
+    const triages = triagersOf(this.db, id);
+    if (triages.length)
+      throw new ConflictError(
+        `@${id} triages in ${triages.map((t) => `${t.workflowName}${t.projectName ? ` (${t.projectName})` : ''}`).join(', ')}: choose another agent there first.`,
+      );
     const leads = this.db.prepare('SELECT name FROM projects WHERE lead = ? ORDER BY created_at').all(id) as { name: string }[];
     if (leads.length)
-      throw new ConflictError(`@${id} leads ${leads.map((p) => p.name).join(', ')} (the triage agent): pick another one in Settings → Board first.`);
+      throw new ConflictError(`@${id} leads ${leads.map((p) => p.name).join(', ')}: choose another lead in Settings → Projects first.`);
     this.db.transaction(() => {
       // Their direct chat goes with them (kept in the database, archived).
       this.db.prepare("UPDATE cards SET status = 'archived' WHERE board = 'direct' AND assignee = ?").run(id);

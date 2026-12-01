@@ -115,7 +115,7 @@ describe('inbox', () => {
     expect(() => e.notifications.read(9999)).toThrow(/not found/);
   });
 
-  it('a failed work run: needs you with failed = true; a failed triage: a run.failed update', async () => {
+  it("a failed work run: needs you with failed = true; a failed triage: the Triage workflow's « Tell you it failed » (#423)", async () => {
     const fake = new FakeProvider([[use('task_complete', { summary: 'never' })]]);
     fake.complete = async () => {
       throw new ModelError('429 rate limit after 3 retries');
@@ -129,7 +129,7 @@ describe('inbox', () => {
     await until(() => updates().length > 0, 'triage failure noted');
     const inbox = e.notifications.inbox();
     expect(inbox.needsYou).toMatchObject([{ card: { id: work.id }, failed: true, unread: true }]);
-    expect(updates()).toMatchObject([{ kind: 'run.failed', title: 'Raw idea', cardId: idea.id, body: expect.stringContaining('429 rate limit') }]);
+    expect(updates()).toMatchObject([{ kind: 'workflow.notify', title: 'Triage: Tell you it failed', cardId: idea.id, body: expect.stringContaining('429 rate limit') }]);
   });
 
   it('serves the inbox over the API: list, read, archive, archive all read', async () => {

@@ -292,6 +292,8 @@ export const api = {
   resetWorkflow: (id: string) => call<Workflow>('POST', `/workflows/${id}/reset`),
   /** « Turn it on » (#263): the project's Review workflow on, or made again if deleted. */
   turnOnReview: (projectId: string) => call<Workflow>('POST', `/projects/${projectId}/review-workflow`),
+  /** « Turn it on » (#423): the project's Triage workflow on, or made again if deleted. */
+  turnOnTriage: (projectId: string) => call<Workflow>('POST', `/projects/${projectId}/triage-workflow`),
   /** « Validate by hand » (#263): Master validates and merges the task's PR at `sha`, same gate as the terminal. */
   validateByHand: (cardId: string, sha: string) => call<{ result: string[]; card: Card }>('POST', `/cards/${cardId}/validate`, { sha }),
   approveWorkflow: (id: string, revision: number) => call<Workflow>('POST', `/workflows/${id}/approve`, { revision }),

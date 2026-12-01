@@ -259,6 +259,8 @@ Statuses: `triage → todo → ready → running → (blocked | review) → done
 - Comments on a running card are delivered to the agent at its next turn.
 - No automatic decomposition: only an agent or the user creates cards.
 - Notifications: only `needs_input`, `capability` blocks and cards the user subscribed to. Not every status change.
+- **Triage** (#423): the dispatcher never starts a task in `triage`. Its project's default Triage workflow (§9.2) does;
+  with that workflow off or deleted the task stays in Triage and says « Nothing triages it » (no fallback to the lead).
 
 ### 7.1 Tasks linked to their pull requests (#189, built 18 Nov 2026, `engine/src/prs.ts`; the review: §9.1, #263)
 - **Link.** The builder ends its run with `task_request_review({summary, prs: [url…]})`: rows in `card_prs` (repo,
@@ -553,7 +555,8 @@ A workflow is a small graph: one **trigger** wired to **steps**. Mockup: paris's
   has no verdict to give.
 - **Wait** (#261): until an event about the run's task or PR, at most `limitMin` (1 min – 30 days): CI finished
   (success or failure on the head), CI green, a conflict, the PR merged, the task unblocked (out of Blocked), the task
-  in a given status. Read from the stored task and PR, so already true at the start goes on at once; no model, no
+  in a given status, your answer in the task (`reply`, #423: the user writes in the run's task after the step
+  started). Read from the stored task and PR, so already true at the start goes on at once; no model, no
   process: each tick (15 s and after every card event) checks it. Its deadline is an instant stored on the step
   (`deadline_at`): a restart past it takes `timed out` at once. While it waits the run is *running* (waiting for an
   event, not for Master). The crash test has a waiting run.
@@ -633,6 +636,27 @@ edit, turn off and reset. One per project with a GitHub repo, `workflows.origin 
   per task, archived when it leaves the state; turning Review on starts a run on each waiting task. The loop guard
   turning the default Review off says so in its Inbox item (the whole project's review is off).
 - **Retry** on a task In review (#221, #237): the Review run's « couldn't run » step tries now; with no run, a new one.
+
+### 9.2 The default Triage workflow (#423, 1 Dec 2026, `engine/src/triageFlow.ts`, migration 0077; design paris's #422)
+Triage used to be a hard-coded dispatcher path (run kind `triage`, the triage prompt in the runner, Settings → Board &
+triage). It is now an ordinary workflow (`origin = 'triage'`), seeded once per project (`projects.triage_seeded`; one
+Master deletes is not made again), on, with the « default » badge and « Reset to default » like Review. Nothing in the
+engine knows its name: it is built from generic steps only.
+- **Steps**: (1) trigger task event `created`, status Triage, loop guard 10 runs an hour → (2) agent step « Triage the
+  task » (`id 'triage'`, in the task thread, its agent the project's lead at seeding time, its prompt the old triage
+  instructions, now editable) → *done* → (3) condition « Still in Triage? » (`task.status is triage`): *no* ends the run
+  (the agent moved or archived it), *yes* (it asked one question) → (4) Wait « Your answer in the task » (`reply`, 30
+  days, then `timed out`) → back to (2). *Not done* on (2) → (5) notify « Tell you it failed » (one Inbox item) → (4).
+- **Tasks already in Triage** at seeding, or when Triage is turned on, get a run (its trigger step says why).
+- **Off or deleted** (`Card.triageOff`): the task's line reads « Nothing triages it: <Project>'s Triage workflow is off »
+  with **Turn it on** (`POST /api/projects/:id/triage-workflow`: on again, or made again from the default). One
+  `triage.off` Inbox item per task, archived when it leaves Triage or the workflow is on again.
+- **Retry** on a task in Triage: its Triage run's « couldn't run » step tries now; with no run, a new one; off: refused
+  with « Turn it on first ».
+- **Who triages** is read from the workflows: the agents page shows a « triage » badge and « Triages new tasks in
+  Triage (Project) »; deleting that agent is refused until another agent is chosen there. The lead keeps leading (loop
+  guard) but no longer triages.
+- A step run in the task thread: the runner's system lines defer to the step prompt (no built-in work or triage text).
 
 ## 10. Tools (v1)
 | Tool | Notes |
@@ -825,7 +849,7 @@ the diagram « Secrets in Atlas: flow » and the mockup « Settings → Secrets 
 - Settings (restructured 12 Nov 2026): one plain « Settings » item at the bottom of the sidebar opens `#/settings/<page>`
   (the last one visited). Inside the sheet a second navigation (200px, same nav-item style, small group titles,
   counts on the right) lists the pages; under 900px it collapses to a select at the top. Top bar: « Settings » + page.
-  - Team: **Agents** (`agents`, count) · **Memory** (`memory`, every memory, design §8) · **Board & triage** (`board`, triage agent).
+  - Team: **Agents** (`agents`, count) · **Memory** (`memory`, every memory, design §8); Board & triage was removed by #423 (triage is a workflow, §9.2).
   - Models: **Subscriptions** (`subscriptions`: Claude plan and ChatGPT plan accounts with quota bars; drag the grip,
     or arrow keys on it, to set the failover order via `PUT /api/plan-accounts/order`) · **API keys** (`api-keys`,
     Anthropic accounts) · **Local** (`local`, Ollama server, installed models, download) · **Model list**
@@ -900,7 +924,7 @@ prevents it:
 
 ## 16. Decisions (9 Nov 2026)
 These override the sections above where they differ.
-- **Triage agent.** The user drops raw ideas in `triage`. A designated triage agent (setting, default atlas) picks every
+- **Triage agent** (superseded by #423, §9.2: the Triage workflow's agent step does this). The user drops raw ideas in `triage`. A designated triage agent (setting, default atlas) picks every
   `triage` card, rewrites title/body, splits it into cards if needed, sets assignee, priority and parents, then moves
   each to `todo` (has an open blocker/parent) or `ready`. This is the only « decomposition », and it's done by an
   agent through `card_*` tools (§7 stays true: no hidden automatic splitting).
@@ -1131,7 +1155,7 @@ A project is a repo the team works on: a name, a GitHub repo `owner/name` (fixed
   member. Agent tools (task_list/show/update, schedule_*, artifact_*) act on the run's project; `project` may name
   another one only for a lead (of either project), anyone else gets « only a project's lead can act on another
   project ». agent_message / task_message: members of the same project; crossing is for a lead.
-- **Triage**: a project's new tasks go to its lead. Who reviews is the agent of the Review workflow's steps (§9.1, #334).
+- **Triage**: a project's new tasks go to its Triage workflow's agent (§9.2, #423; seeded with the lead). Who reviews is the agent of the Review workflow's steps (§9.1, #334).
 - **System prompt**: « # This conversation » names the project, its repo and lead; « # Team (project X) » lists its
   members only.
 - **API**: `GET/POST /api/projects`, `GET/PATCH /api/projects/:id` (name, lead, members, colour; repo only while

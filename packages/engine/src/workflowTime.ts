@@ -63,7 +63,7 @@ export function stepTitle(n: WorkflowNode): string {
   }
   if (n.kind === 'wait') {
     const c = n.config;
-    const what = { ciFinished: 'CI finished on the PR', ciGreen: 'CI green on the PR', conflict: 'A conflict on the PR', merged: 'The PR merged', unblocked: 'The task unblocked', status: `The task in ${c.status ?? '?'}` }[c.for];
+    const what = { ciFinished: 'CI finished on the PR', ciGreen: 'CI green on the PR', conflict: 'A conflict on the PR', merged: 'The PR merged', unblocked: 'The task unblocked', status: `The task in ${c.status ?? '?'}`, reply: 'Your answer in the task' }[c.for];
     return `Wait: ${what}`;
   }
   const c = n.config;

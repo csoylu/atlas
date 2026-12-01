@@ -107,7 +107,7 @@ export async function setupReview(o: { script?: LaunchOptions['script']; dbFile?
   });
   const e = t.engine;
   for (const id of ['zurich', 'munih']) if (!e.agents.list().some((a) => a.id === id)) e.agents.create({ id, modelId: e.agents.get('atlas').modelId });
-  e.settings.update({ triageAgent: 'atlas' });
+  e.projects.update('atlas', { lead: 'atlas' });
 
   // The poller's clock (the « can't read since » item waits 15 min).
   (e.prs as unknown as { now: () => number }).now = () => clock.now;

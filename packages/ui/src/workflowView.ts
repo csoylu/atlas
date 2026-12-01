@@ -168,7 +168,7 @@ export function nodeTitle(n: WorkflowNode, nodes: WorkflowNode[] = []): string {
   }
 }
 
-const WAIT_TEXT = { ciFinished: 'CI finished', ciGreen: 'CI green', conflict: 'a conflict', merged: 'the PR merged', unblocked: 'the task unblocked', status: 'the task in' } as const;
+const WAIT_TEXT = { ciFinished: 'CI finished', ciGreen: 'CI green', conflict: 'a conflict', merged: 'the PR merged', unblocked: 'the task unblocked', status: 'the task in', reply: 'your answer in the task' } as const;
 const OP_TEXT = { is: 'is', isNot: 'is not', contains: 'contains', notContains: 'does not contain', isEmpty: 'is empty', isNotEmpty: 'is not empty', gt: '>', lt: '<' } as const;
 
 function actionText(c: Extract<WorkflowNode, { kind: 'action' }>['config']): string {
@@ -821,4 +821,36 @@ export function verdictSteps(workflows: Workflow[]): { agentId: string; workflow
       if (n.kind === 'agent' && n.config.inThread && n.config.verdict && n.config.agentId && !out.some((x) => x.agentId === n.config.agentId && x.workflowId === w.id))
         out.push({ agentId: n.config.agentId, workflowId: w.id, workflowName: w.name, projectId: w.projectId });
   return out;
+}
+
+/**
+ * Who triages new tasks (#423), read from the workflows: the agent of each default Triage workflow that is on, once
+ * per workflow. Replaces the triage agent setting (Settings → Board & triage, removed).
+ */
+export function triageSteps(workflows: Workflow[]): { agentId: string; workflowId: string; workflowName: string; projectId: string | null }[] {
+  const out: { agentId: string; workflowId: string; workflowName: string; projectId: string | null }[] = [];
+  for (const w of workflows)
+    if (w.origin === 'triage' && w.enabled)
+      for (const n of w.nodes)
+        if (n.kind === 'agent' && n.config.agentId && !out.some((x) => x.agentId === n.config.agentId && x.workflowId === w.id))
+          out.push({ agentId: n.config.agentId, workflowId: w.id, workflowName: w.name, projectId: w.projectId });
+  return out;
+}
+
+/**
+ * What triages a project's new tasks (#423), for the board's hints: its Triage workflow (the first, if several), on or
+ * not, and the agent of its agent step. No workflow at all reads as off: nothing triages.
+ */
+export function triageOf(workflows: Workflow[], projectId: string): { on: boolean; agentId: string | null } {
+  const w = workflows.find((x) => x.origin === 'triage' && x.projectId === projectId && x.enabled) ?? null;
+  const agent = w?.nodes.find((n) => n.kind === 'agent' && n.config.agentId);
+  return { on: !!w, agentId: agent?.kind === 'agent' ? (agent.config.agentId ?? null) : null };
+}
+
+/** The board's Triage hints (#423): the empty column (`many`) and the new-task note (one task), per project. */
+export function triageHint(workflows: Workflow[], project: { id: string; name: string }, many: boolean): string {
+  const t = triageOf(workflows, project.id);
+  const its = `${project.name}'s Triage workflow`;
+  if (!t.on) return many ? `Ideas land here. ${its} is off: they stay in Triage until you move them.` : `${its} is off: it stays in Triage until you move it.`;
+  return many ? `Ideas land here. ${its} shapes them into tasks.` : `${its} shapes it${t.agentId ? ` (@${t.agentId})` : ''}.`;
 }

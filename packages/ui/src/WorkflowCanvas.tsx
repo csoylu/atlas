@@ -229,6 +229,12 @@ export function WorkflowCanvas(props: {
     return n?.kind === 'agent' && n.config.agentId ? `@${n.config.agentId}` : null;
   };
   const resetText = () => {
+    if (w.origin === 'triage') {
+      // Triage (#423): its five steps come back; the agent of « Triage the task » stays.
+      const t = agentOf('triage');
+      const kept = t ? ` The agent chosen now stays: ${t} in « Triage the task ».` : ' No agent is chosen in « Triage the task » yet: choose it after.';
+      return `Reset « ${w.name} » to the default? Its five steps, their links and their layout come back, and your changes to them are lost.${kept} On/off and its runs stay.`;
+    }
     const [a, b] = [agentOf('review'), agentOf('review2')];
     const kept =
       a || b
@@ -239,7 +245,7 @@ export function WorkflowCanvas(props: {
   const resetButton = (
     <button
       className="btn ghost"
-      title="Bring back the default Review workflow's nine steps, their links and layout"
+      title={`Bring back the default ${w.origin === 'triage' ? "Triage workflow's five" : "Review workflow's nine"} steps, their links and layout`}
       onClick={() => {
         if (!window.confirm(resetText())) return;
         api.resetWorkflow(w.id).catch(onError);
@@ -276,7 +282,7 @@ export function WorkflowCanvas(props: {
           {save.state === 'saving' ? 'saving…' : save.state === 'error' ? 'not saved' : `saved · edited ${relative(new Date(save.at).toISOString())}`}
         </span>
       )}
-      {!phone && mode === 'edit' && w.origin === 'review' && resetButton}
+      {!phone && mode === 'edit' && (w.origin === 'review' || w.origin === 'triage') && resetButton}
       {(
         <div className="segmented wf-seg">
           <button className={mode === 'edit' ? 'on' : ''} aria-pressed={mode === 'edit'} onClick={() => props.go(base)}>
@@ -326,7 +332,9 @@ export function WorkflowCanvas(props: {
     <div className="wf-off">
       {w.origin === 'review'
         ? "Off: no pull request of this project is reviewed or merged. Its tasks In review say so, with Turn it on and Validate by hand."
-        : "Off: the trigger doesn't fire. Run now still works; runs already started finish."}
+        : w.origin === 'triage'
+          ? "Off: nothing triages this project's new tasks. They stay in Triage and say so, with Turn it on, and each one gets an Inbox item."
+          : "Off: the trigger doesn't fire. Run now still works; runs already started finish."}
     </div>
   ) : null;
 
@@ -350,7 +358,7 @@ export function WorkflowCanvas(props: {
             ))}
           </div>
           {mode === 'edit' && <p className="wf-sum">Edit the steps on a wider screen.</p>}
-          {mode === 'edit' && w.origin === 'review' && <div className="wf-phone-reset">{resetButton}</div>}
+          {mode === 'edit' && (w.origin === 'review' || w.origin === 'triage') && <div className="wf-phone-reset">{resetButton}</div>}
         </div>
       </div>
     );

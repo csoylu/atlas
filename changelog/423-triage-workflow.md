@@ -1,0 +1,3 @@
+## Changed · #423 · Triage is now a default « Triage » workflow in each project that you can see and edit, and Settings → Board & triage is gone.
+
+Each project gets a « Triage » workflow (with the « default » badge, like Review): a new task in Triage starts it, its agent (the project's lead to begin with) shapes the task, and when it asks you a question the run waits for your answer in the task (a new Wait option, « Your answer in the task »). If its run fails, you get an Inbox item, and writing in the task tries again. With the workflow off or deleted, the task stays in Triage and says « Nothing triages it », with Turn it on. The project lead keeps leading the team but no longer triages.

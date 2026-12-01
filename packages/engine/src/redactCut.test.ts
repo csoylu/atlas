@@ -156,7 +156,7 @@ describe('cut output is redacted before it is cut (#227)', () => {
     // Exit note: the last 2000 bytes of the log, the value starting 7 bytes before them.
     const card = await run(l);
     await eventually(
-      () => expect(JSON.stringify(l.engine.db.prepare("SELECT content FROM messages WHERE author = 'system'").all())).toContain('Background process'),
+      () => expect(JSON.stringify(l.engine.db.prepare("SELECT content FROM messages WHERE author = 'system' AND conversation_id = ?").all(card.conversationId))).toContain('Background process'),
       { timeout: 5000, what: 'the exit note' },
     );
     const note = JSON.stringify(l.engine.db.prepare("SELECT content FROM messages WHERE author = 'system'").all());

@@ -42,6 +42,7 @@ const card = (over: Partial<Card> = {}): Card => ({
   statusSince: ago(0),
   stall: null,
   reviewOff: null,
+  triageOff: null,
   ...over,
 });
 const pr = (over: Partial<CardPr> = {}): CardPr => ({

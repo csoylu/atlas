@@ -43,6 +43,7 @@ import { insertNotification, type NewNotification } from './notifications.ts';
 import { parsePrUrl } from './prs.ts';
 import type { EventData } from './workflowEvents.ts';
 import { REVIEW_NAME, reviewGraph, type Reviewers } from './reviewFlow.ts';
+import { TRIAGE_NAME, triageGraph, userNameOf } from './triageFlow.ts';
 import { payloadFields, type HookBody, type HookTokens } from './webhooks.ts';
 import { validate, type Gh } from '../../../scripts/pr/validate.mjs';
 import { SecretsUnavailable, type Secrets } from './secrets.ts';
@@ -670,7 +671,13 @@ export class Workflows {
   resetReview(id: string, by = 'user'): Workflow {
     this.tx(() => {
       const w = this.row(id);
-      if (w.origin !== 'review') throw new InvalidError(`workflow « ${w.name} » is not a default Review workflow: nothing to reset it to`);
+      if (w.origin === 'triage') {
+        // Triage (#423): the five steps come back; the agent of « Triage the task » chosen now stays.
+        const agent = this.get(id).nodes.find((n): n is AgentNode => n.kind === 'agent' && n.id === 'triage') ?? this.get(id).nodes.find((n): n is AgentNode => n.kind === 'agent');
+        this.saveGraph(id, { revision: w.revision, ...triageGraph(agent?.config.agentId ?? null, userNameOf(this.db)) }, by);
+        return;
+      }
+      if (w.origin !== 'review') throw new InvalidError(`workflow « ${w.name} » is not a default workflow: nothing to reset it to`);
       this.saveGraph(id, { revision: w.revision, ...reviewGraph(this.reviewersOf(id)) }, by);
     });
     return this.get(id);
@@ -686,16 +693,38 @@ export class Workflows {
     return { reviewer, other };
   }
 
+  /* ── The default Triage workflow (#423) ── */
+
+  /** Create the project's default Triage workflow (on), its agent step's agent `agentId` (null: none yet); its id. */
+  createTriage(projectId: string, agentId: string | null, user: string): string {
+    const g = triageGraph(agentId, user);
+    const id = 'wf_' + randomUUID().slice(0, 8);
+    this.tx(() => {
+      this.create({ name: TRIAGE_NAME, enabled: true, projectId, ...g }, 'atlas', id);
+      this.db.prepare("UPDATE workflows SET origin = 'triage' WHERE id = ?").run(id);
+    });
+    return id;
+  }
+
+  /** A Triage run on a task already in Triage (#423): at the update, once Triage is on again, or Retry. */
+  startTriage(id: string, cardId: string, how: string): string | null {
+    return this.startOn(id, cardId, 'created', how);
+  }
+
   /**
    * A Review run on a task already In review (#263): at the update, or once its project's Review is on again. `how`
    * says so on the trigger step. Null: one is going, or the loop guard turned the workflow off.
    */
   startReview(id: string, cardId: string, how: string): string | null {
+    return this.startOn(id, cardId, 'review_requested', how);
+  }
+
+  private startOn(id: string, cardId: string, eventName: string, how: string): string | null {
     let runId: string | null = null;
     this.tx(() => {
       const w = this.row(id);
       if (!w.enabled) throw new ConflictError(`workflow « ${w.name} » is off`);
-      runId = this.fire(w, 'task', { subject: { cardId, prUrl: null }, eventName: 'review_requested', how });
+      runId = this.fire(w, 'task', { subject: { cardId, prUrl: null }, eventName, how });
       if (runId && this.runRow(runId).state === 'skipped') runId = null;
     });
     return runId;
@@ -703,12 +732,21 @@ export class Workflows {
 
   /** Where the task's open Review run is (#263), in words for the task's « Now » line, or null (none open). */
   reviewNow(cardId: string): string | null {
+    return this.openRunNow(cardId, 'review', { starting: 'starting the review…', working: 'is reviewing' });
+  }
+
+  /** Where the task's open Triage run is (#423), in words for its card line, or null (none open). */
+  triageNow(cardId: string): string | null {
+    return this.openRunNow(cardId, 'triage', { starting: 'starting…', working: 'is triaging' });
+  }
+
+  private openRunNow(cardId: string, origin: 'review' | 'triage', words: { starting: string; working: string }): string | null {
     const r = this.db
-      .prepare(`SELECT r.* FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id WHERE w.origin = 'review' AND r.subject_card = ? AND r.${OPEN_RUN} ORDER BY r.started_at DESC LIMIT 1`)
-      .get(cardId) as RunRow | undefined;
+      .prepare(`SELECT r.* FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id WHERE w.origin = ? AND r.subject_card = ? AND r.${OPEN_RUN} ORDER BY r.started_at DESC LIMIT 1`)
+      .get(origin, cardId) as RunRow | undefined;
     if (!r) return null;
     const step = this.steps(r.id).filter((s) => !s.ended_at).at(-1);
-    const run = `Review run ${r.number}`;
+    const run = `${origin === 'review' ? 'Review' : 'Triage'} run ${r.number}`;
     if (!step) return `${run}: moving on…`;
     const n = this.node(r.workflow_id, step.node_id);
     const title = n ? stepTitle(n) : step.node_id;
@@ -716,9 +754,9 @@ export class Workflows {
     if (step.kind === 'wait') return `${run} · ${title}: waiting${step.deadline_at ? ` until ${stamp(new Date(step.deadline_at), localTimeZone())}` : ''}`;
     if (step.kind === 'agent') {
       const d = dataOf(step);
-      if (!d.agent) return `${run} · ${title}: starting the review…`;
+      if (!d.agent) return `${run} · ${title}: ${words.starting}`;
       const r2 = d.runId ? (this.db.prepare('SELECT status FROM runs WHERE id = ?').get(d.runId) as { status: string } | undefined) : undefined;
-      return r2?.status === 'running' || r2?.status === 'interrupted' ? `@${d.agent} is reviewing (${run})` : `${run} · ${title}: waiting for @${d.agent}`;
+      return r2?.status === 'running' || r2?.status === 'interrupted' ? `@${d.agent} ${words.working} (${run})` : `${run} · ${title}: waiting for @${d.agent}`;
     }
     return `${run} · ${title}…`;
   }
@@ -1617,6 +1655,11 @@ export class Workflows {
     let hit: string | null = null;
     if (c.for === 'unblocked') hit = card.status !== 'blocked' ? `${this.kanban.ref(card.id)} is ${card.status}` : null;
     else if (c.for === 'status') hit = card.status === c.status ? `${this.kanban.ref(card.id)} is ${card.status}` : null;
+    else if (c.for === 'reply') {
+      // #423: you wrote in the run's task since the step started (an agent's or the engine's message doesn't count).
+      const text = this.lastUserText(card.id, step.started_at);
+      hit = text !== null ? `you wrote: ${cut(text.replace(/\s+/g, ' ').trim(), 120)}` : null;
+    }
     else {
       const pr = this.prOf(run, null);
       const head = pr?.head_sha ? ` on ${pr.head_sha.slice(0, 7)}` : '';
@@ -2519,7 +2562,7 @@ export class Workflows {
       id: r.id,
       name: r.name,
       enabled: !!r.enabled,
-      origin: r.origin === 'schedules' || r.origin === 'review' ? r.origin : null,
+      origin: r.origin === 'schedules' || r.origin === 'review' || r.origin === 'triage' ? r.origin : null,
       revision: r.revision,
       nextRunAt: r.next_run_at,
       lastFiredAt: r.last_fired_at,

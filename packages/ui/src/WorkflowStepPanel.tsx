@@ -569,7 +569,7 @@ function TryOnRun({ w, config, labels, onError }: { w: Workflow; config: Extract
   );
 }
 
-const WAIT_LABEL: Record<WaitFor, string> = { ciFinished: 'CI finished', ciGreen: 'CI green', conflict: 'A conflict', merged: 'The PR merged', unblocked: 'The task unblocked', status: 'The task changes status to…' };
+const WAIT_LABEL: Record<WaitFor, string> = { ciFinished: 'CI finished', ciGreen: 'CI green', conflict: 'A conflict', merged: 'The PR merged', unblocked: 'The task unblocked', status: 'The task changes status to…', reply: 'Your answer in the task' };
 const PR_WAITS: WaitFor[] = ['ciFinished', 'ciGreen', 'conflict', 'merged'];
 
 /** A wait (#262, mockup « Wait »): an event on the run's task or PR, with a time limit. */

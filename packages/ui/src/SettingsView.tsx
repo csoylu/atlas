@@ -178,8 +178,6 @@ export function SettingsView(props: {
               <WorkspacesPage agents={props.agents} stream={stream} onError={onError} />
             ) : page === 'memory' ? (
               <MemoryPage rest={props.memoryRest} agents={props.agents} cards={props.cards} chats={props.chats} stream={stream} settings={props.settings} models={props.models} onSettings={props.onSettings} onError={onError} />
-            ) : page === 'board' ? (
-              <BoardSettings settings={props.settings} agents={props.agents} onSettings={props.onSettings} onError={onError} />
             ) : page === 'secrets' ? (
               <SecretsPage agents={props.agents} cards={props.cards} models={props.models} status={props.secretStatus} userName={props.settings?.userName ?? null} stream={stream} onError={onError} />
             ) : page === 'subscriptions' ? (
@@ -216,40 +214,6 @@ export function SettingsView(props: {
         </div>
       )}
     </div>
-  );
-}
-
-function BoardSettings(props: { settings: Settings | null; agents: Agent[]; onSettings(s: Settings): void; onError(e: unknown): void }) {
-  return (
-    <>
-      <p className="set-lead">
-        Choose who turns ideas in Triage into actionable tasks. Who reviews a project's pull requests is the agent of its Review workflow's steps, in <a href="#/workflows">Workflows</a>.
-      </p>
-      <SetSec first>
-        <SetRows>
-          <SetRow label="Triage agent" help="Nobody: triage tasks wait for you to organize them.">
-            {props.settings ? (
-              <select
-                aria-label="Triage agent"
-                value={props.settings.triageAgent ?? ''}
-                onChange={(e) => {
-                  api.updateSettings({ triageAgent: e.target.value || null }).then(props.onSettings, props.onError);
-                }}
-              >
-                <option value="">Nobody</option>
-                {props.agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    @{a.id}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="hint">Waiting for engine settings…</span>
-            )}
-          </SetRow>
-        </SetRows>
-      </SetSec>
-    </>
   );
 }
 

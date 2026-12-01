@@ -46,6 +46,7 @@ import { Sandbox, type SandboxOptions } from './sandbox.ts';
 import { Network, type NetworkOptions } from './network.ts';
 import { Favicons, type FaviconOptions } from './favicons.ts';
 import { ReviewFlow, openReviewRun } from './reviewFlow.ts';
+import { TriageFlow } from './triageFlow.ts';
 import { Browser, type BrowserHost } from './browser.ts';
 
 export interface EngineOptions {
@@ -167,6 +168,7 @@ export interface Engine {
   prs: Prs;
   stalls: Stalls;
   reviewFlow: ReviewFlow;
+  triageFlow: TriageFlow;
   secrets: Secrets;
   projects: Projects;
   sandbox: Sandbox;
@@ -281,6 +283,10 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   prs.reviewNow = (id) => workflows.reviewNow(id);
   dispatcher.reviewReason = (c) => prs.reason(c);
   dispatcher.recheck = (id) => reviewFlow.retry(id);
+  // Triage is each project's Triage workflow (#423): triageFlow.ts seeds it and shows « nothing triages it ».
+  const triageFlow = new TriageFlow(db, bus, kanban, workflows);
+  dispatcher.triageReason = (c) => triageFlow.reason(c);
+  dispatcher.retriage = (id) => triageFlow.retry(id);
   // Stuck tasks (#237): looked at on the dispatcher's tick.
   const stalls = new Stalls(db, bus, kanban, runner, opts.stallsNow);
   stalls.startProblem = (c) => dispatcher.startProblem(c);
@@ -350,6 +356,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     auth,
     projects,
     reviewFlow,
+    triageFlow,
     sandbox,
     network,
     browser,
@@ -379,6 +386,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     cleanup.ensureSchedule(workflows, agents);
     workflows.start();
     reviewFlow.start();
+    triageFlow.start();
     prs.start();
   }
   voice?.start();
@@ -420,6 +428,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     updater,
     prs,
     reviewFlow,
+    triageFlow,
     stalls,
     url,
     stop: async () => {
@@ -440,6 +449,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
       step('stopping the engine: timers, workflows');
       prs.stop();
       reviewFlow.stop();
+      triageFlow.stop();
       updater.stop();
       workflows.stop();
       await bounded('waiting for the workflow commands', workflows.commandsIdle());

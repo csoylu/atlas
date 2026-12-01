@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { AgentFace } from './AgentFace.tsx';
 import { FAILED, pastedFiles, TASK, TaskImages, useAttachments, useFileDrop, WAITING } from './Images.tsx';
-import { cardRef, type Agent, type Card, type CardStatus, type CreateCard } from '@atlas/shared';
+import { cardRef, type Agent, type Card, type CardStatus, type CreateCard, type Workflow } from '@atlas/shared';
 import { HeaderActions, Icon } from './ScreenHeader.tsx';
 import { api } from './api.ts';
 import { effectiveFilter, inFilter, ProjDot, ProjectFilterButton, ProjTag, projectForNew, useProjectFilter, useProjects } from './projects.tsx';
@@ -14,9 +14,10 @@ import { PrPills } from './PrChips.tsx';
 import { prUnreadable, tilePrs } from './prView.ts';
 import { useMinute } from './useMinute.ts';
 import { useMedia } from './Inbox.tsx';
+import { triageHint } from './workflowView.ts';
 
 const HINT: Partial<Record<CardStatus, string>> = {
-  triage: 'Ideas land here. The triage agent shapes them into tasks.',
+  triage: "Ideas land here. Each project's Triage workflow shapes them into tasks.",
   todo: 'Waits here until its parent tasks are done.',
   ready: 'Starts as soon as the assignee is free.',
   running: 'An agent is working on it.',
@@ -46,6 +47,8 @@ export function Board(props: {
   onCreate(card: CreateCard): Promise<unknown>;
   onMove(id: string, status: CardStatus): void;
   onError(e: unknown): void;
+  /** For the Triage hints (#423): what triages each project's new tasks. */
+  workflows: Workflow[];
   /** C (App, any screen) or the palette asked for « New card »: > 0 opens the composer, then onCreateAsked resets it. */
   createAsk?: number;
   onCreateAsked?(): void;
@@ -86,6 +89,9 @@ export function Board(props: {
   const pinfo = useProjects();
   const [pfRaw, setPf] = useProjectFilter();
   const pf = effectiveFilter(pfRaw, pinfo);
+  // The empty Triage column names the project's Triage workflow (#423); across several projects, each one's.
+  const hintProject = pinfo.byId(pf) ?? (pinfo.multi ? undefined : pinfo.active[0]);
+  const triageColumnHint = hintProject ? triageHint(props.workflows, hintProject, true) : HINT.triage;
   // « Archived »: the cards of archived projects, read-only, fetched on demand (the app's list has active projects only).
   const [archivedCards, setArchivedCards] = useState<Card[]>([]);
   const hasArchived = pinfo.all.some((p) => p.status === 'archived');
@@ -259,7 +265,7 @@ export function Board(props: {
                 </h2>
                 {!isFolded && (
                   <div className="cards">
-                    {cards.length === 0 && HINT[status] && <p className="hint">{HINT[status]}</p>}
+                    {cards.length === 0 && HINT[status] && <p className="hint">{status === 'triage' ? triageColumnHint : HINT[status]}</p>}
                     {cards.map((c) => (
                       <BoardCard key={c.id} card={c} open={props.openId === c.id} onOpen={props.onOpen} now={now} />
                     ))}
@@ -313,6 +319,7 @@ export function Board(props: {
           agents={props.agents}
           filterAgent={view.filter.agent}
           project={projectForNew(pf, pinfo)?.id ?? null}
+          workflows={props.workflows}
           onClose={() => setCreating(null)}
           onCreate={(c) =>
             props.onCreate(c).then(
@@ -419,7 +426,7 @@ export function Avatar({ id }: { id: string }) {
 }
 
 /** « New card »: title, description, agent, status, priority. ⌘↵ creates, Esc cancels. */
-function NewCard(props: { status: CardStatus; agents: Agent[]; filterAgent: string | null; project: string | null; onClose(): void; onCreate(c: CreateCard): Promise<boolean> }) {
+function NewCard(props: { status: CardStatus; agents: Agent[]; filterAgent: string | null; project: string | null; workflows: Workflow[]; onClose(): void; onCreate(c: CreateCard): Promise<boolean> }) {
   const pinfo = useProjects();
   const [projectId, setProjectId] = useState(props.project);
   const project = pinfo.byId(projectId);
@@ -538,7 +545,7 @@ function NewCard(props: { status: CardStatus; agents: Agent[]; filterAgent: stri
           </label>
         </div>
         <div className="nc-foot">
-          <span className="nc-note">{status === 'triage' ? (pinfo.multi && project ? (project.lead ? `${project.name}'s lead (${project.lead}) shapes it.` : `${project.name} has no lead: assign an agent so it runs.`) : 'The triage agent shapes it.') : assignee ? `@${assignee} picks it up when it is ready.` : 'Assign an agent so it runs.'}</span>
+          <span className="nc-note">{status === 'triage' ? (project ? triageHint(props.workflows, project, false) : HINT.triage) : assignee ? `@${assignee} picks it up when it is ready.` : 'Assign an agent so it runs.'}</span>
           <button type="submit" className="btn primary small" disabled={!title.trim() || busy || att.uploading} title={att.uploading ? WAITING : undefined}>
             Create task <span className="kbd">⌘↵</span>
           </button>

@@ -359,8 +359,8 @@ export class Runner {
       // the window with the summary's room; else the rendered text, in chunks.
       const agent = this.agents.get(card.assignee);
       const workdir = workspaceOf(this.db, this.opts.dataDir, agent.id, card.projectId);
-      const lastKind = this.db.prepare('SELECT kind FROM runs WHERE card_id = ? ORDER BY started_at DESC LIMIT 1').get(cardId) as { kind: RunKind } | undefined;
-      const shape = this.turnShape(agent, card, lastKind?.kind ?? (card.board === 'direct' ? 'chat' : 'work'), workdir, this.toolsFor(card, agent.id));
+      const lastKind = this.db.prepare('SELECT id, kind FROM runs WHERE card_id = ? ORDER BY started_at DESC LIMIT 1').get(cardId) as { id: string; kind: RunKind } | undefined;
+      const shape = this.turnShape(agent, card, lastKind?.kind ?? (card.board === 'direct' ? 'chat' : 'work'), workdir, this.toolsFor(card, agent.id), lastKind?.id ?? null);
       const view = compactedView(transcript, conv.summary, conv.uptoSeq, conv.pruneUpto, conv.todos, agent.id);
       const size = measuredSize(conv.reading, transcript) ?? estimateTokens(shape.system.text) + estimateTokens(shape.tools) + shape.extra + estimateTokens(view);
       let inView = size + SUMMARY_ROOM <= model.contextWindow ? { shape, view, kept: [] } : undefined;
@@ -728,7 +728,7 @@ export class Runner {
           if (this.transcript(card).length !== before) transcript = this.transcript(card);
         }
         const seen = upto(transcript);
-        const shape = this.turnShape(agent, card, kind, workdir, tools);
+        const shape = this.turnShape(agent, card, kind, workdir, tools, runId);
         const { view, exact } = await this.contextFor(card, agent.id, transcript, model, provider, shape, signal);
         const wire = await shape.wire(view);
         // A history the API would refuse fails the same way on every retry: stop with where it is (rule 3, #144).
@@ -977,7 +977,7 @@ export class Runner {
   }
 
   /** The request of a turn of `agent` on `card`, minus its messages (TurnShape). */
-  private turnShape(agent: Agent, card: Card, kind: RunKind, workdir: string, tools: ToolSpec[]): TurnShape {
+  private turnShape(agent: Agent, card: Card, kind: RunKind, workdir: string, tools: ToolSpec[], runId: string | null): TurnShape {
     // The chat/task pick wins; on Auto, the agent's default effort (#380); neither = the model's default.
     const effort = card.effort ?? agent.effort;
     // The task's own images (#119) open the view: not in the transcript, so they follow the task's current list.
@@ -986,7 +986,7 @@ export class Runner {
     // The task's pictures always go, whatever the number of newer ones (they open the view, the oldest place).
     const pinned = new Set(taskBlocks.filter((b): b is ImageBlock => b.type === 'image'));
     return {
-      system: this.systemPrompt(agent, card, kind, workdir),
+      system: this.systemPrompt(agent, card, kind, workdir, runId),
       tools,
       // Off: no web search either (#298 §2.3); it runs at the provider, so it is simply not offered.
       webSearch: this.opts.sandbox?.network?.setting(card.projectId, agent.id).level !== 'off',
@@ -1342,7 +1342,29 @@ export class Runner {
     ];
   }
 
-  private systemPrompt(agent: Agent, card: Card, kind: RunKind, workdir: string): { text: string; stable: number } {
+  /**
+   * The open in-thread workflow step this run is (#273), if any: its title and workflow's name. The step stores its run
+   * just after the wake: until then (the first turn may come first) a step woken for this agent with no run yet is it,
+   * and after a restart the run resuming its interrupted one is it too.
+   */
+  private threadStep(cardId: string, agentId: string, runId: string | null): { title: string; workflow: string } | null {
+    const r = this.db
+      .prepare(
+        `SELECT w.name AS workflow, n.config AS config FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id
+           JOIN workflows w ON w.id = r.workflow_id JOIN workflow_nodes n ON n.workflow_id = r.workflow_id AND n.id = s.node_id
+          WHERE s.card_id = ? AND s.kind = 'agent' AND s.ended_at IS NULL AND r.state IN ('running', 'waiting')
+            AND json_extract(s.data, '$.thread') = 1 AND json_extract(s.data, '$.agent') = ?
+            AND (json_extract(s.data, '$.runId') = ? OR json_extract(s.data, '$.runId') IS NULL
+                 OR EXISTS (SELECT 1 FROM runs x WHERE x.id = json_extract(s.data, '$.runId') AND x.status = 'interrupted'))
+          ORDER BY s.id DESC LIMIT 1`,
+      )
+      .get(cardId, agentId, runId) as { workflow: string; config: string } | undefined;
+    if (!r) return null;
+    const title = (JSON.parse(r.config) as { title?: string }).title?.trim();
+    return { title: title || 'Agent step', workflow: r.workflow };
+  }
+
+  private systemPrompt(agent: Agent, card: Card, kind: RunKind, workdir: string, runId: string | null): { text: string; stable: number } {
     const { name, about } = this.user();
     // The card's project (#213): its members are the team; other projects are out of sight.
     const project = projectRow(this.db, card.projectId);
@@ -1353,14 +1375,23 @@ export class Runner {
       .map((a) => `- ${a.id}${a.id === agent.id ? ' (you)' : ''}${a.id === project.lead ? ' (lead)' : ''}: ${a.rolePrompt.split('\n')[0] || '(no role description)'}`)
       .join('\n');
     const projectLine = `Project: ${project.name}${project.repo ? ` (github.com/${project.repo})` : ''}, led by ${project.lead ?? 'nobody yet'}${project.lead === agent.id ? ' (you: you may act on other projects by passing project explicitly)' : ''}.`;
+    const step = kind === 'work' ? this.threadStep(card.id, agent.id, runId) : null;
     const conversation =
       kind === 'triage'
         ? [
+            // A dispatcher triage run of before #423, resumed after the update: its own instructions.
             `Your job: triage the task below, a raw idea from ${name}, into work agents can do (not the work itself).`,
             '- One piece: task_update it (clear title, body with context and acceptance criteria, assignee, priority 0-3), status ready.',
             '- Several: task_create one per piece (parents for order), archive this one, say which you created.',
             `- Something essential unclear: ask ${name} ONE short question in plain text, recommended answer first; leave it in triage.`,
           ]
+        : step
+          ? [
+              // An agent step in the task's thread (#273, #423): the step's prompt says what to do and how to end, not
+              // the task's status (a Triage step must not end a task in Triage with task_complete).
+              `Your job: the step « ${step.title} » of the workflow « ${step.workflow} » on the task below. Its prompt, the last`,
+              'system message in this thread, says what to do and how to end your run: do exactly that, nothing more.',
+            ]
         : kind === 'work' && card.status === 'running' && project.lead === agent.id && card.assignee && card.assignee !== agent.id
           ? [
               `Your job: @${card.assignee}'s run on the task below was stopped by the loop guard (reason: the last note); you are`,
