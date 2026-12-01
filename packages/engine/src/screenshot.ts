@@ -43,6 +43,8 @@ export const PHONE_BELOW = 500;
 export const SCALE = 2;
 /** Everything (Chrome start, load, waits, actions) must be done by then; the call fails rather than shoot half a page. */
 export const TIMEOUT_MS = 15_000;
+/** Chrome's first start on a fresh machine (a CI runner) can take over 5 s to open its debugging port (#453). */
+export const CHROME_START_MS = 10_000;
 /** full_page: CSS pixels tall at most. */
 export const FULL_PAGE_MAX = 6000;
 /** Network quiet this long = the page has loaded what it needs. */
@@ -223,13 +225,14 @@ async function launch(b: Browser, chromePath: string, signal: AbortSignal, onSpa
   // Chrome writes its chosen port to DevToolsActivePort in the profile.
   const portFile = join(profile, 'DevToolsActivePort');
   let port = 0;
-  for (let i = 0; i < 100 && !port; i++) {
+  const deadline = Date.now() + CHROME_START_MS;
+  while (!port && Date.now() < deadline) {
     if (failed) throw failed;
     signal.throwIfAborted();
     port = Number((await readFile(portFile, 'utf8').catch(() => '')).split('\n')[0]) || 0;
     if (!port) await sleep(50);
   }
-  if (!port) throw new Error('Chrome started but opened no debugging port within 5 s');
+  if (!port) throw new Error(`Chrome started but opened no debugging port within ${CHROME_START_MS / 1000} s`);
   let page: { webSocketDebuggerUrl: string } | undefined;
   for (let i = 0; i < 50 && !page; i++) {
     const list = (await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json(), () => [])) as { type: string; webSocketDebuggerUrl: string }[];
