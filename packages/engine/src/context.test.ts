@@ -467,3 +467,44 @@ describe('tool calls end the answer (#439)', () => {
     expect(sendable(paused)).toEqual(paused);
   });
 });
+
+describe('tool results without their call (#451)', () => {
+  it('a result written after /compact folded its call becomes text (the #423 shape)', () => {
+    seq = 0;
+    const call = m('assistant', [{ type: 'tool_use', id: 'tu_browse', name: 'browser_act', input: { action: 'scroll' } }]);
+    const sup = m('user', t('sup?'));
+    const yo = m('user', t('yo'));
+    // /compact folds everything up to here; the stop then answers the dangling call (closeDanglingToolUses).
+    const late = m('user', [{ type: 'tool_result', tool_use_id: 'tu_browse', content: INTERRUPTED, is_error: true }]);
+    const cont = m('user', t('continue'));
+    const view = compactedView([call, sup, yo, late, cont], 'the summary', yo.seq, null, [{ content: 'x', status: 'in_progress' }]);
+    expect(view).toHaveLength(1);
+    expect(view[0]!.role).toBe('user');
+    expect(view[0]!.content.some((b) => b.type === 'tool_result')).toBe(false);
+    expect(view[0]!.content.map((b) => (b.type === 'text' ? b.text : b.type))).toEqual([
+      `${SUMMARY_LEAD}\n\nthe summary`,
+      expect.stringContaining(TODO_LEAD),
+      `(result of an earlier tool call, error: ${INTERRUPTED})`,
+      'continue',
+    ]);
+  });
+
+  it('results right after their call stay as they are', () => {
+    const view = [
+      { role: 'user' as const, content: t('go') },
+      { role: 'assistant' as const, content: [{ type: 'tool_use' as const, id: 'a', name: 'shell', input: {} }] },
+      { role: 'user' as const, content: [{ type: 'tool_result' as const, tool_use_id: 'a', content: 'ok' }] },
+    ];
+    expect(sendable(view)).toEqual(view);
+  });
+
+  it('a result whose call is two messages back becomes text, the paired one in the same message stays first', () => {
+    const view = sendable([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: 'shell', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old', content: 'a' }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'new', name: 'shell', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'stray', content: 'b' }, { type: 'tool_result', tool_use_id: 'new', content: 'c' }] },
+    ]);
+    expect(view[3]!.content).toEqual([{ type: 'tool_result', tool_use_id: 'new', content: 'c' }, { type: 'text', text: '(result of an earlier tool call: b)' }]);
+  });
+});

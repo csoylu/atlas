@@ -327,8 +327,33 @@ export function toolUseLast(view: Turn[]): Turn[] {
   });
 }
 
-/** The view as the API takes it: web searches paired (pairServerTools), then tool calls last (toolUseLast). Every request path goes through it. */
-export const sendable = (view: Turn[]): Turn[] => toolUseLast(pairServerTools(view));
+/**
+ * A tool result whose call is not in the message just before it, as text (#451). It happens when /compact folds a call
+ * whose result is written later (a run stopped mid-call: closeDanglingToolUses answers it after the summary's cut);
+ * sent as is, the API refuses it (400 « unexpected `tool_use_id` found in `tool_result` blocks ») on every retry.
+ * Returns copies of the changed messages only.
+ */
+export function orphanResults(view: Turn[]): Turn[] {
+  return view.map((t, i) => {
+    if (t.role !== 'user' || !t.content.some((b) => b.type === 'tool_result')) return t;
+    const prev = view[i - 1];
+    const calls = new Set(prev?.role === 'assistant' ? prev.content.flatMap((b) => (b.type === 'tool_use' ? [b.id] : [])) : []);
+    if (t.content.every((b) => b.type !== 'tool_result' || calls.has(b.tool_use_id))) return t;
+    const content = t.content.map((b): ContentBlock => {
+      if (b.type !== 'tool_result' || calls.has(b.tool_use_id)) return b;
+      const pics = (b.images ?? []).map(imageLine);
+      return { type: 'text', text: [`(result of an earlier tool call${b.is_error ? ', error' : ''}: ${b.content})`, ...pics].join('\n') };
+    });
+    const rank = (b: ContentBlock) => (b.type === 'tool_result' ? 0 : 1);
+    return { role: t.role, content: content.sort((a, b) => rank(a) - rank(b)) };
+  });
+}
+
+/**
+ * The view as the API takes it: web searches paired (pairServerTools), tool calls last (toolUseLast), results without
+ * their call as text (orphanResults). Every request path goes through it.
+ */
+export const sendable = (view: Turn[]): Turn[] => orphanResults(toolUseLast(pairServerTools(view)));
 
 /**
  * Why the API would refuse this view's web search blocks (#144), or null: names the message and block, so a run that
