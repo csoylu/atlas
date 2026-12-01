@@ -9,7 +9,7 @@ import { readdirSync } from 'node:fs';
 import sharp from 'sharp';
 import { startEngine, type Engine } from '../src/index.ts';
 import { FakeProvider } from '../src/providers/fake.ts';
-import { findChrome, screenshotAnswer } from '../src/screenshot.ts';
+import { CHROME_START_MS, findChrome, screenshotAnswer, takeScreenshot } from '../src/screenshot.ts';
 import { runTool, type ToolContext } from '../src/tools.ts';
 import type { CommentAnchor, ImageBlock } from '@atlas/shared';
 
@@ -170,5 +170,29 @@ describe.skipIf(!ready)('screenshot with Chrome', () => {
     const r = await shoot({ target: '/api/files/atlas/pages/none.html' });
     expect(r).toMatchObject({ isError: true });
     expect(r.output).toMatch(/answered 404/);
+  }, 30_000);
+});
+
+// #453: Chrome's first start on a fresh CI runner took over 5 s to open its debugging port, and main went red. A fake
+// Chrome (a script, so it runs without Chrome) writes its port after 6 s: the launch must wait for it, then go on (and
+// fail at the next step here, as nothing answers on that port). Slow project: it really waits.
+describe.skipIf(process.platform === 'win32')('Chrome slow to start (#453)', () => {
+  it('waits past 5 s for the debugging port', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas-fake-chrome-'));
+    const fake = join(dir, 'chrome');
+    writeFileSync(
+      fake,
+      '#!/bin/sh\nfor a in "$@"; do case "$a" in --user-data-dir=*) d="${a#--user-data-dir=}";; esac; done\nsleep 6\nprintf "1\\n/devtools/browser/x\\n" > "$d/DevToolsActivePort"\nexec sleep 30\n',
+      { mode: 0o755 },
+    );
+    const engine = { url: 'http://127.0.0.1:1', agentId: 'atlas', cookie: () => null, answer: () => null };
+    const started = Date.now();
+    const err = await takeScreenshot({ target: '/', width: 800, height: 600, full_page: false }, { engine, workdir: dir, signal: new AbortController().signal, chromePath: fake }).then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(err?.message).toBe('Chrome opened no page');
+    expect(Date.now() - started).toBeGreaterThan(6000);
+    expect(CHROME_START_MS).toBeGreaterThan(5000);
   }, 30_000);
 });
