@@ -532,25 +532,19 @@ export class Runner {
     const now = new Date().toISOString();
     const what = calls.length ? calls.map((c) => c.name).join(', ') : 'model call';
     const error = `${reason}; its ${what} ignored the stop, so the task was let go after ${Math.round(this.letGoMs / 1000)} s`;
-    const ended = this.db.transaction(() => {
+    this.db.transaction(() => {
       const n = this.db.prepare("UPDATE runs SET status = 'stopped', error = ?, ended_at = ? WHERE id = ? AND status = 'running'").run(error, now, h.runId).changes;
       for (const c of calls)
         this.db
           .prepare("UPDATE tool_calls SET status = 'error', output = ?, ended_at = ? WHERE id = ? AND status = 'running'")
           .run(`interrupted: ${error}${killOrphan(c.pid)}`, now, c.id);
-      return n > 0;
+      if (n) this.routeEnd(h.runId, { terminal: null, transient: false });
     })();
     console.error(`run ${h.runId} on ${cardId}: ${error}`);
     this.active.delete(cardId);
     h.release();
     this.emitCalls(calls.map((c) => c.id));
-    const run = this.emitRun(h.runId);
-    if (!ended) return;
-    try {
-      this.onRunEnd({ run, terminal: null, transient: false });
-    } catch (e) {
-      console.error(`after run ${h.runId}`, e);
-    }
+    this.emitRun(h.runId);
   }
 
   /** Resolves when the card's current run (if any) has finished. */
@@ -575,26 +569,22 @@ export class Runner {
       if (r.limit_reason) {
         // The guard had stopped it (its note is written): it ended, only the bookkeeping was lost. Not resumed (no
         // second stop); the dispatcher routes the stop now (#239).
-        this.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ? AND status = 'running'").run(now, r.id);
-        const run = this.emitRun(r.id);
-        try {
-          this.onRunEnd({ run, terminal: null, transient: false });
-        } catch (e) {
-          console.error(`after run ${r.id}`, e);
-        }
+        this.db.transaction(() => {
+          this.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ? AND status = 'running'").run(now, r.id);
+          this.routeEnd(r.id, { terminal: null, transient: false });
+        })();
+        this.emitRun(r.id);
         continue;
       }
       if (this.answered(r.card_id)) {
         // Killed after its final answer was stored and before the run row was closed (#321): the run ended, only the
         // bookkeeping was lost. Resuming would answer twice, and « interrupted » would say it was cut off. Only this
         // run can have left that state: wake() stores a run's kick in the transaction that creates its row.
-        this.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ? AND status = 'running'").run(now, r.id);
-        const run = this.emitRun(r.id);
-        try {
-          this.onRunEnd({ run, terminal: null, transient: false });
-        } catch (e) {
-          console.error(`after run ${r.id}`, e);
-        }
+        this.db.transaction(() => {
+          this.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ? AND status = 'running'").run(now, r.id);
+          this.routeEnd(r.id, { terminal: null, transient: false });
+        })();
+        this.emitRun(r.id);
         continue;
       }
       const orphans = this.db
@@ -1032,14 +1022,16 @@ export class Runner {
         .prepare("UPDATE tool_calls SET status = 'error', output = ?, ended_at = ? WHERE run_id = ? AND status = 'running'")
         .run(`interrupted: ${error ?? status}`, ended, runId);
       // The message a chat's run ends with is its final reply (#338): unread unless a window has the chat on screen.
-      return status === 'done' && !lost && this.opts.reads ? this.opts.reads.replied(cardId, agentId) : null;
+      const replied = status === 'done' && !lost && this.opts.reads ? this.opts.reads.replied(cardId, agentId) : null;
+      // Rule R5: the card's move commits with the run's end.
+      if (!lost) this.routeEnd(runId, { terminal, transient, ...(retryAt ? { retryAt } : {}) });
+      return replied;
     })();
     this.emitCalls(cut);
-    const run = this.emitRun(runId);
+    this.emitRun(runId);
     this.opts.reads?.emit(replied);
     if (lost) return;
     try {
-      this.onRunEnd({ run, terminal, transient, retryAt });
       // v3: a successful run may be due for the background memory review (it runs on its own, never blocks the card).
       if (status === 'done') this.opts.review?.after(cardId);
     } catch (e) {
@@ -1359,6 +1351,20 @@ export class Runner {
         .prepare('SELECT t.tool_use_id, t.name, t.status, t.started_at, t.ended_at, t.detail, t.secrets_hidden, r.card_id FROM tool_calls t JOIN runs r ON r.id = t.run_id WHERE t.id = ?')
         .get(id) as (ToolCallRow & { card_id: string }) | undefined;
       if (row) this.bus.emit({ type: 'toolcall.updated', cardId: row.card_id, call: toTiming(row) });
+    }
+  }
+
+  /**
+   * Rule R5, the end (#496 G2): called inside the transaction that ends the run's row, so the card's move (a block, a
+   * retry, the lead woken) commits with it: a kill can no longer leave a Running task with no run. The dispatcher's
+   * part runs in a savepoint: if it throws, the run still ends (and the error is logged).
+   */
+  private routeEnd(runId: string, e: Omit<RunEnd, 'run'>): void {
+    const run = toRun(this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunRow);
+    try {
+      this.db.transaction(() => this.onRunEnd({ run, ...e }))();
+    } catch (err) {
+      console.error(`after run ${runId}`, err);
     }
   }
 

@@ -124,3 +124,38 @@ describe('W2: a call that ignores Stop no longer holds the card (#375, #452, #49
     expect(l.row(runId)).toMatchObject({ status: 'stopped', error: 'stopped by you' });
   });
 });
+
+describe('R5: a run ends in one transaction with the card move it causes (#496 G2)', () => {
+  it('the dispatcher moves the card inside the transaction that ends the run row', async () => {
+    const l = await launch({ dispatch: false, env: {}, script: [[{ type: 'text', text: 'I stopped here.' }]] });
+    const db = l.engine.db;
+    const card = l.engine.kanban.create({ title: 'Job', status: 'running', assignee: 'atlas' }, 'user');
+    l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
+    const seen: { inTx: boolean; status: string }[] = [];
+    const route = l.engine.runner.onRunEnd;
+    l.engine.runner.onRunEnd = (e) => {
+      seen.push({ inTx: db.inTransaction, status: db.prepare('SELECT status FROM runs WHERE id = ?').pluck().get(e.run.id) as string });
+      route(e);
+    };
+    l.engine.runner.wake(card.id, { kind: 'work' });
+    await l.engine.runner.settled(card.id);
+    expect(seen).toEqual([{ inTx: true, status: 'done' }]);
+    // The run ended without a finish call: the task is blocked, by the same commit.
+    expect(l.engine.kanban.get(card.id).status).toBe('blocked');
+  });
+
+  it('a dispatcher that throws does not undo the run\'s end', async () => {
+    const l = await launch({ dispatch: false, env: {}, script: [[{ type: 'text', text: 'done' }]] });
+    const card = l.engine.kanban.create({ title: 'Job', status: 'running', assignee: 'atlas' }, 'user');
+    l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
+    l.engine.runner.onRunEnd = () => {
+      l.engine.kanban.appendMessage(card.id, 'user', 'system', [{ type: 'text', text: 'half a move' }]);
+      throw new Error('routing failed');
+    };
+    const runId = l.engine.runner.wake(card.id, { kind: 'work' })!;
+    await l.engine.runner.settled(card.id);
+    expect(l.engine.runner.runs(card.id).find((r) => r.id === runId)!.status).toBe('done');
+    // Its half-done move was rolled back with its savepoint.
+    expect(l.engine.kanban.messages(card.id).some((m) => m.content.some((b) => b.type === 'text' && b.text === 'half a move'))).toBe(false);
+  });
+});
