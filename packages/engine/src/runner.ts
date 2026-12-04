@@ -1,5 +1,6 @@
 import type { ChatReads } from './chatReads.ts';
 import { randomUUID } from 'node:crypto';
+import { LEASE_LOST, LeaseLost, Leases, type Held } from './run/lease.ts';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { IMAGE_KEEP, RESUME_KICK, USER, VOICE_MARK } from '@atlas/shared';
@@ -116,6 +117,8 @@ export interface RunnerOptions {
   maxTurns?: number;
   /** Lease length; renewed every third of it (design §6: 60 s / 20 s). */
   leaseMs?: number;
+  /** How long after an abort a run whose call ignores it still holds its card (rule W2, #496). */
+  letGoMs?: number;
   /** Token usage of every call (usage.ts); omitted in runner-only tests. */
   usage?: Usage;
   /** The human: name and own description (settings). Defaults to an unnamed user. */
@@ -157,16 +160,19 @@ export interface WakeOptions {
    * builder's last tool result) isn't addressed to it, and without the kick it would carry on the builder's work.
    */
   kickAlways?: boolean;
+  /** The interrupted run this one resumes (rule R6); defaults to the card's latest run if it is this agent's interrupted one. */
+  resumes?: string;
 }
 
 /** What the dispatcher needs to know when a run ends. */
 /** How long shutdown() waits for the aborted runs to end (#375). */
 export const SHUTDOWN_LIMIT_MS = 10_000;
 /**
- * Why renew() aborts a run of this engine whose row is no longer 'running' (#495): someone else ended it (another
- * engine's recover, a member removal, an archive). The loop lets go of the card and leaves the row as they ended it.
+ * Rule W2 (#496): how long after an abort (Stop, lease lost) a run whose call ignores it still holds its card. Then the
+ * card is let go: the call's processes are killed, the run ends stopped, the call's result is dropped (rule R4).
  */
-export const LEASE_LOST = 'the run was ended outside this engine (its lease was taken over)';
+export const LET_GO_MS = 5_000;
+export { LEASE_LOST } from './run/lease.ts';
 /** A run still going after the shutdown limit: what the quit log names. */
 export interface StuckRun {
   runId: string;
@@ -197,7 +203,10 @@ export { MAX_TURNS };
 
 /** Runs an agent on a card's conversation until the agent owes no reply (design §4). One run per card at a time. */
 export class Runner {
-  private active = new Map<string, { runId: string; agentId: string; kind: RunKind; ctrl: AbortController; done: Promise<void> }>();
+  /** Runs and their leases (rules R1–R4, R6): `active` is the cards this engine's loops hold. */
+  private leases: Leases;
+  private active: Map<string, Held>;
+  private letGoMs: number;
   /** Cards whose /compact is writing the summary (compactNow). */
   private compactingCards = new Set<string>();
   private maxTurns: number;
@@ -228,6 +237,9 @@ export class Runner {
   ) {
     this.maxTurns = opts.maxTurns ?? MAX_TURNS;
     this.leaseMs = opts.leaseMs ?? 60_000;
+    this.letGoMs = opts.letGoMs ?? LET_GO_MS;
+    this.leases = new Leases(db, this.instance, this.leaseMs);
+    this.active = this.leases.held;
     this.background = new Background(db, this.instance, this.leaseMs);
     this.background.onExit = (p) => this.backgroundEnded(p);
   }
@@ -290,7 +302,8 @@ export class Runner {
   start(): void {
     pruneOutputs(join(this.opts.dataDir, 'outputs'), OUTPUTS_KEPT_MS);
     this.recover();
-    this.timers.push(setInterval(() => this.renew(), this.leaseMs / 3).unref());
+    // Rule R2: a tick that finds a running row of this engine no loop holds closes it now, not at its lease's end.
+    this.timers.push(setInterval(() => this.renew().length && this.recover(), this.leaseMs / 3).unref());
     this.timers.push(setInterval(() => this.recover(), this.leaseMs / 2).unref());
   }
 
@@ -462,39 +475,82 @@ export class Runner {
     if (!owed && !o.kick) return null;
     const runId = 'r_' + randomUUID().slice(0, 8);
     const kind = o.kind ?? 'chat';
-    // Claim atomically: another engine on the same database may hold a live run for this card.
-    const claimed = this.db
-      .transaction(() => {
-        if (this.db.prepare("SELECT 1 FROM runs WHERE card_id = ? AND status = 'running'").get(card.id)) return false;
-        // A run resumed after a restart goes on with the loop guard's counters of the one it resumes (#239): a kill never
-        // lets a loop start again from zero.
-        const prev = this.db.prepare('SELECT * FROM runs WHERE card_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(card.id) as RunRow | undefined;
-        const g = prev && prev.status === 'interrupted' && prev.agent_id === agentId ? prev : null;
-        this.db
-          .prepare(
-            `INSERT INTO runs (id, card_id, agent_id, kind, status, started_at, owner, lease_until, turns, fail_streak, repeat_streak, repeat_key)
-             VALUES (?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(runId, card.id, agentId, kind, new Date().toISOString(), this.instance, isoIn(this.leaseMs), g?.turns ?? 0, g?.fail_streak ?? 0, g?.repeat_streak ?? 0, g?.repeat_key ?? null);
-        // The kick is stored with the run row, never after it (#321): a kill between the two left a run with nothing owed
-        // on a thread ending with an earlier answer, which recover() could not tell from a run that had answered.
+    // Rule R5: the run row, its guard counters (#239: a kill never lets a loop start again from zero) and its kick in
+    // one transaction (#321: a kill between them left a run with nothing owed). Another engine may hold the card.
+    const prev = this.db.prepare('SELECT id, status, agent_id FROM runs WHERE card_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(card.id) as
+      | { id: string; status: string; agent_id: string }
+      | undefined;
+    const resumes = o.resumes ?? (prev && prev.status === 'interrupted' && prev.agent_id === agentId ? prev.id : null);
+    const claimed = this.leases.claim({
+      runId,
+      cardId: card.id,
+      agentId,
+      kind,
+      resumes,
+      with: () => {
         if (o.kick && (!owed || o.kickAlways)) this.kanban.appendMessage(card.id, 'user', 'system', [{ type: 'text', text: o.kick }]);
-        return true;
-      })
-      .immediate();
+      },
+    });
     if (!claimed) return null;
+    // Rule R1: held from the claim on, before the loop's first line runs.
+    let release!: () => void;
+    const released = new Promise<void>((ok) => (release = ok));
+    const h: Held = { runId, agentId, kind, ctrl: new AbortController(), done: released, release };
+    this.active.set(card.id, h);
     this.emitRun(runId);
-    const ctrl = new AbortController();
-    const done = this.loop(runId, card.id, agentId, kind, ctrl.signal).finally(() => this.active.delete(card.id));
-    this.active.set(card.id, { runId, agentId, kind, ctrl, done });
+    void this.loop(runId, card.id, agentId, kind, h.ctrl.signal)
+      .catch((e) => console.error(`run ${runId}`, e))
+      .finally(() => {
+        if (this.active.get(card.id) === h) this.active.delete(card.id);
+        release();
+      });
     return runId;
   }
 
   /** Abort the card's run now: the model call and every running command (its process group) are killed. */
   stop(cardId: string, reason = 'stopped by you'): boolean {
-    const a = this.active.get(cardId);
-    a?.ctrl.abort(new Error(reason));
-    return !!a;
+    const h = this.active.get(cardId);
+    if (h) this.abort(cardId, h, reason);
+    return !!h;
+  }
+
+  /** Rule W2: abort the run, and let go of its card LET_GO_MS later if its loop has not ended by then. */
+  private abort(cardId: string, h: Held, reason: string): void {
+    if (h.ctrl.signal.aborted) return;
+    h.ctrl.abort(new Error(reason));
+    setTimeout(() => this.letGo(cardId, h, reason), this.letGoMs).unref();
+  }
+
+  /**
+   * Rule W2 (#375, #452, #496): a loop still going LET_GO_MS after its abort (a call that ignores it) no longer holds
+   * the card. Its calls' processes are killed, its row ends stopped (unless someone else ended it: lease lost), the
+   * dispatcher routes the end, and whatever the call returns later is dropped by the write fence (rule R4).
+   */
+  private letGo(cardId: string, h: Held, reason: string): void {
+    if (this.active.get(cardId) !== h) return;
+    const calls = this.db.prepare("SELECT id, name, pid FROM tool_calls WHERE run_id = ? AND status = 'running'").all(h.runId) as { id: number; name: string; pid: number | null }[];
+    const now = new Date().toISOString();
+    const what = calls.length ? calls.map((c) => c.name).join(', ') : 'model call';
+    const error = `${reason}; its ${what} ignored the stop, so the task was let go after ${Math.round(this.letGoMs / 1000)} s`;
+    const ended = this.db.transaction(() => {
+      const n = this.db.prepare("UPDATE runs SET status = 'stopped', error = ?, ended_at = ? WHERE id = ? AND status = 'running'").run(error, now, h.runId).changes;
+      for (const c of calls)
+        this.db
+          .prepare("UPDATE tool_calls SET status = 'error', output = ?, ended_at = ? WHERE id = ? AND status = 'running'")
+          .run(`interrupted: ${error}${killOrphan(c.pid)}`, now, c.id);
+      return n > 0;
+    })();
+    console.error(`run ${h.runId} on ${cardId}: ${error}`);
+    this.active.delete(cardId);
+    h.release();
+    this.emitCalls(calls.map((c) => c.id));
+    const run = this.emitRun(h.runId);
+    if (!ended) return;
+    try {
+      this.onRunEnd({ run, terminal: null, transient: false });
+    } catch (e) {
+      console.error(`after run ${h.runId}`, e);
+    }
   }
 
   /** Resolves when the card's current run (if any) has finished. */
@@ -513,9 +569,8 @@ export class Runner {
     this.background.recover();
     const now = new Date().toISOString();
     const live = new Set([...this.active.values()].map((a) => a.runId));
-    const stale = (
-      this.db.prepare("SELECT * FROM runs WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)").all(now) as RunRow[]
-    ).filter((r) => !live.has(r.id));
+    // Rule R3 (#496): this engine's runs no loop holds, whatever their lease; another engine's once its lease expired.
+    const stale = this.leases.reapable().map((id) => this.db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as RunRow);
     for (const r of stale) {
       if (r.limit_reason) {
         // The guard had stopped it (its note is written): it ended, only the bookkeeping was lost. Not resumed (no
@@ -578,6 +633,7 @@ export class Runner {
            AND rowid = (SELECT rowid FROM runs WHERE card_id = r.card_id ORDER BY started_at DESC, rowid DESC LIMIT 1)`,
       )
       .all() as { id: string; card_id: string; agent_id: string; kind: RunKind }[];
+    // (Each one resumed below names it: rule R6.)
     const toResume = interrupted.filter((r) => {
       const gone = this.leftProject(r.card_id, r.agent_id);
       if (!gone) return true;
@@ -586,11 +642,12 @@ export class Runner {
       this.emitRun(r.id);
       return false;
     });
-    return toResume.flatMap(({ card_id, agent_id, kind }) =>
+    return toResume.flatMap(({ id, card_id, agent_id, kind }) =>
       // Chat runs resume only if a reply is still owed; work and triage runs continue their task.
       this.wake(card_id, {
         agentId: agent_id,
         kind,
+        resumes: id,
         kick: kind === 'chat' ? undefined : RESUME_KICK,
       })
         ? [card_id]
@@ -645,24 +702,25 @@ export class Runner {
     return stuck.map(([cardId, a]) => {
       const calls = this.db.prepare("SELECT name, pid FROM tool_calls WHERE run_id = ? AND status = 'running' ORDER BY id").all(a.runId) as { name: string; pid: number | null }[];
       for (const c of calls) killOrphan(c.pid);
-      this.db.prepare("UPDATE runs SET lease_until = ? WHERE id = ? AND owner = ? AND status = 'running'").run(now, a.runId, this.instance);
+      this.leases.expire(a.runId);
       return { runId: a.runId, card: this.kanban.ref(cardId), agentId: a.agentId, kind: a.kind, tools: calls.map((c) => c.name) };
     });
   }
 
-  private renew(): void {
+  /**
+   * Rule R2, one lease tick: renew this engine's runs and background processes. A loop whose row someone else ended
+   * (#495) is aborted (and let go, rule W2): nothing else would, and it would hold the card forever. Returns this
+   * engine's running rows no loop holds (the caller closes them: recover).
+   */
+  private renew(): string[] {
     this.background.renew();
-    const runs = [...this.active.entries()];
-    if (!runs.length) return;
-    const stmt = this.db.prepare("UPDATE runs SET lease_until = ? WHERE id = ? AND owner = ? AND status = 'running'");
-    const until = isoIn(this.leaseMs);
-    const lost = this.db.transaction(() => runs.filter(([, a]) => stmt.run(until, a.runId, this.instance).changes === 0))();
-    // A live loop whose row someone else ended (#495): nothing would ever abort it, and it would hold the card forever.
-    for (const [cardId, a] of lost) {
-      if (a.ctrl.signal.aborted) continue;
-      console.error(`run ${a.runId} on ${cardId}: ${LEASE_LOST}; aborting its loop`);
-      a.ctrl.abort(new Error(LEASE_LOST));
+    const { lost, unheld } = this.leases.tick();
+    for (const [cardId, h] of lost) {
+      if (h.ctrl.signal.aborted) continue;
+      console.error(`run ${h.runId} on ${cardId}: ${LEASE_LOST}; aborting its loop`);
+      this.abort(cardId, h, LEASE_LOST);
     }
+    return unheld;
   }
 
   /** What the model may see: the messages not hidden by a rewind, after the /clear point (contextStart). */
@@ -728,14 +786,16 @@ export class Runner {
         | undefined;
       let guard: GuardState = row ? { turns: row.turns, failStreak: row.fail_streak, repeatStreak: row.repeat_streak, repeatKey: row.repeat_key } : freshGuard();
       // A stop ends as a note in the conversation, never as an error (design §4); the dispatcher says who is asked.
+      // Rule R4 (#496): every write of the loop goes through the fence; a loop that lost its row writes nothing.
+      const tx = <T>(fn: () => T): T => this.leases.tx(runId, fn);
       const stopRun = (reason: string, after: number) =>
-        this.db.transaction(() => {
+        tx(() => {
           this.kanban.appendMessage(cardId, 'assistant', 'system', [{ type: 'text', text: stopNote(reason) }], after);
           this.db.prepare('UPDATE runs SET limit_reason = ? WHERE id = ?').run(reason, runId);
-        })();
+        });
       for (let turn = 0; !terminal; turn++) {
         const card = this.kanban.get(cardId);
-        this.closeDanglingToolUses(card);
+        tx(() => this.closeDanglingToolUses(card));
         let transcript = this.transcript(card);
         // A task note that came in during the run is read on the next turn, not answered now (#143).
         if (!paused && !owesTurn(transcript, this.kanban.taskNotes(card.conversationId))) break;
@@ -747,7 +807,7 @@ export class Runner {
         }
         if (!paused) {
           const before = transcript.length;
-          this.noteMemoryChanges(card, agent.id);
+          tx(() => this.noteMemoryChanges(card, agent.id));
           if (this.transcript(card).length !== before) transcript = this.transcript(card);
         }
         const seen = upto(transcript);
@@ -774,9 +834,11 @@ export class Runner {
         ));
         this.opts.usage?.record({ model, agentId: agent.id, cardId, conversationId: card.conversationId, kind: 'turn', usage: res.usage, accountId: res.account });
         // The real prompt size, for the next compaction decision; not for a degraded view (it would read as fitting).
-        this.db
-          .prepare('UPDATE conversations SET last_input_tokens = ?, last_input_upto = ? WHERE id = ?')
-          .run(exact && res.usage.input > 0 ? res.usage.input : null, exact && res.usage.input > 0 ? seen : null, card.conversationId);
+        tx(() =>
+          this.db
+            .prepare('UPDATE conversations SET last_input_tokens = ?, last_input_upto = ? WHERE id = ?')
+            .run(exact && res.usage.input > 0 ? res.usage.input : null, exact && res.usage.input > 0 ? seen : null, card.conversationId),
+        );
         if (res.content.length === 0) throw new ModelError(`model ${model.id} returned an empty answer (stop: ${res.stopReason})`);
         if (turn === 0 && model.lastError) this.models.record(model.id, null);
         if (!windowChecked) {
@@ -785,10 +847,10 @@ export class Runner {
         }
         // A secret_set value is stored as [secret NAME] (#207); the calls below run with the real input.
         guard = { ...guard, turns: guard.turns + 1 };
-        const reply = this.db.transaction(() => {
+        const reply = tx(() => {
           this.db.prepare('UPDATE runs SET turns = ? WHERE id = ?').run(guard.turns, runId);
           return this.kanban.appendMessage(cardId, 'assistant', agent.id, redactSecretCalls(res.content), seen);
-        })();
+        });
         if (res.stopReason === 'pause_turn') {
           paused = true;
           continue;
@@ -806,9 +868,11 @@ export class Runner {
         const calls: GuardCall[] = [];
         const results = await Promise.all(
           uses.map(async (u, i) => {
-            const { lastInsertRowid } = this.db
-              .prepare("INSERT INTO tool_calls (run_id, tool_use_id, name, input, status, started_at) VALUES (?, ?, ?, ?, 'running', ?)")
-              .run(runId, u.id, u.name, JSON.stringify((redactSecretCalls([u])[0] as typeof u).input), new Date().toISOString());
+            const { lastInsertRowid } = tx(() =>
+              this.db
+                .prepare("INSERT INTO tool_calls (run_id, tool_use_id, name, input, status, started_at) VALUES (?, ?, ?, ?, 'running', ?)")
+                .run(runId, u.id, u.name, JSON.stringify((redactSecretCalls([u])[0] as typeof u).input), new Date().toISOString()),
+            );
             this.emitCalls([Number(lastInsertRowid)]);
             let r: { output: string; isError: boolean; images?: ImageBlock[] };
             let detail: ToolCallDetail | null = null;
@@ -910,9 +974,11 @@ export class Runner {
             }
             // Files written by the agent become new document versions (a « changed » mark in open panels).
             if (this.opts.documents && WRITES_FILES.has(u.name)) this.opts.documents.sync(agent.id, agent.id, workCard);
-            this.db
-              .prepare('UPDATE tool_calls SET status = ?, output = ?, ended_at = ?, detail = ?, secrets_hidden = ? WHERE id = ?')
-              .run(r.isError ? 'error' : 'done', r.output, new Date().toISOString(), detail ? JSON.stringify(detail) : null, hidden, lastInsertRowid);
+            tx(() =>
+              this.db
+                .prepare('UPDATE tool_calls SET status = ?, output = ?, ended_at = ?, detail = ?, secrets_hidden = ? WHERE id = ?')
+                .run(r.isError ? 'error' : 'done', r.output, new Date().toISOString(), detail ? JSON.stringify(detail) : null, hidden, lastInsertRowid),
+            );
             this.emitCalls([Number(lastInsertRowid)]);
             calls[i] = { name: u.name, input: u.input, output: r.output, isError: r.isError };
             return { type: 'tool_result' as const, tool_use_id: u.id, content: r.output, ...(r.isError ? { is_error: true } : {}), ...(r.images?.length ? { images: r.images } : {}) };
@@ -922,10 +988,10 @@ export class Runner {
         // The guard counts the calls in the order the model made them (they finish in any order).
         const step = afterTools(guard, calls);
         guard = step.state;
-        const resultsMsg = this.db.transaction(() => {
+        const resultsMsg = tx(() => {
           this.db.prepare('UPDATE runs SET fail_streak = ?, repeat_streak = ?, repeat_key = ? WHERE id = ?').run(guard.failStreak, guard.repeatStreak, guard.repeatKey, runId);
           return this.kanban.appendMessage(cardId, 'user', 'tool', results);
-        })();
+        });
         if (step.stop && !terminal) {
           stopRun(step.stop, resultsMsg.seq);
           break;
@@ -934,8 +1000,8 @@ export class Runner {
           throw new ModelError(`model ${model.id} sent tool calls with invalid JSON arguments ${badJsonTurns} turns in a row: ${invalids.find(Boolean)!.split('\n')[0]}`);
       }
     } catch (e) {
-      if (signal.aborted) {
-        const reason = signal.reason instanceof Error ? signal.reason.message : 'stopped';
+      if (signal.aborted || e instanceof LeaseLost) {
+        const reason = e instanceof LeaseLost ? LEASE_LOST : signal.reason instanceof Error ? signal.reason.message : 'stopped';
         status = reason === 'engine shutting down' ? 'interrupted' : 'stopped';
         error = reason;
       } else {
@@ -947,15 +1013,20 @@ export class Runner {
       }
     }
     const ended = new Date().toISOString();
-    // Its row was ended by someone else (#495, renew): it stays as they ended it, and they routed its end.
-    const lost = signal.aborted && signal.reason instanceof Error && signal.reason.message === LEASE_LOST;
+    // Its row was ended by someone else (#495, renew), or its card was let go (rule W2, letGo): it stays as they ended
+    // it, and they routed its end.
+    let lost = error === LEASE_LOST || this.active.get(cardId)?.runId !== runId;
     const cut = (this.db.prepare("SELECT id FROM tool_calls WHERE run_id = ? AND status = 'running'").all(runId) as { id: number }[]).map((c) => c.id);
     const replied = this.db.transaction(() => {
-      // A row a member removal or an archive already stopped in its transaction stays stopped with that reason (#246).
-      if (!lost)
-        this.db
-          .prepare("UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ? AND status != 'stopped'")
-          .run(status, error, ended, runId);
+      // Rule R1: only the loop holding a running row ends it. A row a member removal or an archive already stopped in
+      // its transaction stays stopped with that reason, and its end is routed here (#246); one another engine took
+      // over is theirs (lost).
+      if (!lost) {
+        const n = this.db
+          .prepare("UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ? AND status = 'running' AND owner = ?")
+          .run(status, error, ended, runId, this.instance).changes;
+        if (!n && this.db.prepare('SELECT status FROM runs WHERE id = ?').pluck().get(runId) !== 'stopped') lost = true;
+      }
       // Tool calls cut short by a stop or a shutdown (their processes were killed with the abort).
       this.db
         .prepare("UPDATE tool_calls SET status = 'error', output = ?, ended_at = ? WHERE run_id = ? AND status = 'running'")

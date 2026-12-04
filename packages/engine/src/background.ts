@@ -45,6 +45,8 @@ interface Row {
   read_offset: number;
   started_at: string;
   ended_at: string | null;
+  owner: string | null;
+  lease_until: string | null;
 }
 const toProc = (r: Row): BgProcess => ({
   id: r.id,
@@ -160,11 +162,16 @@ export class Background {
       .run(isoIn(this.leaseMs), this.instance);
   }
 
-  /** Processes whose engine died (lease expired): kill their process group, mark them lost, report them. */
+  /**
+   * Processes whose engine died (lease expired): kill their process group, mark them lost, report them. Rule R3 (#496):
+   * this engine's own processes are judged by whether it still holds them, never by the clock (after a Mac sleep the
+   * lease looks expired while the process is alive and watched).
+   */
   recover(): BgProcess[] {
-    const stale = this.db
-      .prepare("SELECT * FROM background_processes WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)")
-      .all(new Date().toISOString()) as Row[];
+    const now = new Date().toISOString();
+    const stale = (this.db.prepare("SELECT * FROM background_processes WHERE status = 'running'").all() as Row[]).filter((r) =>
+      r.owner === this.instance ? !this.live.has(r.id) : r.lease_until == null || r.lease_until < now,
+    );
     return stale.flatMap((r) => {
       signalGroup(r.pid, 'SIGKILL');
       const p = this.mark(r.id, 'lost', null, null);
