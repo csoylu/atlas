@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { ContentBlock, ImageBlock } from '@atlas/shared';
 import { hasImage, imageLine } from '../images.ts';
 import { resultText, searchedText } from '../context.ts';
-import { ModelError, toolInput, type ModelRequest, type ModelResponse, type OnDelta, type Provider } from './types.ts';
+import { ModelError, watchdog, toolInput, type ModelRequest, type ModelResponse, type OnDelta, type Provider } from './types.ts';
 
 /** An Anthropic HTTP error with what account failover needs (status, the response headers). */
 export class AnthropicError extends ModelError {
@@ -71,7 +71,9 @@ export class AnthropicProvider implements Provider {
     return anthropicMessages(searchesFor(messages, this.origin));
   }
 
-  async complete(req: ModelRequest, onText: OnDelta, signal: AbortSignal): Promise<ModelResponse> {
+  async complete(req: ModelRequest, onText: OnDelta, outer: AbortSignal): Promise<ModelResponse> {
+    const wd = watchdog(outer, req.idleMs, 'Anthropic');
+    const signal = wd.signal;
     try {
       // The raw event stream, accumulated here (not the SDK's MessageStream): the SDK parses a tool call's arguments
       // itself and throws on invalid JSON, failing the whole turn; toolInput keeps them for the model to resend.
@@ -97,6 +99,7 @@ export class AnthropicProvider implements Provider {
       let stopReason: string | null = null;
       let stopped = false;
       for await (const ev of stream) {
+        wd.kick();
         if (ev.type === 'message_start') usage = { ...ev.message.usage };
         else if (ev.type === 'content_block_start') {
           const b = ev.content_block;
@@ -148,13 +151,17 @@ export class AnthropicProvider implements Provider {
         },
       };
     } catch (e) {
-      if (signal.aborted) throw e;
+      const idle = wd.idle();
+      if (idle) throw idle;
+      if (outer.aborted) throw e;
       if (e instanceof Anthropic.APIError) {
         const transient = e.status === undefined || e.status === 429 || e.status >= 500;
         const headers = e.headers instanceof Headers ? e.headers : e.headers ? new Headers(e.headers as Record<string, string>) : null;
         throw new AnthropicError(`Anthropic API error ${e.status ?? '(no response)'}: ${e.message}`, transient, e.status, headers);
       }
       throw e;
+    } finally {
+      wd.done();
     }
   }
 }

@@ -24,6 +24,8 @@ export interface ModelRequest {
    * Breakpoints live an hour (CACHE_TTL): agents often wait more than 5 minutes between turns.
    */
   cache?: { systemStable: number; tail?: number };
+  /** How long the response may stay silent (no byte) before it fails as transient (rule W1, #496; tests shorten it). */
+  idleMs?: number;
 }
 
 export interface ModelResponse {
@@ -114,4 +116,30 @@ export class ModelError extends Error {
   ) {
     super(message);
   }
+}
+
+/** Rule W1 (#496): a response silent this long (no byte, headers included) fails as transient and is retried later. */
+export const STREAM_IDLE_MS = 5 * 60_000;
+
+/**
+ * The watchdog of one model call (rule W1, #496 G3): before it, a stream that went silent waited until someone pressed
+ * Stop. The provider sends its request with `signal`, calls `kick()` on every chunk it reads, and in its catch
+ * rethrows `idle()` when it is set (a transient ModelError), before anything else. `done()` in its finally.
+ */
+export function watchdog(outer: AbortSignal, ms = STREAM_IDLE_MS, who = 'the model') {
+  const ctrl = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const kick = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => ctrl.abort(new ModelError(`${who} sent nothing for ${Math.round(ms / 1000)} s: the response was dropped and will be retried`, true)), ms);
+    timer.unref?.();
+  };
+  kick();
+  return {
+    signal: AbortSignal.any([outer, ctrl.signal]),
+    kick,
+    done: () => clearTimeout(timer),
+    /** The watchdog's error once it fired (and the outer signal did not), else null. */
+    idle: (): ModelError | null => (ctrl.signal.aborted && !outer.aborted ? (ctrl.signal.reason as ModelError) : null),
+  };
 }

@@ -1,7 +1,7 @@
 import type { ContentBlock, ImageBlock } from '@atlas/shared';
 import { imageLine } from '../images.ts';
 import { CHATGPT_USAGE_URL } from '@atlas/shared';
-import { ModelError, OUTPUT_LIMIT, toolInput, type ModelRequest, type ModelResponse, type OnDelta, type Provider } from './types.ts';
+import { ModelError, watchdog, OUTPUT_LIMIT, toolInput, type ModelRequest, type ModelResponse, type OnDelta, type Provider } from './types.ts';
 import { PlanLimitError } from '../plan-accounts.ts';
 
 /** Atlas's tools go to the model as one namespace (ChatGPT plan usage accepts function tools only inside one). */
@@ -135,7 +135,19 @@ export class ChatGptProvider implements Provider {
     private fetchFn: typeof fetch = fetch,
   ) {}
 
-  async complete(req: ModelRequest, onText: OnDelta, signal: AbortSignal): Promise<ModelResponse> {
+  async complete(req: ModelRequest, onText: OnDelta, outer: AbortSignal): Promise<ModelResponse> {
+    // Rule W1 (#496): a response silent for STREAM_IDLE_MS fails as transient (it is retried), never waits for ever.
+    const wd = watchdog(outer, req.idleMs, 'ChatGPT');
+    try {
+      return await this.send(req, onText, wd.signal, wd.kick);
+    } catch (e) {
+      throw wd.idle() ?? e;
+    } finally {
+      wd.done();
+    }
+  }
+
+  private async send(req: ModelRequest, onText: OnDelta, signal: AbortSignal, kick: () => void): Promise<ModelResponse> {
     const token = await this.access.token();
     let res: Response;
     try {
@@ -214,6 +226,7 @@ export class ChatGptProvider implements Provider {
       }
     };
     for await (const chunk of res.body) {
+      kick();
       buf += decoder.decode(chunk as Uint8Array, { stream: true });
       let nl: number;
       while ((nl = buf.indexOf('\n')) >= 0) {
