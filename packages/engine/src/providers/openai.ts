@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ContentBlock, ImageBlock } from '@atlas/shared';
 import { imageLine, viewHasPictures } from '../images.ts';
-import { ModelError, OUTPUT_LIMIT, toolInput, type ModelRequest, type ModelResponse, type OnDelta, type Provider } from './types.ts';
+import { ModelError, watchdog, OUTPUT_LIMIT, toolInput, type ModelRequest, type ModelResponse, type OnDelta, type Provider } from './types.ts';
 
 type OaPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
 type OaMessage =
@@ -86,7 +86,19 @@ export class OpenAiCompatProvider implements Provider {
     return this.vision.get(model) === false;
   }
 
-  async complete(req: ModelRequest, onText: OnDelta, signal: AbortSignal): Promise<ModelResponse> {
+  async complete(req: ModelRequest, onText: OnDelta, outer: AbortSignal): Promise<ModelResponse> {
+    // Rule W1 (#496): a response silent for STREAM_IDLE_MS fails as transient (it is retried), never waits for ever.
+    const wd = watchdog(outer, req.idleMs, `model ${req.model} at ${this.baseUrl}`);
+    try {
+      return await this.send(req, onText, wd.signal, wd.kick);
+    } catch (e) {
+      throw wd.idle() ?? e;
+    } finally {
+      wd.done();
+    }
+  }
+
+  private async send(req: ModelRequest, onText: OnDelta, signal: AbortSignal, kick: () => void): Promise<ModelResponse> {
     const url = this.baseUrl.replace(/\/$/, '') + '/chat/completions';
     if (viewHasPictures(req.messages) && (await this.noVision(req.model, signal)))
       throw new ModelError(`model ${req.model} at ${this.baseUrl} can't see images (it has no vision capability): pick a vision model for this chat, or send text only`);
@@ -132,6 +144,7 @@ export class OpenAiCompatProvider implements Provider {
     const decoder = new TextDecoder();
     let buf = '';
     for await (const chunk of res.body) {
+      kick();
       buf += decoder.decode(chunk as Uint8Array, { stream: true });
       let nl: number;
       while ((nl = buf.indexOf('\n')) >= 0) {

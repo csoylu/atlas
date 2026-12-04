@@ -209,7 +209,7 @@ describe('the ways out that need no Review run (#263, atlas 4 and 5)', () => {
       .filter((f) => /validateByHand\(|\/validate'/.test(readFileSync(join(src, f), 'utf8')));
     expect(callers.sort()).toEqual(['api.ts', 'reviewFlow.ts']);
     expect(readFileSync(join(src, 'reviewFlow.ts'), 'utf8').match(/validateByHand\(/g)).toHaveLength(1); // its definition
-    expect(readFileSync(join(src, 'runner.ts'), 'utf8')).toContain('Never call « Validate by hand » (POST /api/cards/:id/validate)');
+    expect(readFileSync(join(src, 'run', 'prompt.ts'), 'utf8')).toContain('Never call « Validate by hand » (POST /api/cards/:id/validate)');
   });
 
   it("Master's terminal (validate.mjs --as master --merge) works with no Review run and with a stuck one; the task goes Done", async () => {

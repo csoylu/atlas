@@ -505,6 +505,8 @@ describe('tool results without their call (#451)', () => {
       { role: 'assistant', content: [{ type: 'tool_use', id: 'new', name: 'shell', input: {} }] },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'stray', content: 'b' }, { type: 'tool_result', tool_use_id: 'new', content: 'c' }] },
     ]);
-    expect(view[3]!.content).toEqual([{ type: 'tool_result', tool_use_id: 'new', content: 'c' }, { type: 'text', text: '(result of an earlier tool call: b)' }]);
+    // (#496: a view opening with an answer gets a user message before it, so the results are message 4.)
+    expect(view[0]!.role).toBe('user');
+    expect(view[4]!.content).toEqual([{ type: 'tool_result', tool_use_id: 'new', content: 'c' }, { type: 'text', text: '(result of an earlier tool call: b)' }]);
   });
 });

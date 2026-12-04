@@ -42,6 +42,8 @@ export class Slash {
     const id = 'cl_' + randomUUID().slice(0, 8);
     const at = new Date().toISOString();
     this.db.transaction(() => {
+      // Rule H3 (#496): a call a stop left open is answered first, so the clear never falls between a call and its result.
+      this.runner.closeDangling(cardId);
       const start = this.runner.contextStart(cardId);
       const last = (this.db.prepare('SELECT MAX(seq) AS m FROM messages WHERE conversation_id = ? AND rewind_id IS NULL').get(card.conversationId) as { m: number | null }).m;
       if (last == null || last <= start) throw new ConflictError('nothing to clear: no message since the start or the last /clear');

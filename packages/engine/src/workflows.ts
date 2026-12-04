@@ -2128,14 +2128,12 @@ export class Workflows {
     if (runId) this.tx(() => this.storeThreadRun(step.id, { ...next, runId }));
   }
 
-  /** The run that resumed `runId` after a restart: the next run of the same agent on the task (#325). */
-  private resumedRun(cardId: string, runId: string, agentId: string): string | null {
-    const r = this.db
-      .prepare(
-        `SELECT n.id FROM runs n, runs o WHERE o.id = ? AND n.card_id = ? AND n.agent_id = ? AND n.id != o.id
-           AND (n.started_at > o.started_at OR (n.started_at = o.started_at AND n.rowid > o.rowid)) ORDER BY n.started_at, n.rowid LIMIT 1`,
-      )
-      .get(runId, cardId, agentId) as { id: string } | undefined;
+  /**
+   * The run that resumed `runId` after a restart (#325): the one that names it (runs.resumes, rule R6 of #496). Before,
+   * a guess: the next run of the same agent on the task, which could be a chat run that resumed nothing.
+   */
+  private resumedRun(runId: string): string | null {
+    const r = this.db.prepare('SELECT id FROM runs WHERE resumes = ? ORDER BY started_at, rowid LIMIT 1').get(runId) as { id: string } | undefined;
     return r?.id ?? null;
   }
   /** When this engine first looked at an interrupted thread run: a long stop is not « not resumed for hours ». */
@@ -2163,7 +2161,7 @@ export class Workflows {
     if (r.status === 'interrupted') {
       // A restart resumes an interrupted run as a new run (runner.recover, design §6): the step follows it (#325). Before,
       // it waited on the old run id for ever, and the verdict the resumed run gave never moved the step.
-      const next = this.resumedRun(step.card_id!, d.runId, d.agent!);
+      const next = this.resumedRun(d.runId);
       if (next) {
         this.storeThreadRun(step.id, { ...d, runId: next });
         return this.checkThread(run, this.stepRow(step.id));

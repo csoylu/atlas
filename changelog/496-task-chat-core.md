@@ -1,0 +1,1 @@
+## Changed · #496 · Runs and chat histories now follow written rules: Stop always frees the task within 5 seconds, a model that goes silent for 5 minutes is retried, a run's end and the task's next state are saved together, and every history is checked before it is sent to the model.
