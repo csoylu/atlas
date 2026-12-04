@@ -157,6 +157,11 @@ export interface WakeOptions {
 /** What the dispatcher needs to know when a run ends. */
 /** How long shutdown() waits for the aborted runs to end (#375). */
 export const SHUTDOWN_LIMIT_MS = 10_000;
+/**
+ * Why renew() aborts a run of this engine whose row is no longer 'running' (#495): someone else ended it (another
+ * engine's recover, a member removal, an archive). The loop lets go of the card and leaves the row as they ended it.
+ */
+export const LEASE_LOST = 'the run was ended outside this engine (its lease was taken over)';
 /** A run still going after the shutdown limit: what the quit log names. */
 export interface StuckRun {
   runId: string;
@@ -494,11 +499,15 @@ export class Runner {
    * whose latest run was interrupted is resumed (design §6). Orphan shell processes are killed first.
    */
   recover(): string[] {
+    // This engine's own runs and processes are alive whatever their lease says (#495: after a Mac sleep the wall clock
+    // jumps and this timer can fire before renew's): renew them first, so only those no live loop holds are stale.
+    this.renew();
     this.background.recover();
     const now = new Date().toISOString();
-    const stale = this.db
-      .prepare("SELECT * FROM runs WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)")
-      .all(now) as RunRow[];
+    const live = new Set([...this.active.values()].map((a) => a.runId));
+    const stale = (
+      this.db.prepare("SELECT * FROM runs WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)").all(now) as RunRow[]
+    ).filter((r) => !live.has(r.id));
     for (const r of stale) {
       if (r.limit_reason) {
         // The guard had stopped it (its note is written): it ended, only the bookkeeping was lost. Not resumed (no
@@ -545,7 +554,6 @@ export class Runner {
     }
     // Tool calls still 'running' under a run that ended without its loop finishing: a member removal or an archive
     // stopped its row in a transaction and the engine died before the abort (#246). Not a run of this engine's.
-    const live = new Set([...this.active.values()].map((a) => a.runId));
     const cut = (
       this.db
         .prepare("SELECT t.id, t.run_id, t.pid FROM tool_calls t JOIN runs r ON r.id = t.run_id WHERE t.status = 'running' AND r.status != 'running'")
@@ -636,11 +644,17 @@ export class Runner {
 
   private renew(): void {
     this.background.renew();
-    const ids = [...this.active.values()].map((a) => a.runId);
-    if (!ids.length) return;
+    const runs = [...this.active.entries()];
+    if (!runs.length) return;
     const stmt = this.db.prepare("UPDATE runs SET lease_until = ? WHERE id = ? AND owner = ? AND status = 'running'");
     const until = isoIn(this.leaseMs);
-    this.db.transaction(() => ids.forEach((id) => stmt.run(until, id, this.instance)))();
+    const lost = this.db.transaction(() => runs.filter(([, a]) => stmt.run(until, a.runId, this.instance).changes === 0))();
+    // A live loop whose row someone else ended (#495): nothing would ever abort it, and it would hold the card forever.
+    for (const [cardId, a] of lost) {
+      if (a.ctrl.signal.aborted) continue;
+      console.error(`run ${a.runId} on ${cardId}: ${LEASE_LOST}; aborting its loop`);
+      a.ctrl.abort(new Error(LEASE_LOST));
+    }
   }
 
   /** What the model may see: the messages not hidden by a rewind, after the /clear point (contextStart). */
@@ -924,22 +938,26 @@ export class Runner {
       }
     }
     const ended = new Date().toISOString();
+    // Its row was ended by someone else (#495, renew): it stays as they ended it, and they routed its end.
+    const lost = signal.aborted && signal.reason instanceof Error && signal.reason.message === LEASE_LOST;
     const cut = (this.db.prepare("SELECT id FROM tool_calls WHERE run_id = ? AND status = 'running'").all(runId) as { id: number }[]).map((c) => c.id);
     const replied = this.db.transaction(() => {
       // A row a member removal or an archive already stopped in its transaction stays stopped with that reason (#246).
-      this.db
-        .prepare("UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ? AND status != 'stopped'")
-        .run(status, error, ended, runId);
+      if (!lost)
+        this.db
+          .prepare("UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ? AND status != 'stopped'")
+          .run(status, error, ended, runId);
       // Tool calls cut short by a stop or a shutdown (their processes were killed with the abort).
       this.db
         .prepare("UPDATE tool_calls SET status = 'error', output = ?, ended_at = ? WHERE run_id = ? AND status = 'running'")
         .run(`interrupted: ${error ?? status}`, ended, runId);
       // The message a chat's run ends with is its final reply (#338): unread unless a window has the chat on screen.
-      return status === 'done' && this.opts.reads ? this.opts.reads.replied(cardId, agentId) : null;
+      return status === 'done' && !lost && this.opts.reads ? this.opts.reads.replied(cardId, agentId) : null;
     })();
     this.emitCalls(cut);
     const run = this.emitRun(runId);
     this.opts.reads?.emit(replied);
+    if (lost) return;
     try {
       this.onRunEnd({ run, terminal, transient, retryAt });
       // v3: a successful run may be due for the background memory review (it runs on its own, never blocks the card).

@@ -1,0 +1,1 @@
+## Fixed · #495 · A task no longer stays stuck on « the last run has not let go of it yet » after the Mac sleeps: a run its own Atlas still holds is never taken for a dead one, and a run ended elsewhere lets go of its task.
