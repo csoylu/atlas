@@ -40,8 +40,13 @@ import {
   PRUNE_TAIL,
   opening,
   renderForSummary,
-  sendable,
-  serverToolProblem,
+  buildMessages,
+  checkWire,
+  danglingUses,
+  pruneMessages,
+  safeCut,
+  toWire,
+  wireShape,
   SUMMARY_GUIDE,
   SUMMARY_MAX_TOKENS,
   SUMMARY_ROOM,
@@ -349,6 +354,9 @@ export class Runner {
     const { model, provider } = this.models.provider(card.modelId ?? this.agents.get(card.assignee).modelId);
     // Only a message sent while the summary is written gets an answer afterwards: a reply the stop left owed (the
     // caller stopped that run on purpose) does not restart the agent (#99, zurich #100).
+    // Rule H3 (#451): a call the stop left open is answered before the cut, so the cut never falls inside it (not a
+    // message sent meanwhile: it restarts nothing).
+    this.closeDanglingToolUses(card);
     const seqAtStart = this.lastSeq(card.conversationId);
     this.compactingCards.add(cardId);
     try {
@@ -357,7 +365,7 @@ export class Runner {
       const restOf = () => (conv.uptoSeq == null ? transcript : transcript.filter((m) => m.seq > conv.uptoSeq!));
       const folded = restOf();
       if (!folded.length) throw new ConflictError(transcript.length ? 'nothing new to compact since the last summary' : 'nothing to compact yet');
-      const last = upto(transcript);
+      const last = safeCut(transcript, upto(transcript)) ?? upto(transcript);
       const signal = AbortSignal.any([AbortSignal.timeout(COMPACT_TIMEOUT_MS), this.closed.signal]);
       let summary = conv.summary ?? '';
       // The view the agent's next turn would send, repeated with the instruction (#376: read from the cache) when it fits
@@ -731,6 +739,7 @@ export class Runner {
         let transcript = this.transcript(card);
         // A task note that came in during the run is read on the next turn, not answered now (#143).
         if (!paused && !owesTurn(transcript, this.kanban.taskNotes(card.conversationId))) break;
+        const resuming = paused;
         paused = false;
         if (guard.turns >= this.maxTurns) {
           stopRun(ceilingReason(this.maxTurns), upto(transcript));
@@ -745,11 +754,11 @@ export class Runner {
         const shape = this.turnShape(agent, card, kind, workdir, tools, runId);
         const { view, exact } = await this.contextFor(card, agent.id, transcript, model, provider, shape, signal);
         const wire = await shape.wire(view);
-        // A history the API would refuse fails the same way on every retry: stop with where it is (rule 3, #144).
-        const unsendable = serverToolProblem(wire);
+        // Rule H2 (#496): a history the API would refuse fails the same way on every retry: stop with where it is (rule 3).
+        const unsendable = checkWire(wire, { paused: resuming });
         if (unsendable) throw new ModelError(`the conversation's history can't be sent: ${unsendable}`);
 
-        const res = await this.call(model.id, () => provider.complete(
+        const res = await this.call(model.id, wire, () => provider.complete(
           {
             model: model.name,
             maxTokens: model.maxTokens,
@@ -971,12 +980,15 @@ export class Runner {
    * A model call. A model that fails to answer (unreachable, rejected request) is marked, so the dispatcher stops
    * starting runs on it until a test passes; transient failures (429, 5xx) are not.
    */
-  private async call<T>(modelId: string, fn: () => Promise<T>): Promise<T> {
+  private async call<T>(modelId: string, wire: ModelRequest['messages'], fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
     } catch (e) {
-      if (e instanceof ModelError && !e.transient) this.models.record(modelId, e.message);
-      throw e;
+      // Rule H4 (#496): a 400 checkWire did not foresee stops the run with the request's shape (block types, no
+      // content): the next test case of checkWire.
+      const err = e instanceof ModelError && !e.transient && /\b400\b/.test(e.message) ? withShape(e, wire) : e;
+      if (err instanceof ModelError && !err.transient) this.models.record(modelId, err.message);
+      throw err;
     }
   }
 
@@ -1073,7 +1085,7 @@ export class Runner {
       if (cut == null) break;
       try {
         // The turn's own request + the instruction when it fits (read from the cache, #376), else the rendered text.
-        const inView = size + SUMMARY_ROOM <= window ? { shape, view, kept: compactedView(rest.filter((m) => m.seq > cut), null, null, conv.pruneUpto, null, self) } : undefined;
+        const inView = size + SUMMARY_ROOM <= window ? { shape, view, kept: buildMessages(pruneMessages(rest.filter((m) => m.seq > cut), conv.pruneUpto), self) } : undefined;
         const summary = await this.summarize(model, provider, conv.summary, rest.filter((m) => m.seq <= cut), signal, card, { inView });
         this.db
           .prepare('UPDATE conversations SET summary = ?, summary_upto_seq = ?, last_input_tokens = NULL, last_input_upto = NULL, memory_snapshot = NULL WHERE id = ?')
@@ -1183,7 +1195,7 @@ export class Runner {
         maxTokens,
         system: shape.system.text,
         // The ask after the view: a search still open in its last answer (pause_turn) goes as text (#395).
-        messages: sendable([...(await shape.wire(view)), { role: 'user', content: [{ type: 'text', text: ask }] }]),
+        messages: toWire([...(await shape.wire(view)), { role: 'user', content: [{ type: 'text', text: ask }] }]),
         tools: shape.tools,
         webSearch: shape.webSearch,
         cache: { systemStable: shape.system.stable, tail: 1 },
@@ -1197,6 +1209,9 @@ export class Runner {
         '\n\nWrite the updated summary.';
       req = { model: model.name, maxTokens, system: SUMMARY_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: body }] }], tools: [] };
     }
+    // Rule H2: the summary call is checked like a turn.
+    const unsendable = checkWire(req.messages);
+    if (unsendable) throw new ModelError(`the summary request can't be sent: ${unsendable}`);
     const res = await provider.complete(req, () => {}, signal);
     this.opts.usage?.record({ model, agentId: card.assignee, cardId: card.id, conversationId: card.conversationId, kind: 'summary', usage: res.usage, accountId: res.account });
     const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n').trim();
@@ -1206,16 +1221,16 @@ export class Runner {
     return text;
   }
 
-  /** Store a result for every tool_use left without one (restart, stop), so the transcript stays valid. */
+  /**
+   * Store a result for every tool_use left without one (restart, stop), so the transcript stays valid. Before a cut
+   * (/compact, /clear) too: the cut then falls after the results, never between a call and its result (rule H3, #451).
+   */
+  closeDangling(cardId: string): void {
+    this.closeDanglingToolUses(this.kanban.get(cardId));
+  }
+
   private closeDanglingToolUses(card: Card): void {
-    const answered = new Set<string>();
-    const uses: string[] = [];
-    for (const m of this.transcript(card))
-      for (const b of m.content) {
-        if (b.type === 'tool_use') uses.push(b.id);
-        if (b.type === 'tool_result') answered.add(b.tool_use_id);
-      }
-    const missing = uses.filter((id) => !answered.has(id));
+    const missing = danglingUses(this.transcript(card));
     if (missing.length)
       this.kanban.appendMessage(
         card.id,
@@ -1640,4 +1655,11 @@ const TAIL_KEEP = 8000;
 export function tailOf(out: string, n = TAIL_LINES): string {
   const ls = out.replace(/\n$/, '').split('\n');
   return ls.slice(-n).join('\n');
+}
+
+/** A 400 with the request's shape added (rule H4): what each message held, never its content. */
+function withShape(e: ModelError, wire: ModelRequest['messages']): ModelError {
+  const err = new ModelError(`${e.message} (request shape: ${wireShape(wire)})`, e.transient);
+  if (e.retryAt) err.retryAt = e.retryAt;
+  return err;
 }
