@@ -12,6 +12,8 @@ export interface DocToolContext {
   chatId: string | null;
   /** Work card of the run: documents opened or written in it are attached to it. */
   cardId: string | null;
+  /** The run's project (its task's or its chat's, #501): where new artifacts go and paths resolve. Omitted: `cardId`'s, else the default. */
+  projectId?: string;
   /** How a card is named in text (#12). */
   cardRef?: (id: string) => string;
   /**
@@ -35,7 +37,7 @@ const Target = {
 function resolveDoc(i: { artifact?: string; path?: string }, ctx: DocToolContext): Doc {
   const ref = i.artifact ?? i.path;
   if (!ref) throw new Error('give the artifact (id or path)');
-  return reachDoc(ctx.documents.resolve(ctx.agentId, ref, ctx.cardId), ctx);
+  return reachDoc(ctx.documents.resolve(ctx.agentId, ref, ctx.cardId, ctx.projectId), ctx);
 }
 
 /** « Title (doc_x, path, vN) »: the line the chat card is read from (ui cardModal.ts artifactOf). */
@@ -85,7 +87,7 @@ export const DOC_TOOLS = {
       path: z.string().optional().describe('default: from the title'),
     }),
     run: (i, ctx) => {
-      const doc = ctx.documents.create(ctx.agentId, { kind: kindOf(i.kind), title: i.title, content: i.content, path: i.path, folder: i.folder ?? null }, ctx.agentId, ctx.cardId);
+      const doc = ctx.documents.create(ctx.agentId, { kind: kindOf(i.kind), title: i.title, content: i.content, path: i.path, folder: i.folder ?? null }, ctx.agentId, ctx.cardId, ctx.projectId);
       return `created ${label(doc)} in ${folderOf(doc, ctx)}; ${show(doc, null, ctx)}`;
     },
   }),
@@ -149,7 +151,7 @@ export const DOC_TOOLS = {
     run: (i, ctx) => {
       const ref = i.artifact ?? i.path;
       if (!ref) throw new Error('give the artifact (id or path)');
-      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId);
+      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId, ctx.projectId);
       if (!doc) throw new Error(`no artifact ${ref} in your workspace`);
       reachDoc(doc, ctx);
       if (doc.agentId !== ctx.agentId) throw new Error(`${doc.title} (${doc.id}) is @${doc.agentId}'s artifact: you can delete only your own`);
@@ -177,7 +179,7 @@ export const DOC_TOOLS = {
         ctx.documents.close(ctx.chatId, null);
         return 'closed the panel';
       }
-      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId);
+      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId, ctx.projectId);
       if (!doc) throw new Error(`${ref} is not open`);
       const left = ctx.documents.close(ctx.chatId, doc.id);
       return `closed ${doc.title}; ${left.length} tab${left.length === 1 ? '' : 's'} left`;

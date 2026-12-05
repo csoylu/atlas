@@ -6,7 +6,7 @@ import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanban.ts';
 import { inside } from './tools.ts';
-import { assertActive, defaultProjectId, workspaceOf, workspacesOf } from './projects.ts';
+import { assertActive, defaultProjectId, defaultProjectOrNull, workspaceOf, workspacesOf } from './projects.ts';
 
 const KEEP_VERSIONS = 50;
 /** Bigger files are not documents (the panel renders them whole). */
@@ -136,10 +136,11 @@ export class Documents {
   }
 
   /**
-   * The project of a new artifact (#213): the project of the task or chat it is made in, else the default one. Its
-   * file goes in the agent's workspace of that project (#214).
+   * The project of a new artifact (#213): `project` (the run's: its task's or its chat's, #501), else the project of
+   * `cardId`, else the default one. Its file goes in the agent's workspace of that project (#214).
    */
-  private projectFor(cardId: string | null): string {
+  private projectFor(cardId: string | null, project?: string): string {
+    if (project) return project;
     const r = cardId ? (this.db.prepare('SELECT project_id FROM cards WHERE id = ?').get(cardId) as { project_id: string } | undefined) : undefined;
     return r?.project_id ?? defaultProjectId(this.db);
   }
@@ -229,6 +230,67 @@ export class Documents {
     this.bus.emit({ type: 'document.deleted', id });
     for (const c of chats) this.emitPanel(c);
     return { doc, versions, file };
+  }
+
+  /**
+   * Artifacts made in a direct chat of another project before #501 were filed under the default project, their file
+   * in the agent's workspace there. Each one goes to its chat's project: the file moves to the agent's workspace of
+   * that project, the row follows (same id, versions, tabs), its folder becomes the folder of that name there (the
+   * old one is removed once empty). Only artifact_create's (named), unattached ones whose chat is the agent's own.
+   * Run at each start; a file in the way or an unreachable workspace leaves the artifact where it is (logged).
+   * Crash-safe: copy, then the row, then delete the old file. Returns how many moved.
+   */
+  refileChatArtifacts(): number {
+    const fallback = defaultProjectOrNull(this.db);
+    if (!fallback) return 0;
+    const rows = this.db
+      .prepare(
+        `SELECT d.id, d.agent_id, d.path, d.project_id, d.folder_id, c.project_id AS chat_project FROM documents d
+           JOIN cards c ON c.id = d.chat_id
+          WHERE d.card_id IS NULL AND d.name IS NOT NULL AND c.board = 'direct' AND c.assignee = d.agent_id
+            AND d.project_id = ? AND c.project_id <> d.project_id`,
+      )
+      .all(fallback) as { id: string; agent_id: string; path: string; project_id: string; folder_id: string | null; chat_project: string }[];
+    let moved = 0;
+    for (const r of rows) {
+      try {
+        const from = inside(this.root(r.agent_id, r.project_id), r.path);
+        const to = inside(this.root(r.agent_id, r.chat_project), r.path);
+        if (from === to) continue;
+        if (this.db.prepare('SELECT 1 FROM documents WHERE agent_id = ? AND project_id = ? AND path = ?').get(r.agent_id, r.chat_project, r.path)) {
+          console.error(`not moving artifact ${r.id} to its chat's project: ${r.path} is already an artifact there`);
+          continue;
+        }
+        const has = (f: string) => statSync(f, { throwIfNoEntry: false })?.isFile() ?? false;
+        if (has(from)) {
+          const text = readFileSync(from);
+          if (has(to) && !readFileSync(to).equals(text)) {
+            console.error(`not moving artifact ${r.id} to its chat's project: another file ${r.path} is in the way`);
+            continue;
+          }
+          mkdirSync(dirname(to), { recursive: true });
+          writeFileSync(to, text);
+        } else if (!has(to)) continue; // the file is gone: nothing to move
+        this.db
+          .transaction(() => {
+            let folder: string | null = null;
+            if (r.folder_id) {
+              const name = this.folder(r.folder_id).name;
+              folder = (this.folderNamed(name, r.chat_project) ?? this.createFolder(name, r.chat_project)).id;
+            }
+            this.db.prepare('UPDATE documents SET project_id = ?, folder_id = ?, file_stamp = ? WHERE id = ?').run(r.chat_project, folder, stampOf(to).stamp, r.id);
+            if (r.folder_id && !this.db.prepare('SELECT 1 FROM documents WHERE folder_id = ?').get(r.folder_id)) this.db.prepare('DELETE FROM folders WHERE id = ?').run(r.folder_id);
+          })
+          .immediate();
+        if (has(from)) unlinkSync(from);
+        moved++;
+        if (r.folder_id) this.emitFolders();
+        this.emitDoc(r.id);
+      } catch (e) {
+        console.error(`moving artifact ${r.id} to its chat's project failed (retried at the next start)`, e);
+      }
+    }
+    return moved;
   }
 
   /* ── Library folders (flat) ──────────────────────────────────────────── */
@@ -321,8 +383,8 @@ export class Documents {
    * A new artifact: its file is written in the agent's workspace (docs/, pages/, diagrams/ or links/, from the title
    * unless `path` is given) and indexed as v1. A link's content is its address.
    */
-  create(agentId: string, a: { kind: DocKind; title: string; content: string; path?: string; folder?: string | null }, by: string, cardId: string | null = null): Doc {
-    const project = this.projectFor(cardId);
+  create(agentId: string, a: { kind: DocKind; title: string; content: string; path?: string; folder?: string | null }, by: string, cardId: string | null = null, inProject?: string): Doc {
+    const project = this.projectFor(cardId, inProject);
     assertActive(this.db, project, 'its Library');
     const root = this.root(agentId, project);
     const spec = KIND_FILE[a.kind];
@@ -372,14 +434,14 @@ export class Documents {
   }
 
   /** An artifact by id, or by a path in the agent's workspace (indexed on the way). */
-  resolve(agentId: string, ref: string, cardId: string | null = null): Doc {
+  resolve(agentId: string, ref: string, cardId: string | null = null, inProject?: string): Doc {
     if (/^doc_[\w-]+$/.test(ref)) return this.get(ref);
-    return this.byPath(agentId, ref, cardId) ?? this.indexFile(agentId, ref, agentId, cardId);
+    return this.byPath(agentId, ref, cardId, inProject) ?? this.indexFile(agentId, ref, agentId, cardId, inProject);
   }
 
   /** The document of a file in the agent's workspace of `cardId`'s project (default project without a card), if indexed. */
-  byPath(agentId: string, path: string, cardId: string | null = null): Doc | null {
-    const project = this.projectFor(cardId);
+  byPath(agentId: string, path: string, cardId: string | null = null, inProject?: string): Doc | null {
+    const project = this.projectFor(cardId, inProject);
     const rel = this.rel(this.root(agentId, project), path);
     const row = this.db.prepare(DOC_SELECT + ' WHERE d.agent_id = ? AND d.project_id = ? AND d.path = ?').get(agentId, project, rel) as Row | undefined;
     return row ? toDoc(row) : null;
@@ -395,8 +457,8 @@ export class Documents {
    * Index one file of an agent's workspace (of `cardId`'s project): create its document, or add a version if the
    * content changed. `cardId` attaches the document to that card when it isn't attached yet.
    */
-  indexFile(agentId: string, path: string, by: string, cardId: string | null = null): Doc {
-    const project = this.projectFor(cardId);
+  indexFile(agentId: string, path: string, by: string, cardId: string | null = null, inProject?: string): Doc {
+    const project = this.projectFor(cardId, inProject);
     const root = this.root(agentId, project);
     const full = inside(root, path);
     const rel = this.rel(root, path);
@@ -418,9 +480,9 @@ export class Documents {
    * `cardId`: only the workspace of its project (after a run's file tools); else every ready workspace of the agent.
    * Returns the documents that got a new version. Missing files are left as they were (their versions stay readable).
    */
-  sync(agentId: string, by: string, cardId: string | null = null): Doc[] {
-    const spaces = cardId
-      ? [{ projectId: this.projectFor(cardId), dir: this.root(agentId, this.projectFor(cardId)) }]
+  sync(agentId: string, by: string, cardId: string | null = null, inProject?: string): Doc[] {
+    const spaces = cardId || inProject
+      ? [{ projectId: this.projectFor(cardId, inProject), dir: this.root(agentId, this.projectFor(cardId, inProject)) }]
       : workspacesOf(this.db, this.dataDir, agentId);
     const changed: Doc[] = [];
     for (const { projectId, dir: root } of spaces) {
