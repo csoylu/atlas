@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -10,7 +10,7 @@ import { HeaderActions, Icon } from './ScreenHeader.tsx';
 import { AgentFace } from './AgentFace.tsx';
 import { PopButton, PopItem } from './HeadMenu.tsx';
 import { relAgo } from './library.ts';
-import { fileUrl, folderName, isImageUrl, sandboxFor, SANDBOX, useFolders, versionLabel } from './artifacts.ts';
+import { fileUrl, folderName, isImageUrl, mediaKind, sandboxFor, SANDBOX, useFolders, versionLabel } from './artifacts.ts';
 import { Marks, markdownMarks, markdownPick, PickOverlay, pictureMarks, picturePick, SvgHitLayer, useFrameComments, useSizeTick, type PaneComment, type PictureSpace, type SvgHits } from './CommentLayer.tsx';
 import { boxOf, containRect, svgSpace, type Box } from './comments.ts';
 import { EmptyState } from './Kit.tsx';
@@ -687,10 +687,12 @@ const MarkdownText = ({ text, line, afterH1 }: { text: string; line?: number; af
   );
 };
 
-/** A link: the running app or page in a frame, an image fit to the box. */
+/** A link: the running app or page in a frame, an image fit to the box, a video or a sound in the browser's player. */
 function LinkView({ url, title, preview, version, comment }: { url: string; title: string; preview?: boolean; version?: number; comment?: PaneComment }) {
   if (!url) return <EmptyState className="doc-empty" title="This link has no address" />;
-  if (comment && !preview) return isImageUrl(url) ? <CommentImage url={url} title={title} version={version ?? 0} comment={comment} /> : <CommentLink url={url} title={title} version={version ?? 0} comment={comment} />;
+  const media = mediaKind(url);
+  if (comment && !preview) return isImageUrl(url) || media ? <CommentImage url={url} title={title} version={version ?? 0} comment={comment} media={media} /> : <CommentLink url={url} title={title} version={version ?? 0} comment={comment} />;
+  if (media) return <MediaPlayer url={url} title={title} kind={media} preview={preview} />;
   if (isImageUrl(url)) return <img className={preview ? 'lib-pv-img' : 'doc-link-img'} src={url} alt={preview ? '' : title} />;
   return <iframe className={preview ? undefined : 'doc-frame'} title={title} sandbox={sandboxFor(url)} src={url} tabIndex={preview ? -1 : undefined} aria-hidden={preview || undefined} loading="lazy" />;
 }
@@ -703,28 +705,53 @@ export function paneUrl(url: string): string | null {
   return /^https?:/i.test(url) ? u.href : u.pathname + u.search + u.hash;
 }
 
-/** An image link in the pane: a spot or an area in the image's own pixels (#304). */
-function CommentImage({ url, title, version, comment: cm }: { url: string; title: string; version: number; comment: PaneComment }) {
-  const img = useRef<HTMLImageElement>(null);
+/**
+ * A video or a sound (#500): the browser's own player, fit to the box. Never in an iframe: there Chromium's media page
+ * never finishes loading. The Library tile shows the first frame, muted and without controls (the tile opens it).
+ */
+function MediaPlayer({ url, title, kind, preview, playerRef, onMeta }: { url: string; title: string; kind: 'video' | 'audio'; preview?: boolean; playerRef?: RefObject<HTMLVideoElement | HTMLAudioElement | null>; onMeta?(el: HTMLVideoElement | HTMLAudioElement): void }) {
+  const meta = onMeta && ((e: SyntheticEvent<HTMLVideoElement | HTMLAudioElement>) => onMeta(e.currentTarget));
+  if (kind === 'audio')
+    return (
+      <div className={preview ? 'lib-pv-audio' : 'doc-audio'}>
+        <audio ref={playerRef as RefObject<HTMLAudioElement>} src={url} controls preload="metadata" aria-label={title} tabIndex={preview ? -1 : undefined} onLoadedMetadata={meta} />
+      </div>
+    );
+  return <video ref={playerRef as RefObject<HTMLVideoElement>} className={preview ? 'lib-pv-img' : 'doc-link-img'} src={url} controls={!preview} muted={preview} playsInline preload="metadata" aria-label={title} tabIndex={preview ? -1 : undefined} onLoadedMetadata={meta} />;
+}
+
+/**
+ * An image link in the pane: a spot or an area in the image's own pixels (#304). A video (#500) the same, in its frame's
+ * pixels (the player is under the overlay while commenting); a sound: a spot or an area of its player as shown.
+ */
+function CommentImage({ url, title, version, comment: cm, media }: { url: string; title: string; version: number; comment: PaneComment; media?: 'video' | 'audio' | null }) {
+  const img = useRef<HTMLImageElement | HTMLVideoElement | HTMLAudioElement | null>(null);
   const [nat, setNat] = useState<{ w: number; h: number } | null>(null);
   const tick = useSizeTick(img, true);
   const space = (): PictureSpace | null => {
     const el = img.current;
-    if (!el || !nat) return null;
-    return { shown: containRect(boxOf(el.getBoundingClientRect()), nat), of: nat, origin: { x: 0, y: 0 }, unit: 'px' };
+    if (!el) return null;
+    const r = boxOf(el.getBoundingClientRect());
+    if (media === 'audio') return { shown: r, of: { w: Math.max(1, Math.round(r.w)), h: Math.max(1, Math.round(r.h)) }, origin: { x: 0, y: 0 }, unit: 'px' };
+    if (!nat) return null;
+    return { shown: containRect(r, nat), of: nat, origin: { x: 0, y: 0 }, unit: 'px' };
   };
   const s = space();
   void tick;
   return (
-    <div className="cm-pic">
-      <img ref={img} className="doc-link-img" src={url} alt={title} onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} />
+    <div className={media ? 'cm-pic cm-pic-media' : 'cm-pic'}>
+      {media ? (
+        <MediaPlayer url={url} title={title} kind={media} playerRef={img as RefObject<HTMLVideoElement | HTMLAudioElement | null>} onMeta={(el) => el instanceof HTMLVideoElement && setNat({ w: el.videoWidth || 1, h: el.videoHeight || 1 })} />
+      ) : (
+        <img ref={img as RefObject<HTMLImageElement>} className="doc-link-img" src={url} alt={title} onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} />
+      )}
       {s && img.current && <Marks items={pictureMarks(cm.marks, s, boxOf(img.current.getBoundingClientRect()))} />}
       {cm.on && (
         <PickOverlay
-          label="Click a spot or drag an area of the image"
+          label={media === 'video' ? 'Click a spot or drag an area of the video' : media === 'audio' ? 'Click a spot or drag an area of the player' : 'Click a spot or drag an area of the image'}
           onPick={(b, click) => {
             const sp = space();
-            const p = sp && picturePick(b, click, sp, img.current);
+            const p = sp && picturePick(b, click, sp, img.current instanceof HTMLAudioElement ? null : img.current);
             if (p) cm.onPick(p, version);
           }}
         />
@@ -868,6 +895,8 @@ export function ArtifactPreview({ doc, onError }: { doc: Doc; onError(e: unknown
         <img className="lib-pv-img" src={fileUrl(doc) + `?v=${doc.version}`} alt="" />
       ) : doc.kind === 'html' ? (
         <iframe key={doc.version} tabIndex={-1} title="" sandbox={SANDBOX} src={fileUrl(doc)} style={scaled} loading="lazy" />
+      ) : link && mediaKind(link) ? (
+        <MediaPlayer url={link} title="" kind={mediaKind(link)!} preview />
       ) : link && isImageUrl(link) ? (
         <img className="lib-pv-img" src={link} alt="" />
       ) : (

@@ -9,6 +9,7 @@ import type { CodeEditorHandle } from './CodeEditor.tsx';
 import { relAgo } from './library.ts';
 import type { PaneComment } from './CommentLayer.tsx';
 import { EmptyState } from './Kit.tsx';
+import { mediaKind } from './artifacts.ts';
 
 // CodeMirror loads with the first file opened, in its own chunk: the app's main bundle stays as it was.
 const CodeEditor = lazy(() => import('./CodeEditor.tsx'));
@@ -453,6 +454,17 @@ function FileBarAndBody(props: {
       </div>
     );
   else if (!file) body = <FileSkeleton />;
+  else if (file.kind === 'binary' && mediaKind(path))
+    // #500: a video or a sound plays here, in the browser's own player.
+    body = (
+      <div className="wb-img wb-media">
+        {mediaKind(path) === 'video' ? (
+          <video key={file.stamp} src={api.fileRawUrl(chatId, path)} controls playsInline preload="metadata" aria-label={name} />
+        ) : (
+          <audio key={file.stamp} src={api.fileRawUrl(chatId, path)} controls preload="metadata" aria-label={name} />
+        )}
+      </div>
+    );
   else if (file.kind === 'binary')
     body = (
       <div className="wb-empty">
