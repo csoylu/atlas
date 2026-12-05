@@ -251,10 +251,10 @@ export function VoiceSettings(props: { stream: MessageStream; onError(e: unknown
         <div className="model-row">
           <div className="model-main">
             <div className="model-title">
-              <span className="model-name">Wake word « Hey Atlas »</span>
+              <span className="model-name">Wake word « Hi Atlas »</span>
             </div>
             <p className="plan-text">
-              Listens all the time and transcribes what is said near the Mac to catch « Hey Atlas »: uses CPU in loud places or with a video playing. Off: the microphone stays closed
+              Listens all the time and transcribes what is said near the Mac to catch « Hi Atlas »: uses CPU in loud places or with a video playing. Off: the microphone stays closed
               until you press the shortcut.
             </p>
           </div>
