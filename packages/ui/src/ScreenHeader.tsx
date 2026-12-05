@@ -95,6 +95,9 @@ export const Icon = {
   lock: svg(<path d="M4.5 7.5h7v6h-7z M6 7.5V5.5a2 2 0 0 1 4 0v2" />, 13),
   warn: svg(<path d="M8 2.5l6 10.5H2z M8 6.5v3M8 11.3v.1" />, 14),
   crash: svg(<path d="M3 3h10v10H3z M5.5 6l1.5 1.5M5.5 7.5 7 6M9 6l1.5 1.5M9 7.5 10.5 6M5.5 11c1.5-1.3 3.5-1.3 5 0" />),
+  /** Master's terminal (#506): a window with ›_. */
+  term: svg(<path d="M2.5 3.5h11v9h-11z M5 7l1.8 1.5L5 10 M8.5 10.3h2.5" />),
+  info: svg(<path d="M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12z M8 7.3v3.7M8 5v.1" />, 14),
   wifiOff: svg(<path d="M2.5 2.5l11 11 M1.5 6.5c1.4-1.3 3-2.1 4.7-2.4 M14.5 6.5a9 9 0 0 0-4-2.3 M4 9c.8-.7 1.7-1.2 2.7-1.4 M8 12.5v.1" />),
   up: () => (
     <svg className="icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

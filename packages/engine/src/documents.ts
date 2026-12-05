@@ -580,6 +580,7 @@ export class Documents {
     type Item = { opened_by: string; opened_at: string; focused_at: string; pos: number };
     const cards = this.db.prepare('SELECT * FROM panel_cards WHERE chat_id = ? ORDER BY opened_at, rowid').all(chatId) as (Item & { card_id: string })[];
     const lib = this.db.prepare('SELECT * FROM panel_library WHERE chat_id = ?').get(chatId) as Item | undefined;
+    const term = this.db.prepare('SELECT * FROM panel_terminal WHERE chat_id = ?').get(chatId) as Item | undefined;
     const placed: { tab: PanelTab; pos: number | null }[] = [
       ...rows.map((r) => ({
         pos: r.pos,
@@ -598,6 +599,7 @@ export class Documents {
       ...files.map((r) => ({ pos: r.pos, tab: { kind: 'file' as const, path: r.path, openedBy: r.opened_by, openedAt: r.opened_at, focusedAt: r.focused_at, line: r.line, active: false } })),
       ...cards.map((r) => ({ pos: r.pos, tab: { kind: 'task' as const, card: this.kanban.get(r.card_id), openedBy: r.opened_by, openedAt: r.opened_at, focusedAt: r.focused_at, active: false } })),
       ...(lib ? [{ pos: lib.pos, tab: { kind: 'library' as const, openedBy: lib.opened_by, openedAt: lib.opened_at, focusedAt: lib.focused_at, active: false } }] : []),
+      ...(term ? [{ pos: term.pos, tab: { kind: 'terminal' as const, cwd: this.chatRoot(chatId), openedBy: term.opened_by, openedAt: term.opened_at, focusedAt: term.focused_at, active: false } }] : []),
     ];
     // The chat's browser (#306): one tab, ordered with the others.
     const b = this.browserTab(chatId);
@@ -636,8 +638,11 @@ export class Documents {
     return this.emitPanel(chatId);
   }
 
-  /** Close one tab, or the whole panel (docId null). */
-  close(chatId: string, docId: string | null): PanelTab[] {
+  /**
+   * Close one tab, or the whole panel (docId null). An agent's close (`byAgent`) never touches Master's terminal
+   * (#506): its tab stays, and the agent's answer doesn't count it.
+   */
+  close(chatId: string, docId: string | null, byAgent = false): PanelTab[] {
     this.chat(chatId);
     if (docId) {
       const r = this.db.prepare('DELETE FROM panel_tabs WHERE chat_id = ? AND doc_id = ?').run(chatId, docId);
@@ -648,9 +653,11 @@ export class Documents {
         this.db.prepare('DELETE FROM panel_files WHERE chat_id = ?').run(chatId);
         this.db.prepare('DELETE FROM panel_cards WHERE chat_id = ?').run(chatId);
         this.db.prepare('DELETE FROM panel_library WHERE chat_id = ?').run(chatId);
+        if (!byAgent) this.db.prepare('DELETE FROM panel_terminal WHERE chat_id = ?').run(chatId);
       })();
     }
-    return this.emitPanel(chatId);
+    const tabs = this.emitPanel(chatId);
+    return byAgent ? tabs.filter((t) => t.kind !== 'terminal') : tabs;
   }
 
   /**
@@ -757,10 +764,46 @@ export class Documents {
     return this.emitPanel(chatId);
   }
 
+  /**
+   * Master's terminal as a tab (#506): one per chat, opened at the end of the strip or focused. Only the tab is here;
+   * its shell runs in the desktop app (apps/desktop/src/terminal.ts) and never passes through the engine. Only the
+   * user's routes call this: no agent tool opens, reads or names it.
+   */
+  openTerminal(chatId: string, by: string): PanelTab[] {
+    this.chat(chatId);
+    const now = this.now(chatId);
+    this.db
+      .transaction(() => {
+        const r = this.db.prepare('UPDATE panel_terminal SET focused_at = ? WHERE chat_id = ?').run(now, chatId);
+        if (!r.changes) this.db.prepare('INSERT INTO panel_terminal (chat_id, opened_by, opened_at, focused_at, pos) VALUES (?, ?, ?, ?, ?)').run(chatId, by, now, now, this.slot(chatId, false));
+      })
+      .immediate();
+    return this.emitPanel(chatId);
+  }
+
+  closeTerminal(chatId: string): PanelTab[] {
+    this.chat(chatId);
+    const r = this.db.prepare('DELETE FROM panel_terminal WHERE chat_id = ?').run(chatId);
+    if (!r.changes) throw new NotFoundError(`the terminal is not open in chat ${chatId}`);
+    return this.emitPanel(chatId);
+  }
+
+  /** Where the chat's terminal starts (#506): its agent's workspace in the chat's project; null without one. */
+  private chatRoot(chatId: string): string | null {
+    const card = this.kanban.get(chatId);
+    if (!card.assignee) return null;
+    try {
+      return this.root(card.assignee, card.projectId);
+    } catch (e) {
+      if (e instanceof ConflictError || e instanceof NotFoundError) return null; // no workspace there (yet): the shell starts in the home folder
+      throw e;
+    }
+  }
+
   /* ── internals ─────────────────────────────────────────────────────────── */
 
   /** The tables holding a chat's tabs, each with a `pos` (#505). */
-  private static readonly TAB_TABLES = ['panel_tabs', 'panel_files', 'panel_cards', 'panel_library', 'browser_tabs'] as const;
+  private static readonly TAB_TABLES = ['panel_tabs', 'panel_files', 'panel_cards', 'panel_library', 'panel_terminal', 'browser_tabs'] as const;
 
   /** The browser tab's position (browserChanged gives a new tab the end of the strip). */
   private browserPos(chatId: string): number | null {
@@ -789,7 +832,7 @@ export class Documents {
   private now(chatId: string): string {
     const now = new Date().toISOString();
     const last = (
-      this.db.prepare('SELECT MAX(m) AS m FROM (SELECT MAX(focused_at) AS m FROM panel_tabs WHERE chat_id = ? UNION ALL SELECT MAX(focused_at) FROM panel_files WHERE chat_id = ? UNION ALL SELECT MAX(focused_at) FROM panel_cards WHERE chat_id = ? UNION ALL SELECT focused_at FROM panel_library WHERE chat_id = ? UNION ALL SELECT focused_at FROM browser_tabs WHERE chat_id = ?)').get(chatId, chatId, chatId, chatId, chatId) as {
+      this.db.prepare('SELECT MAX(m) AS m FROM (SELECT MAX(focused_at) AS m FROM panel_tabs WHERE chat_id = ? UNION ALL SELECT MAX(focused_at) FROM panel_files WHERE chat_id = ? UNION ALL SELECT MAX(focused_at) FROM panel_cards WHERE chat_id = ? UNION ALL SELECT focused_at FROM panel_library WHERE chat_id = ? UNION ALL SELECT focused_at FROM panel_terminal WHERE chat_id = ? UNION ALL SELECT focused_at FROM browser_tabs WHERE chat_id = ?)').get(chatId, chatId, chatId, chatId, chatId, chatId) as {
         m: string | null;
       }
     ).m;

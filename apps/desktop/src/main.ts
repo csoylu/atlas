@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, Notification, safeStorage, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, Notification, safeStorage, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { spawn as spawnPty } from 'node-pty';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -11,7 +12,8 @@ import { ElectronBrowser } from './browser.ts';
 import { dockBadge, type TrayAction, type TrayInput } from './tray/model.ts';
 import { closeForQuit, openDecision, type WindowState } from './window.ts';
 import { DesktopNotifier, noticeOf } from './notifier.ts';
-import { appNavigation } from '@atlas/shared';
+import { appNavigation, TERMINAL_CHANNELS, type TerminalOpen } from '@atlas/shared';
+import { fromAtlasPage, shellEnv, Terminals } from './terminal.ts';
 
 /**
  * Atlas desktop. Default: runs the engine in this process (design §2) with data in the app's user-data folder, and
@@ -119,7 +121,44 @@ function followNotifications(e: Engine) {
   });
 }
 
+/**
+ * Master's terminal (#506): one shell per chat, in this process, for the Atlas page only (never an agent: the engine
+ * has no road to it). Shells end when the app quits; a tab still open then gets a new shell at the next start.
+ */
+const terminals = new Terminals({
+  spawn: (file, args, opts) => spawnPty(file, args, opts),
+  shell: process.env.SHELL || '/bin/zsh',
+  env: shellEnv(process.env),
+  bootAt: new Date().toISOString(),
+  emit: (e) => {
+    const wc = mainWindow?.webContents;
+    if (wc && !wc.isDestroyed()) wc.send(TERMINAL_CHANNELS.event, e);
+  },
+});
+let appUrl = '';
+
+function followTerminals() {
+  // Only the Atlas window's own page, in its top frame (not a frame inside it, nor a browser view).
+  const ok = (e: IpcMainEvent | IpcMainInvokeEvent) => {
+    const f = e.senderFrame;
+    const fine = !!f && !!mainWindow && e.sender === mainWindow.webContents && fromAtlasPage({ url: f.url, top: f === e.sender.mainFrame }, appUrl);
+    if (!fine) console.error(`Atlas terminal: refused a message from ${f?.url.slice(0, 200) ?? 'a gone frame'}`);
+    return fine;
+  };
+  const C = TERMINAL_CHANNELS;
+  const refuse = () => {
+    throw new Error('the terminal answers the Atlas window only');
+  };
+  ipcMain.handle(C.open, (e, o: TerminalOpen) => (ok(e) ? terminals.open(o) : refuse()));
+  ipcMain.handle(C.restart, (e, o: TerminalOpen) => (ok(e) ? terminals.restart(o) : refuse()));
+  ipcMain.on(C.write, (e, chatId: string, data: string) => ok(e) && terminals.write(String(chatId), String(data)));
+  ipcMain.on(C.resize, (e, chatId: string, cols: number, rows: number) => ok(e) && terminals.resize(String(chatId), Number(cols), Number(rows)));
+  ipcMain.on(C.ack, (e, chatId: string) => ok(e) && terminals.ack(String(chatId)));
+  ipcMain.on(C.close, (e, chatId: string) => ok(e) && terminals.close(String(chatId)));
+}
+
 function createWindow(url: string) {
+  appUrl = url;
   const win = (mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -131,7 +170,8 @@ function createWindow(url: string) {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 14, y: 12 },
     autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true },
+    // The preload gives the page Master's terminal (#506), nothing else.
+    webPreferences: { contextIsolation: true, sandbox: true, preload: join(import.meta.dirname, 'preload.cjs') },
   }));
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
@@ -155,6 +195,7 @@ function createWindow(url: string) {
 }
 
 async function start() {
+  followTerminals();
   if (DEV_UI) return createWindow(DEV_UI);
   const dataDir = join(app.getPath('userData'), 'data');
   mkdirSync(dataDir, { recursive: true });
@@ -312,6 +353,7 @@ else {
   });
   // Graceful shutdown: running agents end 'interrupted' and resume at next launch (design §6).
   // The window closes first, then the engine stops.
+  app.on('will-quit', () => terminals.closeAll());
   app.on('before-quit', (e) => {
     if (!engine || quitting) return;
     e.preventDefault();

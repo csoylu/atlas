@@ -20,6 +20,7 @@ import { paneResolve, paneSource, type PaneQuoteTab } from './paneQuote.ts';
 import { flashPassage, paneFlash, sameTab, usePaneFlash } from './quoteFlash.ts';
 import { browserTitle } from './browserTab.ts';
 import { EmptyState } from './Kit.tsx';
+import { TerminalPane, terminalBridge } from './TerminalPane.tsx';
 import { StatusIcon, STATUS_LABEL } from './StatusIcon.tsx';
 import { AgentFace } from './AgentFace.tsx';
 import { folderName, useFolders } from './artifacts.ts';
@@ -249,6 +250,13 @@ export function DocPanel(props: {
     );
   }, [flashKey, pageUrl]); // eslint-disable-line react-hooks/exhaustive-deps
   const phone = props.mode === 'full';
+  // The terminal tab closed (its ×, Close the panel, another window): its shell ends now (#506).
+  const termAt = tabs.find((t) => t.kind === 'terminal')?.openedAt ?? null;
+  const lastTerm = useRef(termAt);
+  useEffect(() => {
+    if (lastTerm.current && lastTerm.current !== termAt) terminalBridge()?.close(chatId);
+    lastTerm.current = termAt;
+  }, [termAt, chatId]);
   const mode = phone || full ? 'full' : props.mode;
   const style = props.resize && mode !== 'full' ? { width: props.resize.width } : undefined;
   const liveCard = (t: TaskPaneTab) => props.cards.find((c) => c.id === t.card.id) ?? t.card;
@@ -287,6 +295,15 @@ export function DocPanel(props: {
         onClose: () => void api.panelCloseTask(chatId, c.id).catch(onError),
       };
     }
+    if (t.kind === 'terminal')
+      return {
+        ...base,
+        icon: <Icon.term />,
+        title: 'Terminal',
+        tip: props.agentId ? `Your shell in ${props.agentId}’s workspace` : 'Your shell',
+        onSelect: () => void api.panelOpenTerminal(chatId).catch(onError),
+        onClose: () => void api.panelCloseTerminal(chatId).catch(onError),
+      };
     if (t.kind === 'library')
       return {
         ...base,
@@ -313,6 +330,8 @@ export function DocPanel(props: {
       : undefined,
     files: props.agentId ? () => void (tabs.some((t) => t.kind === 'file' && t.path === '') ? api.panelFocusFile(chatId, '') : api.panelOpenFile(chatId, '')).catch(onError) : undefined,
     library: () => void api.panelOpenLibrary(chatId).catch(onError),
+    // Master's own shell (#506): opened, or switched to (one per chat). Desktop app only, not on a phone's layout.
+    terminal: terminalBridge() && !phone ? () => void api.panelOpenTerminal(chatId).catch(onError) : undefined,
     task: (id) => void api.panelOpenTask(chatId, id).catch(onError),
   };
   const [pickKey, setPickKey] = useState({ task: 0, add: 0 });
@@ -334,6 +353,11 @@ export function DocPanel(props: {
       <button type="button" className={'sd-btn icon-only' + (tab?.kind === 'library' ? ' on' : '')} title="Library" aria-label="Library" onClick={launch.library}>
         <Icon.library />
       </button>
+      {launch.terminal && (
+        <button type="button" className={'sd-btn icon-only' + (tab?.kind === 'terminal' ? ' on' : '')} title="Terminal (desktop app)" aria-label="Terminal (desktop app)" onClick={launch.terminal}>
+          <Icon.term />
+        </button>
+      )}
       <PopButton className="sd-btn icon-only" title="A task…" ariaLabel="A task…" width={380} openKey={pickKey.task} label={<Icon.board />}>
         {(close) => <TaskPick cards={props.cards} projectId={props.projectId} open={tabs} onPick={(id) => (close(), launch.task(id))} />}
       </PopButton>
@@ -508,6 +532,13 @@ export function DocPanel(props: {
         <LibraryTab chatId={chatId} projectId={props.projectId} open={tabs} cards={props.cards} stream={props.stream} onError={onError} />
       </div>,
     );
+  if (tab.kind === 'terminal')
+    return shell(
+      <div className="viewer panel">
+        {head}
+        <TerminalPane chatId={chatId} tab={tab} agentId={props.agentId} onError={onError} />
+      </div>,
+    );
   if (tab.kind === 'browser')
     return shell(
       <div className="viewer panel">
@@ -661,6 +692,8 @@ interface Launch {
   /** Absent: the chat has no agent, so no workspace. */
   files?: () => void;
   library: () => void;
+  /** Absent: no terminal here (only the desktop app has one, and never on a phone's layout). */
+  terminal?: () => void;
   task: (cardId: string) => void;
 }
 
@@ -675,6 +708,7 @@ function EmptyPanel(props: { phone: boolean; agentId: string | null; launch: Lau
         <BigButton icon={<Icon.library />} title="Library" sub="Every artifact of this project" onClick={launch.library} />
         {launch.files && <BigButton icon={<Icon.folder />} title="Files" sub={`${agentId}’s workspace`} onClick={launch.files} />}
         {launch.browser && <BigButton icon={<Icon.globe />} title="Browser" sub={agentId ? `The browser you share with ${agentId}` : 'Your own browser'} onClick={launch.browser} />}
+        {launch.terminal && <BigButton icon={<Icon.term />} title="Terminal" sub={`Your own shell in ${agentId ? agentId + '’s workspace' : 'your home folder'} · desktop app`} onClick={launch.terminal} />}
         <BigButton icon={<Icon.plus />} title="An artifact or a file" sub="Find one by name" onClick={props.onAdd} />
       </div>
     </div>

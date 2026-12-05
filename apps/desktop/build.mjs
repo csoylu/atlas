@@ -14,7 +14,7 @@ await build({
   outfile: 'dist/main.mjs',
   // Native module (rebuilt for Electron by electron-builder) and ws's optional native helpers stay outside.
   // sherpa-onnx-node (voice) loads its prebuilt addon + dylibs from node_modules at runtime.
-  external: ['electron', 'better-sqlite3', 'sharp', 'sherpa-onnx-node', 'bufferutil', 'utf-8-validate'],
+  external: ['electron', 'better-sqlite3', 'node-pty', 'sharp', 'sherpa-onnx-node', 'bufferutil', 'utf-8-validate'],
   // CommonJS dependencies bundled into ESM still call require().
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   sourcemap: true,
@@ -24,6 +24,8 @@ await build({
 await build({ entryPoints: ['src/orb/renderer.ts'], bundle: true, platform: 'browser', format: 'iife', target: 'chrome140', outfile: 'dist/orb/renderer.js', logLevel: 'info' });
 await build({ entryPoints: ['src/orb/preload.ts'], bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'], outfile: 'dist/orb/orb-preload.cjs', logLevel: 'info' });
 cpSync('src/orb/orb.html', 'dist/orb/orb.html');
+// The Atlas window's preload (#506): Master's terminal bridge, CommonJS like the orb's.
+await build({ entryPoints: ['src/preload.ts'], bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'], outfile: 'dist/preload.cjs', logLevel: 'info' });
 // The engine reads its SQL migrations next to the code (store/db.ts resolves them from import.meta.url).
 cpSync('../../packages/engine/src/store/migrations', 'dist/migrations', { recursive: true });
 // macOS: the menu bar orb's breathing layer (src/tray/breathe.mm, card #56), a Node-API addon (ABI-stable, so no

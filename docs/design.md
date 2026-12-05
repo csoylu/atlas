@@ -831,6 +831,26 @@ the diagram « Secrets in Atlas: flow » and the mockup « Settings → Secrets 
   moves the task to ready and clears `waiting_card`, in one transaction; it also runs at engine start, so a crash
   between the value's write and the move only delays it. Dismiss = `DELETE /api/secrets/:name`.
 - Still to come (#205 series): the Settings → Secrets page (and its unlock form).
+- **Master's terminal: the one shell outside `spawnAgentCommand`** (#506, `apps/desktop/src/terminal.ts`). Agent
+  commands are spawned only by `spawnAgentCommand` (sandboxed, `ctx.env()`). The chat pane's Terminal tab is
+  Master's own shell, not an agent's command, so it is a deliberate exception: `$SHELL -l` through node-pty in the
+  desktop app's main process, **not sandboxed**, with Master's environment (the app's, minus `ELECTRON_*` and
+  `NODE_OPTIONS`), starting in the chat agent's workspace (home without one). Desktop app only: there is none in
+  server mode or on a phone's layout. It stays off every agent path:
+  - The shell talks to the Atlas window over **Electron IPC only** (`window.atlasTerminal`, the window's preload;
+    channels `terminal:*`, `packages/shared/src/terminal.ts`). Nothing goes through the engine's HTTP or WebSocket API,
+    which agent commands can reach on loopback. The main process answers only the Atlas page's top frame on the app's
+    origin (`fromAtlasPage`): never an artifact's frame or a browser view.
+  - The engine stores only the tab (table `panel_terminal`: chat, opened by/at, focus, place; migration 0080), never
+    anything the shell shows or runs. The screen to draw again when the tab shows lives in the main process's memory
+    (last 256 KB) and ends with the shell. No tool opens, reads or names it; « What the agent sees » has no terminal
+    kind (`PaneSees`); an agent's `panel_close` leaves the tab and doesn't count it.
+  - One shell per chat. Closing the tab ends it (SIGHUP); quitting the app ends them all. After a restart the tab is
+    still there (its `opened_at` is older than the app's start), so it opens a **new blank shell** with the note
+    « Atlas restarted, so this is a new shell… » until OK; row 2 says « New shell » until Master types.
+  - Tests: `sandbox.test.ts` allows exactly this spawn (main.ts's node-pty import) and fails on any other shell in the
+    desktop app or any terminal channel in the engine; `terminal.test.ts` (fake pty) covers the restart note and the
+    page check; a real pty is checked in the desktop app only (the agents' sandbox refuses `posix_openpt`).
 
 ## 11. Artifacts (replaced canvases, #120, 18 Nov 2026)
 - An artifact is a file in an agent's workspace: markdown (`docs/*.md`), html (`pages/*.html`), svg (`diagrams/*.svg`)

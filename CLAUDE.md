@@ -44,7 +44,8 @@ apps/desktop      Electron main process. Dev: loads Vite (:5173), engine under s
    redactor (`Secrets.redact`) before it is stored or sent to a model. Never spawn an agent command or store a tool
    output around those two (design §10b). Never spawn with `process.env`: take `ctx.env()`.
    Agent commands are spawned only by `spawnAgentCommand` (`sandbox.ts`, #298; Seatbelt or bwrap, always on since
-   #316, fail closed); a test refuses any other `shell: true` spawn.
+   #316, fail closed); a test refuses any other `shell: true` spawn. One exception, not an agent's: Master's own
+   terminal (`apps/desktop/src/terminal.ts`, #506, design §10b), desktop IPC only, never through the engine.
 6. **Tests:** `vitest`. Every engine module has tests; the restart test and the agent-loop test with a fake provider
    stay green. `npm run typecheck && npm test` before every commit; `npm run test:full` when you touch voice, the
    store, runs or leases (voice suites run only locally: state the result in the review summary). No sleep loops:

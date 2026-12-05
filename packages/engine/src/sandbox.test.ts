@@ -62,6 +62,21 @@ describe('sandbox (#298 S1, S2)', () => {
     expect(bad).toEqual([]);
   });
 
+  it("Master's terminal (#506) is the one shell outside spawnAgentCommand: in the desktop app only, never on an agent's path", () => {
+    // A deliberate exception (design §10b): apps/desktop/src/terminal.ts runs Master's own shell, unsandboxed, for the
+    // Atlas window over Electron IPC. No other desktop file spawns a shell or a pty, and the engine (the agents' side:
+    // their tools, routes, events) never loads node-pty nor names the terminal's IPC.
+    const desktop = join(here, '../../../apps/desktop/src');
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : e.name.endsWith('.ts') && !e.name.endsWith('.test.ts') ? [join(dir, e.name)] : []));
+    const spawning = files(desktop).filter((f) => /from 'node-pty'|shell:\s*(true|['"`])|spawn(Sync)?\(\s*['"`](\/bin\/|\/usr\/bin\/)?(ba|z)?sh['"`]|execSync\(/.test(readFileSync(f, 'utf8')));
+    expect(spawning.map((f) => f.slice(desktop.length + 1)).sort()).toEqual(['main.ts']);
+    expect(readFileSync(join(desktop, 'main.ts'), 'utf8')).toMatch(/import \{ spawn as spawnPty \} from 'node-pty';/);
+    expect(readFileSync(join(desktop, 'main.ts'), 'utf8')).toMatch(/new Terminals\(\{\s*spawn: \(file, args, opts\) => spawnPty\(file, args, opts\)/);
+    const engine = files(here).filter((f) => /node-pty|atlasTerminal|TERMINAL_CHANNELS|terminal:(open|write|event)/.test(readFileSync(f, 'utf8')));
+    expect(engine).toEqual([]);
+  });
+
   it('the profile denies home, data, shared tmp, keychain, LaunchServices, docker and the engine port; re-allows the workspace last', () => {
     const p = seatbeltProfile({ home: '/Users/u', dataDir: '/Users/u/Library/Application Support/Atlas/data', workspace: '/Users/u/Library/Application Support/Atlas/data/workspaces/a', private: '/Users/u/Library/Application Support/Atlas/data/sandbox/p/a', enginePort: 4317, path: '/Users/u/.local/bin:/Users/u:/opt/homebrew/bin:relative' });
     expect(p).toContain('(deny file-read* (subpath "/Users/u"))');
