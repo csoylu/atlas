@@ -15,8 +15,9 @@ afterEach(async () => {
  * The fixed part of every model request (#295): the engine's system text (no project file, no memories, the
  * workdir is empty) and the tools JSON. Budgets sit just above the size measured when #295 shrank them
  * (4552 → ~3600 chars, 25142 → ~17600 chars): raise one only for a new rule or tool worth its room, never for wording.
+ * #498 added the « #N is a task, a PR is a link » rule (+150).
  */
-const SYSTEM_BUDGET = 3_800;
+const SYSTEM_BUDGET = 3_950;
 const TOOLS_BUDGET = 17_900;
 
 describe('prompt size', () => {
@@ -32,6 +33,8 @@ describe('prompt size', () => {
     // Every tool a run can get here (files, tasks, team, artifacts, secrets): the budget covers them all.
     expect(req.tools.length).toBeGreaterThanOrEqual(38);
     expect(req.system.length).toBeLessThanOrEqual(SYSTEM_BUDGET);
+    // #498: #N names a task; a pull request is a link to its URL (task and PR numbers overlap).
+    expect(req.system).toMatch(/- #N is always an Atlas task\. Write a pull request as a link to its URL: \[PR 178\]\(https:\/\/github\.com\/[\w./-]+\/pull\/178\), never #N\./);
     expect(JSON.stringify(req.tools).length).toBeLessThanOrEqual(TOOLS_BUDGET);
     // Pure noise: zod's ±MAX_SAFE_INTEGER bounds on integers never reach the model.
     expect(JSON.stringify(req.tools)).not.toContain(String(Number.MAX_SAFE_INTEGER));

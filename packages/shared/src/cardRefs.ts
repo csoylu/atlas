@@ -17,3 +17,12 @@ export function parseCardRef(ref: string): { number: number } | { id: string } |
 
 /** Card references inside text: "#12" (not part of a word, a URL fragment or a heading) or an old "c_1a2b3c4d" id. */
 export const CARD_REF_RE = /(?<![\w#&/])#(\d+)\b|\bc_[0-9a-f]{8}\b/g;
+
+/**
+ * A pull request named in text (#498): « PR #178 », « pr #178 », « PR#178 », « pull request #178 ». Its #N is a PR
+ * number, never a task: it links to the repo's pull request, or stays plain text when the project has no repo.
+ */
+export const PR_REF_RE = /\b(?:PR|pull[ \t]+request)[ \t]?#(\d+)\b/gi;
+
+/** A pull request's GitHub URL: repo is owner/name. */
+export const prUrl = (repo: string, n: number | string): string => `https://github.com/${repo}/pull/${n}`;

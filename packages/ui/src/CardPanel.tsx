@@ -12,6 +12,7 @@ import { stallAction } from './stallView.ts';
 import type { MessageStream } from './useMessages.ts';
 import { submitOnEnter } from './composerKeys.ts';
 import { ComposerMeta, useChatUsage } from './Usage.tsx';
+import { useProjects } from './projects.tsx';
 import { CARD_HREF, findCard, linkCardIds, linkCardRefsMd, proseRefLabel, withCard } from './cardModal.ts';
 import { StepRow, Turn } from './ChatActivity.tsx';
 import { draftSegments, turns, type Segment } from './chatTurn.ts';
@@ -359,12 +360,14 @@ export function Activity(props: {
   const draft = draftSegs.length > 0;
   const { cards, onOpenCard } = props;
   // A reference opens the card it names (by id); unknown ones stay plain text.
+  // « PR #N » links to the project's GitHub pull request (#498), never to task #N.
+  const repo = useProjects().byId(props.card.projectId)?.repo ?? null;
   const cardLinks = useMemo(
     () =>
       cards && onOpenCard
-        ? { known: (ref: string) => !!findCard(cards, ref), open: (ref: string) => onOpenCard(findCard(cards, ref)?.id ?? ref), card: (ref: string) => findCard(cards, ref) }
+        ? { known: (ref: string) => !!findCard(cards, ref), open: (ref: string) => onOpenCard(findCard(cards, ref)?.id ?? ref), card: (ref: string) => findCard(cards, ref), repo }
         : undefined,
-    [cards, onOpenCard],
+    [cards, onOpenCard, repo],
   );
   const end = useRef<HTMLDivElement>(null);
   const askRef = useRef<HTMLDivElement>(null);
@@ -950,7 +953,7 @@ export const blockLabel: Record<NonNullable<Card['block']>['kind'], string> = {
 };
 
 /** #N references in a message: which ones are cards, and how to open one. */
-type CardLinks = { known(ref: string): boolean; open(ref: string): void; card?(ref: string): Card | undefined };
+type CardLinks = { known(ref: string): boolean; open(ref: string): void; card?(ref: string): Card | undefined; /** The project's GitHub owner/name: « PR #N » links there. */ repo?: string | null };
 
 /** `streaming`: a reply still arriving (#79), same markdown as the final one plus the caret at the end of its text. */
 function TextBlock(props: {
@@ -997,7 +1000,7 @@ function TextBlock(props: {
               ),
           }}
         >
-          {linkCardRefsMd(text, cardLinks.known)}
+          {linkCardRefsMd(text, cardLinks.known, cardLinks.repo)}
         </Markdown>
       ) : (
         <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={rehype} components={FILE_MD}>
