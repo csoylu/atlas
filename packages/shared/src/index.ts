@@ -1349,12 +1349,12 @@ export interface VoiceStatus {
   /** Enabled, not paused, every model installed and the microphone allowed. */
   ready: boolean;
   /**
-   * « Hey Atlas » wake word (card #57). Off: nothing listens at rest, the microphone stays closed until the push-to-talk
+   * « Hi Atlas » wake word (card #57). Off: nothing listens at rest, the microphone stays closed until the push-to-talk
    * shortcut (or « Start talking » in the menu bar) opens it for one conversation.
    */
   wakeWord: boolean;
   /**
-   * Push-to-talk (card #57): a global shortcut (Electron accelerator, e.g. « Alt+Space ») that does what « Hey Atlas »
+   * Push-to-talk (card #57): a global shortcut (Electron accelerator, e.g. « Alt+Space ») that does what « Hi Atlas »
    * does; pressed again while Atlas speaks it interrupts, while it listens it ends the conversation. Or, on a Mac,
    * PTT_HOLD_OPTION (card #75): hold ⌥ alone to talk, release to send. `error`: the desktop app could not register it
    * (another app holds it, or macOS has not allowed Input Monitoring: `permission`, Settings shows a button for it).
