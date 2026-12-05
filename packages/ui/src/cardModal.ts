@@ -1,4 +1,4 @@
-import { CARD_REF_RE, docKindOf, parseCardRef, type Card, type DocKind, type Run, type TodoItem } from '@atlas/shared';
+import { CARD_REF_RE, docKindOf, parseCardRef, PR_REF_RE, prUrl, type Card, type DocKind, type Run, type TodoItem } from '@atlas/shared';
 
 /**
  * Pure helpers for the task view (CardView): the `?card=` hash parameter that opens it beside any view, the live
@@ -67,15 +67,36 @@ export function findCard(cards: Card[], ref: string): Card | undefined {
 /** Split text on card references (#12, or old c_ + 8 hex ids) so they can be links: ["Card ", {card:"#12"}, " done"]. */
 export function linkCardIds(text: string): (string | { card: string })[] {
   const out: (string | { card: string })[] = [];
-  const re = new RegExp(CARD_REF_RE.source, 'g');
+  const push = (s: string) => {
+    if (!s) return;
+    if (typeof out[out.length - 1] === 'string') out[out.length - 1] += s;
+    else out.push(s);
+  };
+  // « PR #12 » names a pull request, not a card (#498): it stays text.
+  splitOn(text, PR_REF_RE, (t) => {
+    const re = new RegExp(CARD_REF_RE.source, 'g');
+    let last = 0;
+    for (let m = re.exec(t); m; m = re.exec(t)) {
+      push(t.slice(last, m.index));
+      out.push({ card: m[0] });
+      last = m.index + m[0].length;
+    }
+    push(t.slice(last));
+    return '';
+  }, (m) => (push(m[0]), ''));
+  return out;
+}
+
+/** Text with each match of `re` passed to `hit` and the text between to `gap`, joined back. */
+function splitOn(text: string, re: RegExp, gap: (t: string) => string, hit: (m: RegExpExecArray) => string): string {
+  const r = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+  let out = '';
   let last = 0;
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    out.push({ card: m[0] });
+  for (let m = r.exec(text); m; m = r.exec(text)) {
+    out += gap(text.slice(last, m.index)) + hit(m);
     last = m.index + m[0].length;
   }
-  if (last < text.length) out.push(text.slice(last));
-  return out;
+  return out + gap(text.slice(last));
 }
 
 /** Prefix of the hrefs linkCardRefsMd writes: "#card:#12". */
@@ -83,19 +104,15 @@ export const CARD_HREF = '#card:';
 
 /**
  * Markdown with the card references that `known` accepts turned into links ([#12](#card:#12)), leaving code, existing
- * links and html tags alone. A message renderer opens CARD_HREF links as cards.
+ * links and html tags alone. A message renderer opens CARD_HREF links as cards. « PR #12 » is a pull request (#498):
+ * a link to it on GitHub when the project has a `repo` (owner/name), else plain text, never a card.
  */
-export function linkCardRefsMd(md: string, known: (ref: string) => boolean): string {
+export function linkCardRefsMd(md: string, known: (ref: string) => boolean, repo?: string | null): string {
   const skip = /```[\s\S]*?(?:```|$)|`[^`\n]*`|!?\[[^\]]*\]\([^)]*\)|<[^>\n]+>|https?:\/\/\S+/g;
   const ref = new RegExp(CARD_REF_RE.source, 'g');
-  const link = (t: string) => t.replace(ref, (m) => (known(m) ? `[${m}](${CARD_HREF}${encodeURIComponent(m)})` : m));
-  let out = '';
-  let last = 0;
-  for (let m = skip.exec(md); m; m = skip.exec(md)) {
-    out += link(md.slice(last, m.index)) + m[0];
-    last = m.index + m[0].length;
-  }
-  return out + link(md.slice(last));
+  const cards = (t: string) => t.replace(ref, (m) => (known(m) ? `[${m}](${CARD_HREF}${encodeURIComponent(m)})` : m));
+  const link = (t: string) => splitOn(t, PR_REF_RE, cards, (m) => (repo ? `[${m[0]}](${prUrl(repo, m[1]!)})` : m[0]));
+  return splitOn(md, skip, link, (m) => m[0]);
 }
 
 /**

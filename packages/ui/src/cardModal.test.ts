@@ -58,6 +58,10 @@ describe('linkCardIds', () => {
     expect(linkCardIds('✓ Card “X” (#12) finished, see #3.')).toEqual(['✓ Card “X” (', { card: '#12' }, ') finished, see ', { card: '#3' }, '.']);
     expect(linkCardIds('a#1 b&#39; ##2')).toEqual(['a#1 b&#39; ##2']);
   });
+  it('leaves « PR #N » as text: a pull request, not a card (#498)', () => {
+    expect(linkCardIds('PR #178 merged for #12')).toEqual(['PR #178 merged for ', { card: '#12' }]);
+    expect(linkCardIds('see pull request #3, pr#4')).toEqual(['see pull request #3, pr#4']);
+  });
 });
 
 describe('card references', () => {
@@ -76,6 +80,20 @@ describe('card references', () => {
     );
     expect(linkCardRefsMd('`#12` [see #12](http://x/#12) ```\n#1\n``` # Title', known)).toBe('`#12` [see #12](http://x/#12) ```\n#1\n``` # Title');
     expect(linkCardRefsMd('https://github.com/a/b/issues#1 then #1', known)).toBe('https://github.com/a/b/issues#1 then [#1](#card:%231)');
+  });
+  it('links « PR #N » to the pull request, never to card #N (#498)', () => {
+    const known = () => true;
+    const pr = (n: number) => `https://github.com/o/r/pull/${n}`;
+    for (const t of ['PR #178', 'pr #178', 'PR#178', 'pull request #178', 'Pull Request #178'])
+      expect(linkCardRefsMd(`Merged ${t}.`, known, 'o/r')).toBe(`Merged [${t}](${pr(178)}).`);
+    // No repo: plain text, still not a card.
+    for (const t of ['PR #178', 'pr #178', 'PR#178', 'pull request #178']) expect(linkCardRefsMd(`Merged ${t}.`, known, null)).toBe(`Merged ${t}.`);
+    expect(linkCardRefsMd('Merged PR #178.', known)).toBe('Merged PR #178.');
+    // A plain #N and « task #N » stay tasks, next to a PR.
+    expect(linkCardRefsMd('PR #178 for #496 and task #12', known, 'o/r')).toBe(`[PR #178](${pr(178)}) for [#496](#card:%23496) and task [#12](#card:%2312)`);
+    // Markdown links to a PR, code and words ending in « pr » are untouched.
+    expect(linkCardRefsMd(`[PR 178](${pr(178)}) and \`PR #9\``, known, 'o/r')).toBe(`[PR 178](${pr(178)}) and \`PR #9\``);
+    expect(linkCardRefsMd('SPR #5', known, 'o/r')).toBe('SPR [#5](#card:%235)');
   });
 });
 
