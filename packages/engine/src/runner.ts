@@ -868,7 +868,7 @@ export class Runner {
               if (c.terminal && !c.isError) terminal = c.terminal;
               r = c;
             } else if (this.opts.documents && isDocTool(u.name))
-              r = runDocTool(u.name, u.input, { documents: this.opts.documents, agentId: agent.id, chatId: panelChat, cardId: workCard, cardRef: (id) => this.kanban.ref(id), scope: (asked) => this.kanban.scope(agent.id, cardId, asked) });
+              r = runDocTool(u.name, u.input, { documents: this.opts.documents, agentId: agent.id, chatId: panelChat, cardId: workCard, projectId: first.projectId, cardRef: (id) => this.kanban.ref(id), scope: (asked) => this.kanban.scope(agent.id, cardId, asked) });
             else if (this.opts.secrets && isSecretTool(u.name))
               r = await runSecretTool(u.name, u.input, {
                 secrets: this.opts.secrets,
@@ -940,7 +940,7 @@ export class Runner {
               }
             }
             // Files written by the agent become new document versions (a « changed » mark in open panels).
-            if (this.opts.documents && WRITES_FILES.has(u.name)) this.opts.documents.sync(agent.id, agent.id, workCard);
+            if (this.opts.documents && WRITES_FILES.has(u.name)) this.opts.documents.sync(agent.id, agent.id, workCard, first.projectId);
             tx(() =>
               this.db
                 .prepare('UPDATE tool_calls SET status = ?, output = ?, ended_at = ?, detail = ?, secrets_hidden = ? WHERE id = ?')
