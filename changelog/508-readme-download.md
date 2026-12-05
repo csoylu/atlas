@@ -1,0 +1,2 @@
+## Added · #508 · The README has download links that always point to the latest release, and the steps to open the unsigned Mac app the first time.
+Releases also carry version-free copies of the installers (Atlas-mac-arm64.dmg, Atlas-mac-x64.dmg, Atlas-windows-x64-setup.exe), so `releases/latest/download/…` links keep working. The build-from-source steps are unchanged, under « Build from source ».

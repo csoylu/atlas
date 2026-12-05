@@ -106,6 +106,16 @@ describe('CI job graph (docs/updater.md step 3)', () => {
     expect(j.release!.text).toContain('SHA256SUMS.txt');
   });
 
+  it('the release also has version-free names, so the README\'s releases/latest/download links never break (#508)', () => {
+    expect(j.mac!.text).toContain('cp "Atlas-${{ needs.changelog.outputs.version }}-${{ matrix.arch }}.dmg" "Atlas-mac-${{ matrix.arch }}.dmg"');
+    expect(j.mac!.text).toContain('apps/desktop/release/Atlas-*.dmg'); // the copy is uploaded with the dmg
+    expect(j.windows!.text).toContain('cp "Atlas-${{ needs.changelog.outputs.version }}-setup.exe" Atlas-windows-x64-setup.exe');
+    const readme = readFileSync(join(root, 'README.md'), 'utf8');
+    for (const name of ['Atlas-mac-arm64.dmg', 'Atlas-mac-x64.dmg', 'Atlas-windows-x64-setup.exe']) {
+      expect(readme).toContain(`https://github.com/csoylu/atlas/releases/latest/download/${name}`);
+    }
+  });
+
   it('the zip name the updater asks for is the one electron-builder produces (artifactName template)', () => {
     const pkg = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'), 'utf8')) as { build: { productName?: string; mac: { artifactName: string } } };
     const name = pkg.build.mac.artifactName.replace('${productName}', pkg.build.productName ?? 'Atlas').replace('${version}', '0.5.0').replace('${arch}', 'arm64').replace('${ext}', 'zip');
