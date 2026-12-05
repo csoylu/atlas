@@ -12,7 +12,7 @@ import { fileDrafts, useDrafts } from './fileDrafts.ts';
 import { fileTitle, splitPath } from './files.ts';
 import type { PanelResize } from './PanelResizer.tsx';
 import { CommentBox, CommentHint, CommentIcon, type PaneComment } from './CommentLayer.tsx';
-import { boxOf, draftKey, hintFor, isComment, isTyping, type Box, type Comments, type PanePick, type QuoteSource } from './comments.ts';
+import { boxOf, commentKey, draftKey, hintFor, isComment, isTyping, type Box, type Comments, type PanePick, type QuoteSource } from './comments.ts';
 import type { BrowserSelection } from '@atlas/shared';
 import { BrowserPane, useBrowserStatus, useDriving } from './BrowserPane.tsx';
 import { QuoteLayer } from './QuoteLayer.tsx';
@@ -126,18 +126,20 @@ export function DocPanel(props: {
     setPending(null);
     setCommenting(false);
   };
-  // C enters comment mode (not while typing), Esc leaves it; first, before the chat's own Esc (rewind).
+  // C turns comment mode on and off (not while typing), Esc leaves it (#504, commentKey); first, before the chat's own
+  // Esc (rewind). Esc while a comment is written is its box's (it drops the comment).
   useEffect(() => {
     if (!docId) return;
     const key = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
-      if (e.key === 'Escape' && commenting && !pending) {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || e.repeat) return;
+      const act = commentKey(e.key, { commenting, pending: !!pending });
+      if (act === 'off' && e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         setCommenting(false);
-      } else if ((e.key === 'c' || e.key === 'C') && !isTyping(e.target) && !document.querySelector('[role=dialog][aria-modal=true]')) {
+      } else if ((act === 'on' || act === 'off') && e.key !== 'Escape' && !isTyping(e.target) && !document.querySelector('[role=dialog][aria-modal=true]')) {
         e.preventDefault();
-        setCommenting(true);
+        setCommenting(act === 'on');
       }
     };
     window.addEventListener('keydown', key, true);
@@ -261,7 +263,11 @@ export function DocPanel(props: {
     on: commenting && !pending,
     marks: [...mine.map((c) => ({ n: c.n, mark: c.mark })), ...(pending ? [{ n: comments.list.length + 1, mark: pending.pick.mark }] : [])],
     onPick: (pick, version) => setPending({ pick, version }),
-    onKey: (k) => (k === 'Escape' ? (pending ? setPending(null) : setCommenting(false)) : setCommenting(true)),
+    onKey: (k) => {
+      const act = commentKey(k, { commenting, pending: !!pending });
+      if (act === 'drop') setPending(null);
+      else if (act) setCommenting(act === 'on');
+    },
     onSel: (s, version) => {
       const on = target?.kind === 'doc' ? { ...target, version } : target;
       setFrameSel(s && on ? { source: paneSource(quoteTab, on, s.text, s.code, { lines: s.lines, selector: s.selector }), rect: s.rect } : null);
@@ -332,7 +338,7 @@ export function DocPanel(props: {
         <button
           type="button"
           className={'sd-btn icon-only' + (commenting ? ' on' : '')}
-          title={commenting ? 'Leave comment mode (Esc)' : 'Comment (C)'}
+          title={commenting ? 'Leave comment mode (C or Esc)' : 'Comment (C)'}
           aria-label="Comment"
           aria-pressed={commenting}
           onClick={() => (commenting ? stop() : setCommenting(true))}

@@ -146,6 +146,8 @@ export interface BrowserShot {
   image: string;
   width: number;
   height: number;
+  /** The page's scroll when it was taken, CSS px (#504): a comment's mark is placed again on a later picture. */
+  scroll: { x: number; y: number };
 }
 export const BrowserNav = z.object({ action: z.enum(['back', 'forward', 'reload', 'stop']) });
 export const BrowserSetOwner = z.object({ owner: z.enum(['agent', 'master']) });

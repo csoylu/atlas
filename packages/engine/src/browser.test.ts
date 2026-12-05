@@ -42,7 +42,7 @@ class FakeHost implements BrowserHost {
   }
   async capture(id: string) {
     this.calls.push(['capture', id]);
-    return { image: 'data:image/png;base64,AAAA', width: 800, height: 600 };
+    return { image: 'data:image/png;base64,AAAA', width: 800, height: 600, scroll: { x: 0, y: 0 } };
   }
   signals: [string, { caption: string; point: { x: number; y: number } | null }][] = [];
   signal(id: string, s: { caption: string; point: { x: number; y: number } | null }) {
@@ -429,7 +429,7 @@ describe('comments on a page of the chat’s browser (#306)', () => {
     let captures = 0;
     l.host.capture = async () => {
       captures++;
-      return { image: 'data:image/png;base64,' + png.toString('base64'), width: 400, height: 300 };
+      return { image: 'data:image/png;base64,' + png.toString('base64'), width: 400, height: 300, scroll: { x: 0, y: 0 } };
     };
     const chat = await l.chat();
     await l.call('POST', `/browser/tabs/${chat.id}/open`, { url: 'http://localhost:5173/tenders' });

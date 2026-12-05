@@ -290,9 +290,11 @@ export class ElectronBrowser implements BrowserHost {
   async capture(id: string): Promise<BrowserShot> {
     const tab = this.need(id);
     const img = await tab.view.webContents.capturePage();
+    // Where the page is scrolled (#504): marks made on an earlier picture are moved by the difference on this one.
+    const at = (await tab.view.webContents.executeJavaScript('[scrollX, scrollY]')) as [number, number];
     const zoom = this.window()?.webContents.getZoomFactor() ?? 1;
     const b = tab.view.getBounds();
-    return { image: img.toDataURL(), width: Math.round(b.width / zoom) || img.getSize().width, height: Math.round(b.height / zoom) || img.getSize().height };
+    return { image: img.toDataURL(), width: Math.round(b.width / zoom) || img.getSize().width, height: Math.round(b.height / zoom) || img.getSize().height, scroll: { x: at[0], y: at[1] } };
   }
 
   signal(id: string, s: { caption: string; point: { x: number; y: number } | null }): void {

@@ -10,7 +10,7 @@ import { browserTitle, hostOf, recentPages, whenText } from './browserTab.ts';
 import { Icon } from './ScreenHeader.tsx';
 import { AgentFace } from './AgentFace.tsx';
 import { PickOverlay, Marks, type PaneComment } from './CommentLayer.tsx';
-import { contains, type Box, type PanePick } from './comments.ts';
+import { contains, type Box, type PaneMark, type PanePick } from './comments.ts';
 import { EmptyState } from './Kit.tsx';
 
 /** Whether this engine has a browser (the desktop app): asked once per page load. */
@@ -392,40 +392,50 @@ function NoPage({ chatId, agent, onOpen, onError }: { chatId: string; agent: str
 
 /**
  * Comment mode on a page (#306): the picture of the page as it was when comment mode started; a click asks the page
- * what element is there, a drag what is inside the area (POST …/inspect), in CSS px of the page's viewport.
+ * what element is there, a drag what is inside the area (POST …/inspect), in CSS px of the page's viewport. The marks
+ * sit on the picture in its own units (#504), so a resize of the window or the pane moves them with it.
  */
-function FrozenPage({ shot, comment }: { shot: BrowserShot | null; comment?: PaneComment }) {
+export function FrozenPage({ shot, comment }: { shot: BrowserShot | null; comment?: PaneComment }) {
   const img = useRef<HTMLImageElement>(null);
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const el = img.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setTick((t) => t + 1));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [shot]);
   if (!shot) return <div className="wb-skel" aria-label="Taking a picture of the page" />;
-  const shown = img.current?.getBoundingClientRect();
-  const k = shown && shown.width ? shown.width / shot.width : 1;
-  const marks = (comment?.marks ?? []).flatMap((m) => (m.mark.box ? [{ n: m.n, style: m.mark.style, box: { x: m.mark.box.x * k, y: m.mark.box.y * k, w: m.mark.box.w * k, h: m.mark.box.h * k } }] : []));
   return (
     <div className="wb-frozen">
-      <img ref={img} src={shot.image} alt="The page, as it was when comment mode started" draggable={false} onLoad={() => setTick((t) => t + 1)} />
-      <Marks items={marks} />
-      {comment?.on && shown && (
-        <PickOverlay
-          label="Click an element or drag an area of the page"
-          onPick={(b, click) => {
-            const r = img.current!.getBoundingClientRect();
-            if (click && !contains({ x: r.left, y: r.top, w: r.width, h: r.height }, b.x, b.y)) return;
-            const kk = shot.width / r.width;
-            const page: Box = { x: (b.x - r.left) * kk, y: (b.y - r.top) * kk, w: b.w * kk, h: b.h * kk };
-            void pickOnPage(page, click, shot, img.current!, b).then((p) => p && comment.onPick(p, 0));
-          }}
-        />
-      )}
+      <div className="wb-shot">
+        <img ref={img} src={shot.image} alt="The page, as it was when comment mode started" draggable={false} />
+        <Marks items={frozenMarks(comment?.marks ?? [], shot)} of={{ w: shot.width, h: shot.height }} />
+        {comment?.on && (
+          <PickOverlay
+            label="Click an element or drag an area of the page"
+            onPick={(b, click) => {
+              const el = img.current;
+              if (!el) return;
+              const r = el.getBoundingClientRect();
+              if (!r.width || (click && !contains({ x: r.left, y: r.top, w: r.width, h: r.height }, b.x, b.y))) return;
+              const kk = shot.width / r.width;
+              const page: Box = { x: (b.x - r.left) * kk, y: (b.y - r.top) * kk, w: b.w * kk, h: b.h * kk };
+              void pickOnPage(page, click, shot, el, b).then((p) => p && comment.onPick(p, 0));
+            }}
+          />
+        )}
+      </div>
     </div>
   );
+}
+
+/**
+ * The marks to draw on a picture of the page, in its CSS px (#504). A mark made on an earlier picture moves by the
+ * scroll between the two; one made at another viewport width is not drawn (the page laid itself out again, its box
+ * would land on something else).
+ */
+export function frozenMarks(marks: { n: number; mark: PaneMark }[], shot: BrowserShot): { n: number; style: PaneMark['style']; box: Box }[] {
+  return marks.flatMap(({ n, mark }) => {
+    if (!mark.box) return [];
+    const at = mark.page;
+    if (at && at.w !== shot.width) return [];
+    const dx = at ? at.x - shot.scroll.x : 0;
+    const dy = at ? at.y - shot.scroll.y : 0;
+    return [{ n, style: mark.style, box: { x: mark.box.x + dx, y: mark.box.y + dy, w: mark.box.w, h: mark.box.h } }];
+  });
 }
 
 /** What is under the click or in the area of the frozen page, asked of the live page (same scroll: it was just shot). */
@@ -433,21 +443,22 @@ async function pickOnPage(page: Box, click: boolean, shot: BrowserShot, img: HTM
   const chatId = img.closest<HTMLElement>('[data-browser-chat]')?.dataset.browserChat;
   const found = chatId ? await api.browserInspect(chatId, click ? { x: page.x, y: page.y, w: 0, h: 0 } : page).catch(() => null) : null;
   const of = { w: shot.width, h: shot.height };
+  const at = { x: shot.scroll.x, y: shot.scroll.y, w: shot.width };
   if (click) {
     const el = found?.element;
     if (el)
       return {
         anchor: { type: 'element', selector: el.selector, text: el.text, tag: el.tag },
         rect: { x: rect.x, y: rect.y, w: 0, h: 0 },
-        mark: { style: 'hl', box: { x: el.box.x, y: el.box.y, w: el.box.w, h: el.box.h } },
+        mark: { style: 'hl', box: { x: el.box.x, y: el.box.y, w: el.box.w, h: el.box.h }, page: at },
       };
-    return { anchor: { type: 'spot', x: page.x, y: page.y, of, unit: 'px', under: null }, rect: { x: rect.x, y: rect.y, w: 0, h: 0 }, mark: { style: 'pin', box: { ...page, w: 0, h: 0 } } };
+    return { anchor: { type: 'spot', x: page.x, y: page.y, of, unit: 'px', under: null }, rect: { x: rect.x, y: rect.y, w: 0, h: 0 }, mark: { style: 'pin', box: { ...page, w: 0, h: 0 }, page: at } };
   }
   if (page.w < 1 || page.h < 1) return null;
   return {
     anchor: { type: 'area', box: page, of, unit: 'px', inside: found?.inside ?? [] },
     rect,
-    mark: { style: 'area', box: page },
+    mark: { style: 'area', box: page, page: at },
     thumb: cropThumb(img, page, shot),
   };
 }

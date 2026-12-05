@@ -43,7 +43,7 @@ class FakeHost implements BrowserHost {
     this.owner = o;
   }
   async capture() {
-    return { image: 'data:image/png;base64,AAAA', width: 800, height: 600 };
+    return { image: 'data:image/png;base64,AAAA', width: 800, height: 600, scroll: { x: 0, y: 0 } };
   }
   /** What the pane showed over the page (#306): the caption and the pulse's spot. */
   signals: { caption: string; point: { x: number; y: number } | null }[] = [];

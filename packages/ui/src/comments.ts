@@ -14,6 +14,8 @@ export interface PaneMark {
   style: 'pin' | 'area' | 'hl';
   box?: Box;
   lines?: [number, number];
+  /** A browser page's mark (#504): the page's scroll and width when it was made (its box is in that viewport). */
+  page?: { x: number; y: number; w: number };
 }
 
 /** What a surface found under the click or in the area: the anchor, where to open the box (client px), its mark. */
@@ -144,6 +146,16 @@ export function isTyping(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null;
   if (!el || typeof el.tagName !== 'string') return false;
   return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+}
+
+/**
+ * What C or Esc does to comment mode (#504), from the app or a page's frame: C turns it on and off (nothing while a
+ * comment is written: C is a letter then), Esc leaves it, or drops the comment being written.
+ */
+export function commentKey(key: string, s: { commenting: boolean; pending: boolean }): 'on' | 'off' | 'drop' | null {
+  if (key === 'Escape') return s.pending ? 'drop' : s.commenting ? 'off' : null;
+  if (key === 'c' || key === 'C') return s.pending ? null : s.commenting ? 'off' : 'on';
+  return null;
 }
 
 /** The shown picture of an image fit with object-fit: contain inside its element's box. */
