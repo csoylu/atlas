@@ -31,15 +31,20 @@ export interface FrameSel {
   rect: Box;
 }
 
-/** Pins, areas and outlines, in px relative to their positioned parent. */
-export function Marks({ items }: { items: { n: number | ''; style: PaneMark['style']; box: Box }[] }) {
+/**
+ * Pins, areas and outlines, in px relative to their positioned parent; with `of`, in that picture's units as a share
+ * of the parent (#504: they follow the picture as it is drawn, with no layout read that could be one frame late).
+ */
+export function Marks({ items, of }: { items: { n: number | ''; style: PaneMark['style']; box: Box }[]; of?: { w: number; h: number } }) {
+  const x = (v: number) => (of ? `${(v / of.w) * 100}%` : v);
+  const y = (v: number) => (of ? `${(v / of.h) * 100}%` : v);
   return (
     <>
       {items.map((m, i) => (
         <div key={i} className="cm-marks" aria-hidden="true">
-          {m.style !== 'pin' && <div className={m.style === 'area' ? 'cm-area' : 'cm-hl'} style={{ left: m.box.x, top: m.box.y, width: m.box.w, height: m.box.h }} />}
+          {m.style !== 'pin' && <div className={m.style === 'area' ? 'cm-area' : 'cm-hl'} style={{ left: x(m.box.x), top: y(m.box.y), width: x(m.box.w), height: y(m.box.h) }} />}
           {m.n !== '' && (
-            <div className="cm-pin" style={{ left: m.box.x, top: m.box.y }}>
+            <div className="cm-pin" style={{ left: x(m.box.x), top: y(m.box.y) }}>
               {m.n}
             </div>
           )}

@@ -2428,7 +2428,9 @@ button.msg-quote:hover { color: var(--text); }
 .doc-reopen { position: relative; }
 .wb-hdot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 0; background: var(--accent-mark); box-shadow: 0 0 0 2px var(--sheet); }
 /* Comment mode on a page: the picture taken when it started, pins and areas drawn over it. */
-.wb-frozen { position: absolute; inset: 0; overflow: auto; }
+.wb-frozen { position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable; }
+/* The picture and its marks share one box (#504): marks are placed in shares of it, so they follow every resize. */
+.wb-shot { position: relative; }
 .wb-frozen img { display: block; width: 100%; height: auto; user-select: none; }
 /* File paths in chat messages (#303): a link when the file is in the agent's workspace, else plain code with a tooltip. */
 .md code.wb-flink { color: var(--accent); cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }

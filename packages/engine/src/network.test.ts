@@ -226,7 +226,7 @@ describe('internet levels (#298 S3)', () => {
       show() {},
       setOwner() {},
       send: async () => null,
-      capture: async () => ({ image: '', width: 0, height: 0 }),
+      capture: async () => ({ image: '', width: 0, height: 0, scroll: { x: 0, y: 0 } }),
       signal() {},
       pill() {},
       flash: async () => false,

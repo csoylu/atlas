@@ -223,7 +223,7 @@ addEventListener('keydown', (e) => {
   const t = e.target;
   const typing = t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName));
   if (e.key === 'Escape' && on) { e.preventDefault(); send({ key: 'Escape' }); }
-  else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'c' || e.key === 'C')) send({ key: 'c' });
+  else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && (e.key === 'c' || e.key === 'C')) send({ key: 'c' });
   // Q quotes the selection (#368), only when there is one and no field has focus: else the key is the page's.
   else if (!typing && !on && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && (e.key === 'q' || e.key === 'Q') && selNow()) { e.preventDefault(); send({ key: 'q' }); }
   else if (e.key === 'Escape' && !on && shown) { getSelection().removeAllRanges(); report(); }
