@@ -2392,6 +2392,9 @@ button.msg-quote:hover { color: var(--text); }
 .wb-img { flex: 1; overflow: auto; display: grid; place-items: center; padding: 16px; position: relative; background: repeating-conic-gradient(var(--hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
 .wb-img .frame { position: relative; }
 .wb-img img { display: block; max-width: 100%; height: auto; border-radius: 0; box-shadow: var(--float-shadow); }
+.wb-media { overflow: hidden; }
+.wb-media video { display: block; max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; background: #000; box-shadow: var(--float-shadow); }
+.wb-media audio { width: min(100%, 480px); }
 /* The chat's browser (#306, mockup « workbench » › Browser): the bar, who drives, the strips, the page's place (a native
    view of the desktop app lies over .wb-view), its states. The agent's pulse and caption are drawn by the desktop. */
 .wb-browser { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -2470,6 +2473,9 @@ button.msg-quote:hover { color: var(--text); }
 .lib-pv-doc .doc-md { padding: 0; max-width: none; }
 .lib-pv-doc .doc-sec-tools { display: none; }
 .lib-pv-img { max-width: 92%; max-height: 92%; }
+.lib-pv > video.lib-pv-img { position: absolute; inset: 0; margin: auto; }
+.lib-pv-audio { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 12px; }
+.lib-pv-audio audio { width: 100%; }
 .lib-tile-t { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-small); }
 .lib-tile-t b { font-weight: var(--fw-medium); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-tile-m { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-small); color: var(--muted); white-space: nowrap; }
@@ -2501,6 +2507,9 @@ a.pop-row { text-decoration: none; }
 a.pop-row[aria-disabled='true'] { opacity: 0.5; pointer-events: none; }
 .pop-row .pop-check { margin-left: 4px; }
 .doc-link-img { display: block; max-width: 100%; max-height: 100%; margin: auto; object-fit: contain; }
+video.doc-link-img { flex: 1 1 0; width: 100%; min-height: 0; background: #000; }
+.doc-audio { flex: 1; display: grid; place-items: center; padding: 16px; }
+.doc-audio audio { width: min(100%, 480px); }
 .sd-body.url { overflow: hidden; }
 .sd-body.url .doc-frame { flex: 1; }
 .lib-tile-m .dot-avatar { flex: none; }
@@ -3627,8 +3636,8 @@ button.wfl-ghead:hover { color: var(--text); background: var(--hover); }
 .doc-md { position: relative; }
 .doc-md ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 .cm-pic { position: relative; display: inline-block; max-width: none; }
-.cm-pic-frame { display: flex; flex: 1; width: 100%; min-height: 0; }
-.sd-body.url:has(.cm-pic:not(.cm-pic-frame)) { align-items: center; justify-content: center; }
+.cm-pic-frame, .cm-pic-media { display: flex; flex-direction: column; flex: 1; width: 100%; min-height: 0; }
+.sd-body.url:has(.cm-pic:not(.cm-pic-frame, .cm-pic-media)) { align-items: center; justify-content: center; }
 .cm-catch { position: absolute; inset: 0; z-index: 3; cursor: crosshair; touch-action: none; }
 .cm-svg-hits { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
 .cm-marks { position: absolute; inset: 0; pointer-events: none; z-index: 2; }

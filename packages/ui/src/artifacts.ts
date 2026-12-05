@@ -19,16 +19,31 @@ export function sandboxFor(url: string): string {
 }
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
+const VIDEO_EXT = /\.(mp4|m4v|mov|webm|ogv)$/i;
+const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|oga|opus|flac)$/i;
+/** A link's path, without its query and hash. */
+function pathOf(url: string): string {
+  try {
+    return new URL(url.trim(), 'http://x').pathname;
+  } catch {
+    return url.trim().split(/[?#]/)[0] ?? '';
+  }
+}
 /** A link to an image file: drawn with <img> fit to the box (an iframe shows it at natural size, zoomed in). */
 export function isImageUrl(url: string): boolean {
-  let path = url.trim();
-  if (path.startsWith('data:image/')) return true;
-  try {
-    path = new URL(path, 'http://x').pathname;
-  } catch {
-    path = path.split(/[?#]/)[0] ?? '';
-  }
-  return IMAGE_EXT.test(path);
+  if (url.trim().startsWith('data:image/')) return true;
+  return IMAGE_EXT.test(pathOf(url));
+}
+/**
+ * A link to a video or audio file (#500): drawn with <video controls> / <audio controls>. In a sandboxed iframe
+ * Chromium's own media page never finishes loading (ERR_BLOCKED_BY_ORB), the player spins at 0:00 forever.
+ */
+export function mediaKind(url: string): 'video' | 'audio' | null {
+  const u = url.trim();
+  if (u.startsWith('data:video/')) return 'video';
+  if (u.startsWith('data:audio/')) return 'audio';
+  const path = pathOf(u);
+  return VIDEO_EXT.test(path) ? 'video' : AUDIO_EXT.test(path) ? 'audio' : null;
 }
 
 /** The file as served by the engine (html pages load relative assets from there). */

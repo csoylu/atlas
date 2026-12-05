@@ -117,11 +117,11 @@ export interface PictureSpace {
   unit: 'px' | 'svg';
 }
 
-/** A small picture of a box of an <img> (data: URL), for the chip; null when it can't be drawn (another site's image). */
-export function thumbOf(img: HTMLImageElement, b: Box, s: PictureSpace): string | null {
+/** A small picture of a box of an <img> or a <video>'s frame (data: URL), for the chip; null when it can't be drawn (another site's image). */
+export function thumbOf(img: HTMLImageElement | HTMLVideoElement, b: Box, s: PictureSpace): string | null {
   try {
-    const nw = img.naturalWidth || s.of.w;
-    const nh = img.naturalHeight || s.of.h;
+    const nw = (img instanceof HTMLVideoElement ? img.videoWidth : img.naturalWidth) || s.of.w;
+    const nh = (img instanceof HTMLVideoElement ? img.videoHeight : img.naturalHeight) || s.of.h;
     const kx = nw / s.of.w;
     const ky = nh / s.of.h;
     const sw = Math.max(1, b.w * kx);
@@ -138,7 +138,7 @@ export function thumbOf(img: HTMLImageElement, b: Box, s: PictureSpace): string 
 }
 
 /** A click or a drag on a picture → a spot or an area in its units (an svg adds what is under it, see svgShapes). */
-export function picturePick(b: Box, click: boolean, s: PictureSpace, img: HTMLImageElement | null, svg?: SvgHits | null): PanePick | null {
+export function picturePick(b: Box, click: boolean, s: PictureSpace, img: HTMLImageElement | HTMLVideoElement | null, svg?: SvgHits | null): PanePick | null {
   if (click && !contains(s.shown, b.x, b.y)) return null;
   const d = toDoc(click ? { ...b, w: 0, h: 0 } : b, s.shown, s.of, s.origin);
   if (click) {
