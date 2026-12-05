@@ -3,6 +3,45 @@
 An opinionated AI agent harness. A small team of agents works off a kanban board, on your own subscriptions and
 models, with shared artifacts and a voice assistant that runs on your machine.
 
+<!-- Hero GIF (#507): docs/media/hero.gif, shown here as ![Atlas at work](docs/media/hero.gif) once it lands. -->
+
+## Download
+
+| | |
+| --- | --- |
+| **Mac, Apple chip (M1 and later)** | [Atlas-mac-arm64.dmg](https://github.com/csoylu/atlas/releases/latest/download/Atlas-mac-arm64.dmg) |
+| **Mac, Intel** | [Atlas-mac-x64.dmg](https://github.com/csoylu/atlas/releases/latest/download/Atlas-mac-x64.dmg) |
+| **Windows (experimental)** | [Atlas-windows-x64-setup.exe](https://github.com/csoylu/atlas/releases/latest/download/Atlas-windows-x64-setup.exe) |
+
+These links always point to the latest release. Every version, its notes and checksums: [Releases](https://github.com/csoylu/atlas/releases).
+
+On first launch, give your name and a few words about yourself (Settings → About you), then add a model under
+Settings → Subscriptions, API keys or Local. After that, Atlas updates itself: « Update available » installs the next
+release in one click.
+
+### First open on a Mac
+
+Atlas is not signed with an Apple Developer ID yet, so macOS blocks the first open of a downloaded copy.
+
+1. Open the dmg and drag **Atlas** into **Applications**.
+2. Open Atlas. macOS says Atlas « is damaged and can't be opened ». The file is fine: this is how macOS treats a
+   downloaded app without an Apple signature. Close the message without moving Atlas to the Trash.
+3. In Terminal, remove the download flag macOS put on the app:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Atlas.app
+   ```
+
+4. Open Atlas again. You only do this once: updates installed from inside the app open normally.
+
+System Settings → Privacy & Security → « Open Anyway » does not appear for this build, so use the command above.
+
+### Windows
+
+Experimental: the installer is built with every release but nobody on the team runs Atlas on Windows, and it is not
+signed, so Windows may warn about an unknown publisher. Known gaps: agents can't run shell commands (there is no
+sandbox on Windows; chat, file tools and the other tools work), there is no voice assistant and no in-app update.
+
 ## Why
 
 I tried a lot of harnesses: proprietary ones, open-source ones, paid ones. Some tried to cover every use case, others
@@ -53,7 +92,7 @@ You can sign in more than one Claude or ChatGPT account. When one hits its usage
 time and the work moves to the next account. Keys and tokens are stored in the macOS Keychain on desktop, and on a
 server in environment variables or an encrypted `secrets.enc` (below). They never go into the database, the logs or the UI.
 
-## Quick start
+## Build from source
 
 Requirements: Node 24+, and macOS for the desktop app and voice.
 

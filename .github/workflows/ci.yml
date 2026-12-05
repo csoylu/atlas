@@ -144,6 +144,10 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --mac dmg zip --${{ matrix.arch }} --publish never -c.extraMetadata.version=${{ needs.changelog.outputs.version }}
+      # A name without the version, so the README can link to releases/latest/download/Atlas-mac-<arch>.dmg (#508).
+      - name: Stable download name
+        working-directory: apps/desktop/release
+        run: cp "Atlas-${{ needs.changelog.outputs.version }}-${{ matrix.arch }}.dmg" "Atlas-mac-${{ matrix.arch }}.dmg"
       - name: Checksums
         working-directory: apps/desktop/release
         run: shasum -a 256 Atlas-*.zip Atlas-*.dmg | tee SHA256SUMS-${{ matrix.arch }}.txt
@@ -207,4 +211,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "v${{ needs.changelog.outputs.version }}" Atlas-*.exe
+        run: |
+          cp "Atlas-${{ needs.changelog.outputs.version }}-setup.exe" Atlas-windows-x64-setup.exe # stable name for the README (#508)
+          gh release upload "v${{ needs.changelog.outputs.version }}" Atlas-*.exe
