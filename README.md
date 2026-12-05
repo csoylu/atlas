@@ -7,7 +7,7 @@ models, with shared artifacts and a voice assistant that runs on your machine.
 
 ## Download
 
-| | |
+| Platform | Download |
 | --- | --- |
 | **Mac, Apple chip (M1 and later)** | [Atlas-mac-arm64.dmg](https://github.com/csoylu/atlas/releases/latest/download/Atlas-mac-arm64.dmg) |
 | **Mac, Intel** | [Atlas-mac-x64.dmg](https://github.com/csoylu/atlas/releases/latest/download/Atlas-mac-x64.dmg) |
