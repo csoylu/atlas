@@ -3900,6 +3900,10 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 .sd-bar .sd-find { flex: 1; margin: 0; }
 .sd-fold { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .sd-bar .wb-state.fresh { color: var(--text); }
+/* Master's terminal (#506): xterm draws the shell on the panel's own surface (its colours come from the theme). */
+.sd-term { flex: 1; min-height: 0; padding: 10px 4px 4px 14px; background: var(--sheet); overflow: hidden; }
+.sd-term .xterm { height: 100%; }
+.sd-term .xterm-viewport { background: var(--sheet) !important; }
 .sd-lib .lib-row { padding: 0 12px; }
 .sd-lib .lib-m .dot-avatar { width: 18px; height: 18px; }
 .sd-lib .lib-main { border: 0; background: none; font: inherit; text-align: left; cursor: pointer; padding: 0; }

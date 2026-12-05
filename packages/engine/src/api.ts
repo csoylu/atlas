@@ -740,6 +740,13 @@ export function createApi(deps: {
   app.post('/api/chats/:id/panel/library/close', (req, res) => {
     res.json(documents.closeLibrary(req.params.id));
   });
+  // Master's terminal tab (#506): the tab only. The shell itself never passes through the engine (desktop IPC).
+  app.post('/api/chats/:id/panel/terminal/open', (req, res) => {
+    res.json(documents.openTerminal(req.params.id, USER));
+  });
+  app.post('/api/chats/:id/panel/terminal/close', (req, res) => {
+    res.json(documents.closeTerminal(req.params.id));
+  });
   app.post('/api/chats/:id/panel/close', (req, res) => {
     const b = req.body as { docId?: unknown };
     res.json(documents.close(req.params.id, typeof b.docId === 'string' ? b.docId : null));

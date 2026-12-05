@@ -98,10 +98,10 @@ export interface DocContent {
  * What a tab of the right pane shows (#302, the workbench): an artifact, a file of the agent's workspace, a web page.
  * Only artifacts exist so far; files come with the workbench's 2/5, pages with 5/5.
  */
-export type PaneKind = 'artifact' | 'file' | 'browser' | 'task' | 'library';
+export type PaneKind = 'artifact' | 'file' | 'browser' | 'task' | 'library' | 'terminal';
 
 /** A tab in a chat's side panel (the workbench, #302, #505), stored per chat in SQLite with the active one. */
-export type PanelTab = ArtifactTab | FileTab | BrowserPaneTab | TaskPaneTab | LibraryPaneTab;
+export type PanelTab = ArtifactTab | FileTab | BrowserPaneTab | TaskPaneTab | LibraryPaneTab | TerminalPaneTab;
 
 /** An artifact open in the pane. */
 export interface ArtifactTab {
@@ -156,6 +156,21 @@ export interface TaskPaneTab {
 /** The project's Library as a tab of a chat's pane (#505): one per chat. */
 export interface LibraryPaneTab {
   kind: 'library';
+  openedBy: string;
+  openedAt: string;
+  focusedAt: string;
+  active: boolean;
+}
+
+/**
+ * Master's own terminal as a tab of a chat's pane (#506): one per chat, desktop app only. The engine keeps only the
+ * tab (its place in the strip); the shell runs in the desktop app's main process (apps/desktop/src/terminal.ts) and
+ * nothing from it reaches the engine, an agent or the disk.
+ */
+export interface TerminalPaneTab {
+  kind: 'terminal';
+  /** Where the shell starts: the chat agent's workspace (absolute), null when the chat has no agent. */
+  cwd: string | null;
   openedBy: string;
   openedAt: string;
   focusedAt: string;

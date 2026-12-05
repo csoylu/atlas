@@ -176,12 +176,12 @@ export const DOC_TOOLS = {
       if (!ctx.chatId) throw new Error('this task has no chat with the user, so there is no panel to close');
       const ref = i.artifact ?? i.path;
       if (!ref) {
-        ctx.documents.close(ctx.chatId, null);
+        ctx.documents.close(ctx.chatId, null, true);
         return 'closed the panel';
       }
       const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId, ctx.projectId);
       if (!doc) throw new Error(`${ref} is not open`);
-      const left = ctx.documents.close(ctx.chatId, doc.id);
+      const left = ctx.documents.close(ctx.chatId, doc.id, true);
       return `closed ${doc.title}; ${left.length} tab${left.length === 1 ? '' : 's'} left`;
     },
   }),

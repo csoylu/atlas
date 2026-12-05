@@ -11,6 +11,7 @@ export * from './cardRefs.ts';
 export * from './projects.ts';
 export * from './pane.ts';
 export * from './browser.ts';
+export * from './terminal.ts';
 export * from './files.ts';
 export * from './plainText.ts';
 export * from './exchanges.ts';

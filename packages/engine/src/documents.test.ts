@@ -6,7 +6,7 @@ import { changedSections, findSection, parseDocRef, splitSections, type Artifact
 import { startEngine, type Engine } from './index.ts';
 import { FakeProvider } from './providers/fake.ts';
 import { MAX_TABS } from './documents.ts';
-import { runDocTool } from './docTools.ts';
+import { docToolSpecs, runDocTool } from './docTools.ts';
 
 /** Tabs that are all artifacts here. */
 const arts = (ts: PanelTab[]) => ts as ArtifactTab[];
@@ -304,6 +304,56 @@ describe('the pane as a workbench (#505)', () => {
     second.documents.openTask(chat.id, t2.id, 'user');
     second.documents.openLibrary(chat.id, 'user');
     expect(second.documents.close(chat.id, null)).toEqual([]);
+  });
+});
+
+describe("Master's terminal tab (#506)", () => {
+  const keys = (ts: PanelTab[]) => ts.map((t) => tabKey(t) + (t.active ? '*' : ''));
+
+  it('one per chat, in the chat agent’s workspace; kept across a restart (only the tab: no output column exists)', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'atlas-docs-'));
+    const dbFile = join(dataDir, 'atlas.db');
+    const start = async () => {
+      const e = await startEngine({ dbFile, dataDir, port: 0, dispatch: false, providers: () => new FakeProvider([]), env: {}, memoryReview: false });
+      engines.push(e);
+      return e;
+    };
+    const first = await start();
+    const chat = first.kanban.newChat('atlas');
+    const opened = first.documents.openTerminal(chat.id, 'user');
+    expect(keys(opened)).toEqual(['terminal*']);
+    const tab = opened[0]!;
+    expect(tab).toMatchObject({ kind: 'terminal', cwd: join(dataDir, 'workspaces', 'atlas'), openedBy: 'user' });
+    first.documents.openLibrary(chat.id, 'user');
+    // The icon again: switched to, never a second one.
+    expect(keys(first.documents.openTerminal(chat.id, 'user'))).toEqual(['terminal*', 'library']);
+    // The table keeps the tab's place and times only: nothing the shell shows or runs.
+    const cols = (first.db.prepare("SELECT name FROM pragma_table_info('panel_terminal')").all() as { name: string }[]).map((c) => c.name);
+    expect(cols).toEqual(['chat_id', 'opened_by', 'opened_at', 'focused_at', 'pos']);
+    await first.stop();
+    // After a restart the tab is back with its first opening time: the desktop app sees it is older than its own start
+    // and opens a new shell with the restart note (apps/desktop/src/terminal.test.ts).
+    const second = await start();
+    const back = second.documents.tabs(chat.id).find((t) => t.kind === 'terminal');
+    expect(back).toMatchObject({ kind: 'terminal', openedAt: tab.openedAt });
+    expect(keys(second.documents.closeTerminal(chat.id))).toEqual(['library*']);
+    expect(() => second.documents.closeTerminal(chat.id)).toThrow(/not open/);
+    second.documents.openTerminal(chat.id, 'user');
+    expect(second.documents.close(chat.id, null)).toEqual([]);
+  });
+
+  it('no agent reaches it: panel_close leaves it and doesn’t count it, no tool names it', async () => {
+    const { docs, put, engine } = await setup();
+    const chat = engine.kanban.newChat('atlas');
+    put('docs/a.md', '# A');
+    const ctx = { documents: docs, agentId: 'atlas', chatId: chat.id, cardId: null };
+    expect(runDocTool('panel_open', { path: 'docs/a.md' }, ctx).isError).toBe(false);
+    docs.openTerminal(chat.id, 'user');
+    expect(runDocTool('panel_close', { path: 'docs/a.md' }, ctx).output).toContain('0 tabs left');
+    expect(keys(docs.tabs(chat.id))).toEqual(['terminal*']);
+    expect(runDocTool('panel_close', {}, ctx).isError).toBe(false);
+    expect(keys(docs.tabs(chat.id))).toEqual(['terminal*']);
+    expect(JSON.stringify(docToolSpecs())).not.toMatch(/terminal/i);
   });
 });
 
