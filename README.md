@@ -3,7 +3,7 @@
 An opinionated AI agent harness. A small team of agents works off a kanban board, on your own subscriptions and
 models, with shared artifacts and a voice assistant that runs on your machine.
 
-<!-- Hero GIF (#507): docs/media/hero.gif, shown here as ![Atlas at work](docs/media/hero.gif) once it lands. -->
+![Atlas at work](docs/media/hero.gif)
 
 ## Download
 
