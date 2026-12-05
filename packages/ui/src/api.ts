@@ -97,7 +97,13 @@ export const api = {
   renameFolder: (id: string, name: string) => call<Folder>('PATCH', `/folders/${id}`, { name }),
   deleteFolder: (id: string) => call<void>('DELETE', `/folders/${id}`),
   panel: (chatId: string) => call<PanelTab[]>('GET', `/chats/${chatId}/panel`),
-  panelOpen: (chatId: string, docId: string, section: string | null = null) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/open`, { docId, section }),
+  /** `after` (#505): a new tab goes right after the active one (a link clicked inside a tab). */
+  panelOpen: (chatId: string, docId: string, section: string | null = null, after = false) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/open`, { docId, section, after }),
+  panelOpenTask: (chatId: string, cardId: string, after = false) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/task/open`, { cardId, after }),
+  panelCloseTask: (chatId: string, cardId: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/task/close`, { cardId }),
+  panelFocusTask: (chatId: string, cardId: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/task/focus`, { cardId }),
+  panelOpenLibrary: (chatId: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/library/open`, {}),
+  panelCloseLibrary: (chatId: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/library/close`, {}),
   panelClose: (chatId: string, docId: string | null) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/close`, { docId }),
   panelFocus: (chatId: string, docId: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/focus`, { docId }),
   panelSeen: (chatId: string, docId: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/seen`, { docId }),
@@ -117,9 +123,9 @@ export const api = {
   browserPill: (chatId: string, pill: BrowserPill) => call<void>('PUT', `/browser/tabs/${chatId}/pill`, { pill }),
   browserView: (chatId: string | null, bounds: BrowserBounds | null) => call<void>('PUT', '/browser/view', { chatId, bounds }),
   // ── Files of the chat's agent workspace (#303) ──
-  panelOpenFile: (chatId: string, path: string, line: number | null = null) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/file/open`, { path, line }),
+  panelOpenFile: (chatId: string, path: string, line: number | null = null, after = false) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/file/open`, { path, line, after }),
   /** A link to a file Atlas serves (#339): its artifact or (in the chat's workspace) its file, in the panel; else 404. */
-  panelOpenLink: (chatId: string, url: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/link`, { url }),
+  panelOpenLink: (chatId: string, url: string, after = false) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/link`, { url, after }),
   panelCloseFile: (chatId: string, path: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/file/close`, { path }),
   panelFocusFile: (chatId: string, path: string) => call<PanelTab[]>('POST', `/chats/${chatId}/panel/file/focus`, { path }),
   filesList: (chatId: string, dir: string) => call<WsListing>('GET', `/chats/${chatId}/files/list?dir=${encodeURIComponent(dir)}`),

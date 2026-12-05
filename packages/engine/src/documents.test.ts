@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changedSections, findSection, parseDocRef, splitSections, type ArtifactTab, type PanelTab, type ServerEvent } from '@atlas/shared';
+import { changedSections, findSection, parseDocRef, splitSections, type ArtifactTab, type PanelTab, type ServerEvent, tabKey } from '@atlas/shared';
 import { startEngine, type Engine } from './index.ts';
 import { FakeProvider } from './providers/fake.ts';
 import { MAX_TABS } from './documents.ts';
@@ -243,6 +243,67 @@ describe('side panel tabs', () => {
     put('docs/a.md', '# A');
     const a = docs.indexFile('atlas', 'docs/a.md', 'atlas');
     expect(() => docs.open(card.id, a.id, 'user')).toThrow(/not a direct chat/);
+  });
+});
+
+describe('the pane as a workbench (#505)', () => {
+  const keys = (ts: PanelTab[]) => ts.map((t) => tabKey(t) + (t.active ? '*' : ''));
+
+  it('opens a link clicked inside a tab right after it; an open one is only switched to (no duplicate)', async () => {
+    const { docs, put, engine } = await setup();
+    const chat = engine.kanban.newChat('atlas');
+    const task = engine.kanban.create({ title: 'Build it' }, 'user');
+    for (const n of ['a', 'b', 'c']) put(`docs/${n}.md`, '# ' + n);
+    const [a, b, c] = ['a', 'b', 'c'].map((n) => docs.indexFile('atlas', `docs/${n}.md`, 'atlas'));
+    docs.open(chat.id, a!.id, 'user');
+    docs.open(chat.id, b!.id, 'user');
+    docs.openTask(chat.id, task.id, 'user');
+    docs.focusTask(chat.id, task.id);
+    docs.focus(chat.id, a!.id);
+    // From inside a (the active tab): the new tab goes right after it and becomes active.
+    expect(keys(docs.open(chat.id, c!.id, 'user', null, true))).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}*`, `artifact:${b!.id}`, `task:${task.id}`]);
+    expect(keys(docs.openFile(chat.id, 'notes.txt', 'user', 3, true))).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}`, 'file:notes.txt*', `artifact:${b!.id}`, `task:${task.id}`]);
+    // Reopening an open tab switches to it, where it is.
+    const again = docs.open(chat.id, b!.id, 'user', null, true);
+    expect(keys(again)).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}`, 'file:notes.txt', `artifact:${b!.id}*`, `task:${task.id}`]);
+    expect(keys(docs.openTask(chat.id, task.id, 'user', true))).toHaveLength(5);
+    // Without `after` (an agent, the launcher): the end of the strip.
+    expect(keys(docs.openLibrary(chat.id, 'user')).at(-1)).toBe('library*');
+    expect(keys(docs.openLibrary(chat.id, 'user'))).toHaveLength(6);
+  });
+
+  it('keeps task and Library tabs with the full task, closes them, and brings them back after a restart', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'atlas-docs-'));
+    const dbFile = join(dataDir, 'atlas.db');
+    const start = async () => {
+      const e = await startEngine({ dbFile, dataDir, port: 0, dispatch: false, providers: () => new FakeProvider([]), env: {}, memoryReview: false });
+      engines.push(e);
+      return e;
+    };
+    const first = await start();
+    const chat = first.kanban.newChat('atlas');
+    const other = first.kanban.newChat('atlas');
+    const task = first.kanban.create({ title: 'Build it' }, 'user');
+    const t2 = first.kanban.create({ title: 'Test it' }, 'user');
+    expect(() => first.documents.openTask(chat.id, other.id, 'user')).toThrow(/a chat, not a task/);
+    first.documents.openTask(chat.id, task.id, 'user');
+    first.documents.openLibrary(chat.id, 'user');
+    first.documents.focusTask(chat.id, task.id);
+    first.documents.openTask(chat.id, t2.id, 'user', true);
+    const tab = first.documents.tabs(chat.id)[0]!;
+    expect(tab).toMatchObject({ kind: 'task', card: { id: task.id, title: 'Build it' }, openedBy: 'user' });
+    await first.stop();
+    const second = await start();
+    expect(keys(second.documents.tabs(chat.id))).toEqual([`task:${task.id}`, `task:${t2.id}*`, 'library']);
+    expect(keys(second.documents.closeTask(chat.id, t2.id))).toEqual([`task:${task.id}*`, 'library']);
+    expect(keys(second.documents.closeLibrary(chat.id))).toEqual([`task:${task.id}*`]);
+    expect(() => second.documents.closeLibrary(chat.id)).toThrow(/not open/);
+    // A deleted task leaves the pane with it.
+    second.kanban.remove(task.id);
+    expect(second.documents.tabs(chat.id)).toEqual([]);
+    second.documents.openTask(chat.id, t2.id, 'user');
+    second.documents.openLibrary(chat.id, 'user');
+    expect(second.documents.close(chat.id, null)).toEqual([]);
   });
 });
 

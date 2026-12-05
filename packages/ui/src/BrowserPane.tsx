@@ -128,6 +128,8 @@ export function BrowserPane(props: {
   commenting: boolean;
   /** A quote's note box is open (#368): the page waits on its picture, as in comment mode, so the box shows over it. */
   quoting?: boolean;
+  /** The end of the address bar (#505: the tab's ⋯, in row 2). */
+  more?: ReactNode;
   onError(e: unknown): void;
 }) {
   const { chatId, tab, agentId, onError } = props;
@@ -263,6 +265,7 @@ export function BrowserPane(props: {
           />
         </label>
         {driver}
+        {props.more}
         {tab.loading && <span className="wb-progress" aria-hidden="true" />}
       </div>
       {needs && agent && (

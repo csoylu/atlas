@@ -59,9 +59,14 @@ export function PopButton(props: {
   title: string;
   ariaLabel?: string;
   width?: number;
+  /** A new value (above 0) opens the menu from elsewhere (#505: the empty panel's big buttons). */
+  openKey?: number;
   children(close: () => void): ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (props.openKey) setOpen(true);
+  }, [props.openKey]);
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);

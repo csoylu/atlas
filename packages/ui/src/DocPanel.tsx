@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { KIND_WORD, tabKey, type CommentTarget, type Doc, type FileTab, type PaneKind, type PanelTab } from '@atlas/shared';
+import { cardRef, KIND_WORD, tabKey, type Card, type CommentTarget, type Doc, type FileTab, type PaneKind, type PanelTab, type TaskPaneTab } from '@atlas/shared';
 import { api } from './api.ts';
 import type { MessageStream } from './useMessages.ts';
-import { activeTab, artifactChoices, byline, panelMode, type PanelMode } from './docPanel.ts';
+import { activeTab, artifactChoices, byline, libraryRows, panelMode, taskChoices, type PanelMode } from './docPanel.ts';
 import { ArtifactViewer, KindIcon } from './Viewer.tsx';
 import { Icon } from './ScreenHeader.tsx';
 import { PopButton, PopItem } from './HeadMenu.tsx';
@@ -20,6 +20,10 @@ import { paneResolve, paneSource, type PaneQuoteTab } from './paneQuote.ts';
 import { flashPassage, paneFlash, sameTab, usePaneFlash } from './quoteFlash.ts';
 import { browserTitle } from './browserTab.ts';
 import { EmptyState } from './Kit.tsx';
+import { StatusIcon, STATUS_LABEL } from './StatusIcon.tsx';
+import { AgentFace } from './AgentFace.tsx';
+import { folderName, useFolders } from './artifacts.ts';
+import { TYPE_LABEL } from './library.ts';
 
 /** A chat's open tabs, live (agents open and close them with panel_open / panel_close). */
 export function usePanelTabs(chatId: string, stream: MessageStream, onError: (e: unknown) => void): PanelTab[] {
@@ -77,8 +81,13 @@ export function DocPanel(props: {
   stream: MessageStream;
   /** The chat's waiting comments (#304): comment mode adds to them, the composer sends them. */
   comments: Comments;
-  onOpenCard(id: string): void;
+  /** Every card (live): a task tab shows its task as it is now; the Task picker lists them (#505). */
+  cards: Card[];
+  /** The whole task in a task tab (#505): ChatView's CardView, its header as row 2. */
+  renderTask(card: Card): ReactNode;
   onHide(): void;
+  /** × closed the panel (#505): an empty panel goes too. */
+  onClosed(): void;
   /** The open artifact and the version on screen (#305: sent with Master's message). */
   onShown?(doc: Doc, version: number): void;
   /** The open file's lines on screen (#305, file kind). */
@@ -239,8 +248,166 @@ export function DocPanel(props: {
       },
     );
   }, [flashKey, pageUrl]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!tab) return null;
   const phone = props.mode === 'full';
+  const mode = phone || full ? 'full' : props.mode;
+  const style = props.resize && mode !== 'full' ? { width: props.resize.width } : undefined;
+  const liveCard = (t: TaskPaneTab) => props.cards.find((c) => c.id === t.card.id) ?? t.card;
+  const items: PaneTabItem[] = tabs.map((t) => paneItem(t, t === tab));
+  function paneItem(t: PanelTab, on: boolean): PaneTabItem {
+    const base = { key: tabKey(t), kind: t.kind, on, dot: false, unsaved: false };
+    if (t.kind === 'browser')
+      return {
+        ...base,
+        icon: <Icon.globe />,
+        title: browserTitle(t.tab),
+        tip: `${t.tab.agentId ? t.tab.agentId + '’s browser' : 'Your browser'}${t.tab.url ? ' · ' + t.tab.url : ''}`,
+        live: driving ? `${t.tab.agentId ?? 'The agent'} is using the browser` : undefined,
+        onSelect: () => void api.browserFocus(chatId).catch(onError),
+        onClose: () => void api.browserClose(chatId).catch(onError),
+      };
+    if (t.kind === 'artifact')
+      return {
+        ...base,
+        icon: <KindIcon kind={t.doc.kind} />,
+        title: t.doc.title,
+        tip: t.doc.path,
+        dot: t.seenVersion < t.doc.version,
+        onSelect: () => void api.panelFocus(chatId, t.doc.id).catch(onError),
+        onClose: () => void api.panelClose(chatId, t.doc.id).catch(onError),
+      };
+    if (t.kind === 'task') {
+      const c = liveCard(t);
+      return {
+        ...base,
+        icon: <StatusIcon status={c.status} title="" />,
+        id: cardRef(c),
+        title: c.title,
+        tip: `${cardRef(c)} ${c.title} · ${STATUS_LABEL[c.status]}`,
+        onSelect: () => void api.panelFocusTask(chatId, c.id).catch(onError),
+        onClose: () => void api.panelCloseTask(chatId, c.id).catch(onError),
+      };
+    }
+    if (t.kind === 'library')
+      return {
+        ...base,
+        icon: <Icon.library />,
+        title: 'Library',
+        tip: 'The Library: every artifact of this project',
+        onSelect: () => void api.panelOpenLibrary(chatId).catch(onError),
+        onClose: () => void api.panelCloseLibrary(chatId).catch(onError),
+      };
+    return {
+      ...base,
+      icon: t.path ? <FileKindIcon path={t.path} /> : <Icon.folder />,
+      title: fileTitle(t.path),
+      tip: t.path || `${props.agentId}’s workspace`,
+      unsaved: fileDrafts.dirty(chatId, t.path),
+      onSelect: () => void api.panelFocusFile(chatId, t.path).catch(onError),
+      onClose: () => closeFileTab(chatId, t.path, onError),
+    };
+  }
+  // What the launcher, the empty panel and the phone's « Open » can open (#505), in the mockup's order.
+  const launch: Launch = {
+    browser: browserStatus?.available
+      ? () => void (tabs.some((t) => t.kind === 'browser') ? api.browserFocus(chatId) : api.browserCreate(chatId)).catch(onError)
+      : undefined,
+    files: props.agentId ? () => void (tabs.some((t) => t.kind === 'file' && t.path === '') ? api.panelFocusFile(chatId, '') : api.panelOpenFile(chatId, '')).catch(onError) : undefined,
+    library: () => void api.panelOpenLibrary(chatId).catch(onError),
+    task: (id) => void api.panelOpenTask(chatId, id).catch(onError),
+  };
+  const [pickKey, setPickKey] = useState({ task: 0, add: 0 });
+  const addMenu = (
+    <AddMenu chatId={chatId} projectId={props.projectId} agentId={props.agentId} open={tabs} browser={!!browserStatus?.available} openKey={pickKey.add} onError={onError} />
+  );
+  const launcher = (
+    <div className="sd-launch" role="group" aria-label="Open in the panel">
+      {launch.browser && (
+        <button type="button" className={'sd-btn icon-only' + (tab?.kind === 'browser' ? ' on' : '')} title="Browser" aria-label="Browser" onClick={launch.browser}>
+          <Icon.globe />
+        </button>
+      )}
+      {launch.files && (
+        <button type="button" className={'sd-btn icon-only' + (tab?.kind === 'file' && tab.path === '' ? ' on' : '')} title="Files" aria-label="Files" onClick={launch.files}>
+          <Icon.folder />
+        </button>
+      )}
+      <button type="button" className={'sd-btn icon-only' + (tab?.kind === 'library' ? ' on' : '')} title="Library" aria-label="Library" onClick={launch.library}>
+        <Icon.library />
+      </button>
+      <PopButton className="sd-btn icon-only" title="A task…" ariaLabel="A task…" width={380} openKey={pickKey.task} label={<Icon.board />}>
+        {(close) => <TaskPick cards={props.cards} projectId={props.projectId} open={tabs} onPick={(id) => (close(), launch.task(id))} />}
+      </PopButton>
+      {addMenu}
+    </div>
+  );
+  const lead = (phone || props.mode === 'overlay') && (
+    <button type="button" className="sd-btn sd-back" title="Back to the chat" onClick={props.onHide}>
+      ‹ Back
+    </button>
+  );
+  // Row 1 (#505): the pane's own (tabs, launcher, Full size, ×). On a phone: ‹ Back and the tab menu.
+  const end = !phone && (
+    <>
+      <span className="sd-sep" aria-hidden="true" />
+      <button
+        type="button"
+        className={'sd-btn icon-only' + (full ? ' on' : '')}
+        title={full ? 'Back to the side panel' : 'Full size'}
+        aria-label={full ? 'Back to the side panel' : 'Full size'}
+        aria-pressed={full}
+        onClick={() => setFull(!full)}
+      >
+        {full ? <Icon.shrink /> : <Icon.expand />}
+      </button>
+      <button
+        type="button"
+        className="sd-btn icon-only"
+        title="Close the panel"
+        aria-label="Close the panel"
+        onClick={() => closePanel(chatId, tabs, driving, props.onHide, props.onClosed, onError)}
+      >
+        <Icon.x />
+      </button>
+    </>
+  );
+  const row1 = phone ? (
+    tab ? (
+      <TabPicker items={items} launch={launch} cards={props.cards} projectId={props.projectId} chatId={chatId} agentId={props.agentId} open={tabs} onError={onError} />
+    ) : (
+      <>
+        <span className="sd-none">Nothing open</span>
+        {launcher}
+      </>
+    )
+  ) : (
+    <>
+      {tab ? <PaneTabs items={items} /> : <span className="sd-none">Nothing open</span>}
+      {launcher}
+      {end}
+    </>
+  );
+  const head = (
+    <div className="sd-head">
+      {lead}
+      {row1}
+    </div>
+  );
+  if (!tab)
+    return (
+      <aside ref={aside} className={'side-doc ' + mode + (phone ? ' phone' : '')} aria-label="Panel" style={style}>
+        {mode !== 'full' && props.resize?.handle}
+        <div className="viewer panel">
+          {head}
+          <EmptyPanel
+            phone={phone}
+            agentId={props.agentId}
+            launch={launch}
+            onTask={() => setPickKey((k) => ({ ...k, task: k.task + 1 }))}
+            onAdd={() => setPickKey((k) => ({ ...k, add: k.add + 1 }))}
+          />
+        </div>
+      </aside>
+    );
   // What a comment is on: the artifact at its version, or the file (#303: its lines).
   const target: CommentTarget | null = doc
     ? { kind: 'doc', docId: doc.id, version: doc.version }
@@ -276,89 +443,17 @@ export function DocPanel(props: {
     flash: flashing ? { text: flashing.passage, selector: flashing.selector, t: flashing.t } : null,
     onLit: (found) => flashing && paneFlash.done(flashing, found),
   };
-  const mode = phone || full ? 'full' : props.mode;
-  const items: PaneTabItem[] = tabs.map((t) =>
-    t.kind === 'browser'
-      ? {
-          key: tabKey(t),
-          kind: t.kind,
-          icon: <Icon.globe />,
-          title: browserTitle(t.tab),
-          tip: `${t.tab.agentId ? t.tab.agentId + '’s browser' : 'Your browser'}${t.tab.url ? ' · ' + t.tab.url : ''}`,
-          on: t === tab,
-          dot: false,
-          live: driving ? `${t.tab.agentId ?? 'The agent'} is using the browser` : undefined,
-          unsaved: false,
-          onSelect: () => void api.browserFocus(chatId).catch(onError),
-          onClose: () => void api.browserClose(chatId).catch(onError),
-        }
-      : t.kind === 'artifact'
-      ? {
-          key: tabKey(t),
-          kind: t.kind,
-          icon: <KindIcon kind={t.doc.kind} />,
-          title: t.doc.title,
-          tip: t.doc.path,
-          on: t === tab,
-          dot: t.seenVersion < t.doc.version,
-          unsaved: false,
-          onSelect: () => void api.panelFocus(chatId, t.doc.id).catch(onError),
-          onClose: () => void api.panelClose(chatId, t.doc.id).catch(onError),
-        }
-      : {
-          key: tabKey(t),
-          kind: t.kind,
-          icon: <FileKindIcon path={t.path} />,
-          title: fileTitle(t.path),
-          dir: splitPath(t.path).dir,
-          tip: t.path || `${props.agentId}’s workspace`,
-          on: t === tab,
-          dot: false,
-          unsaved: fileDrafts.dirty(chatId, t.path),
-          onSelect: () => void api.panelFocusFile(chatId, t.path).catch(onError),
-          onClose: () => closeFileTab(chatId, t.path, onError),
-        },
-  );
-  const strip = phone ? (
-    <TabPicker items={items} />
-  ) : (
-    <>
-      <PaneTabs items={items} />
-      <AddMenu chatId={chatId} projectId={props.projectId} agentId={props.agentId} open={tabs} browser={!!browserStatus?.available} onError={onError} />
-    </>
-  );
-  const lead = (phone || props.mode === 'overlay') && (
-    <button type="button" className="sd-btn sd-back" title="Back to the chat" onClick={props.onHide}>
-      ‹ Back
+  const tools = target && (
+    <button
+      type="button"
+      className={'sd-btn icon-only' + (commenting ? ' on' : '')}
+      title={commenting ? 'Leave comment mode (C or Esc)' : 'Comment (C)'}
+      aria-label="Comment"
+      aria-pressed={commenting}
+      onClick={() => (commenting ? stop() : setCommenting(true))}
+    >
+      <CommentIcon />
     </button>
-  );
-  const tools = (
-    <>
-      {target && (
-        <button
-          type="button"
-          className={'sd-btn icon-only' + (commenting ? ' on' : '')}
-          title={commenting ? 'Leave comment mode (C or Esc)' : 'Comment (C)'}
-          aria-label="Comment"
-          aria-pressed={commenting}
-          onClick={() => (commenting ? stop() : setCommenting(true))}
-        >
-          <CommentIcon />
-        </button>
-      )}
-      {!phone && (
-        <button
-          type="button"
-          className={'sd-btn icon-only' + (full ? ' on' : '')}
-          title={full ? 'Back to the side panel' : 'Full size'}
-          aria-label={full ? 'Back to the side panel' : 'Full size'}
-          aria-pressed={full}
-          onClick={() => setFull(!full)}
-        >
-          {full ? <Icon.shrink /> : <Icon.expand />}
-        </button>
-      )}
-    </>
   );
   const commentUi = target && (
     <>
@@ -392,167 +487,330 @@ export function DocPanel(props: {
       )}
     </>
   );
-  const end = !phone && (
-    <button type="button" className="sd-btn icon-only" title="Close the panel" aria-label="Close the panel" onClick={() => closePanel(chatId, tabs, driving, props.onHide, onError)}>
-      <Icon.x />
-    </button>
-  );
-  const style = props.resize && mode !== 'full' ? { width: props.resize.width } : undefined;
-  if (tab.kind === 'browser')
-    return (
-      <aside ref={aside} className={'side-doc ' + mode} aria-label="Panel" style={style}>
-        {mode !== 'full' && props.resize?.handle}
-        <div className="viewer panel">
-          <div className="sd-head">
-            {lead}
-            {strip}
-            {tools}
-            <PopButton className="sd-btn icon-only" title="More" ariaLabel="More" label={<Icon.dots />}>
-              {(close) => (
-                <>
-                  <div className="pop-info">
-                    <span>{tab.tab.agentId ? `${tab.tab.agentId}’s browser: cookies and logins stay with ${tab.tab.agentId} in this project` : 'Your own browser: no agent drives it'}</span>
-                    {tab.tab.url && <span className="pop-path">{tab.tab.url}</span>}
-                  </div>
-                  {tab.tab.url && (
-                    <>
-                      <div className="pop-sep" />
-                      <PopItem
-                        icon={<Icon.code />}
-                        onClick={() => {
-                          close();
-                          void navigator.clipboard.writeText(tab.tab.url!).catch(onError);
-                        }}
-                      >
-                        Copy the address
-                      </PopItem>
-                      <a className="pop-row" role="menuitem" href={tab.tab.url} target="_blank" rel="noreferrer" data-external="1" onClick={close}>
-                        <Icon.ext />
-                        <span className="pop-t">Open in system browser</span>
-                      </a>
-                    </>
-                  )}
-                </>
-              )}
-            </PopButton>
-            {end}
-          </div>
-          <BrowserPane
-            chatId={chatId}
-            tab={tab.tab}
-            agentId={props.agentId}
-            status={browserStatus}
-            phone={phone}
-            tight={narrow}
-            blockedAt={blockedAt}
-            comment={pageOn ? comment : undefined}
-            commenting={commenting}
-            quoting={quoting}
-            onError={onError}
-          />
-        </div>
-        {commentUi}
-      </aside>
-    );
-  if (tab.kind === 'file')
-    return (
-      <aside ref={aside} className={'side-doc ' + mode + (phone ? ' phone' : '')} aria-label="Panel" style={style}>
-        {mode !== 'full' && props.resize?.handle}
-        <div className="viewer panel">
-          <div className="sd-head">
-            {lead}
-            {strip}
-            <span ref={setSlot} className="sd-slot" />
-            {tools}
-            <PopButton className="sd-btn icon-only" title="More" ariaLabel="More" label={<Icon.dots />}>
-              {(close) => (
-                <>
-                  <div className="pop-info">
-                    <span>{byline({ openedBy: tab.openedBy, cardTitle: null }, props.userName)}</span>
-                    <span className="pop-path">{tab.path || `${props.agentId}’s workspace`}</span>
-                  </div>
-                  {tab.path && (
-                    <>
-                      <div className="pop-sep" />
-                      <PopItem
-                        icon={<Icon.code />}
-                        onClick={() => {
-                          close();
-                          void navigator.clipboard.writeText(tab.path).catch(onError);
-                        }}
-                      >
-                        Copy the path
-                      </PopItem>
-                    </>
-                  )}
-                </>
-              )}
-            </PopButton>
-            {end}
-          </div>
-          {props.agentId ? (
-            <FilesPane
-              chatId={chatId}
-              tab={tab}
-              tabs={tabs.filter((t): t is FileTab => t.kind === 'file')}
-              mode={mode}
-              agentId={props.agentId}
-              comment={fileText ? comment : undefined}
-              commenting={commenting}
-              slot={slot}
-              onLines={props.onFileLines}
-              onError={onError}
-            />
-          ) : (
-            <EmptyState inline className="pop-empty" title="This chat has no agent" />
-          )}
-        </div>
-        {commentUi}
-      </aside>
-    );
-  if (!doc) return null;
-  return (
-    <aside ref={aside} className={'side-doc ' + mode} aria-label="Panel" style={style}>
+  const shell = (body: ReactNode, cls = '') => (
+    <aside ref={aside} className={'side-doc ' + mode + (phone ? ' phone' : '') + cls} aria-label="Panel" style={style}>
       {mode !== 'full' && props.resize?.handle}
-      <ArtifactViewer
-        doc={doc}
-        mode="panel"
-        strip={strip}
-        lead={lead}
-        want={props.want && props.want.docId === doc.id ? props.want : null}
-        onShown={shown}
-        tools={tools}
-        by={byline({ openedBy: tab.openedBy, cardTitle: null }, props.userName)}
-        menu={(close) => (
-          <>
-            {doc.cardId && tab.cardTitle && (
-              <PopItem
-                icon={<Icon.board />}
-                onClick={() => {
-                  close();
-                  props.onOpenCard(doc.cardId!);
-                }}
-              >
-                Open the task “{tab.cardTitle}”
-              </PopItem>
-            )}
-            <a className="pop-row" role="menuitem" href={libraryHref(doc.id)} onClick={close}>
-              <Icon.library />
-              <span className="pop-t">Open in the Library</span>
-            </a>
-          </>
-        )}
-        end={end}
-        section={tab.section}
-        scrollKey={tab.focusedAt}
-        seenVersion={tab.seenVersion}
-        stream={props.stream}
-        comment={comment}
-        onSeen={() => void api.panelSeen(chatId, doc.id).catch(onError)}
-        onError={onError}
-      />
+      {body}
       {commentUi}
     </aside>
+  );
+  if (tab.kind === 'task')
+    return shell(
+      <div className="viewer panel card-view sd-taskview" aria-label={`Task ${cardRef(liveCard(tab))}`}>
+        {head}
+        {props.renderTask(liveCard(tab))}
+      </div>,
+    );
+  if (tab.kind === 'library')
+    return shell(
+      <div className="viewer panel">
+        {head}
+        <LibraryTab chatId={chatId} projectId={props.projectId} open={tabs} cards={props.cards} stream={props.stream} onError={onError} />
+      </div>,
+    );
+  if (tab.kind === 'browser')
+    return shell(
+      <div className="viewer panel">
+        {head}
+        <BrowserPane
+          chatId={chatId}
+          tab={tab.tab}
+          agentId={props.agentId}
+          status={browserStatus}
+          phone={phone}
+          tight={narrow}
+          blockedAt={blockedAt}
+          comment={pageOn ? comment : undefined}
+          commenting={commenting}
+          quoting={quoting}
+          more={
+            <>
+              {tools}
+              <PopButton className="sd-btn icon-only" title="More" ariaLabel="More" label={<Icon.dots />}>
+                {(close) => (
+                  <>
+                    <div className="pop-info">
+                      <span>{tab.tab.agentId ? `${tab.tab.agentId}’s browser: cookies and logins stay with ${tab.tab.agentId} in this project` : 'Your own browser: no agent drives it'}</span>
+                      {tab.tab.url && <span className="pop-path">{tab.tab.url}</span>}
+                    </div>
+                    {tab.tab.url && (
+                      <>
+                        <div className="pop-sep" />
+                        <PopItem
+                          icon={<Icon.code />}
+                          onClick={() => {
+                            close();
+                            void navigator.clipboard.writeText(tab.tab.url!).catch(onError);
+                          }}
+                        >
+                          Copy the address
+                        </PopItem>
+                        <a className="pop-row" role="menuitem" href={tab.tab.url} target="_blank" rel="noreferrer" data-external="1" onClick={close}>
+                          <Icon.ext />
+                          <span className="pop-t">Open in system browser</span>
+                        </a>
+                      </>
+                    )}
+                  </>
+                )}
+              </PopButton>
+            </>
+          }
+          onError={onError}
+        />
+      </div>,
+    );
+  if (tab.kind === 'file')
+    return shell(
+      <div className="viewer panel">
+        {head}
+        <div className="sd-bar">
+          <span className={'sd-path' + (tab.path ? ' mono' : '')} title={tab.path || undefined}>
+            <span>{tab.path || `${props.agentId}’s workspace`}</span>
+          </span>
+          <span ref={setSlot} className="sd-slot" />
+          {tools}
+          <PopButton className="sd-btn icon-only" title="More" ariaLabel="More" label={<Icon.dots />}>
+            {(close) => (
+              <>
+                <div className="pop-info">
+                  <span>{byline({ openedBy: tab.openedBy, cardTitle: null }, props.userName)}</span>
+                  <span className="pop-path">{tab.path || `${props.agentId}’s workspace`}</span>
+                </div>
+                {tab.path && (
+                  <>
+                    <div className="pop-sep" />
+                    <PopItem
+                      icon={<Icon.code />}
+                      onClick={() => {
+                        close();
+                        void navigator.clipboard.writeText(tab.path).catch(onError);
+                      }}
+                    >
+                      Copy the path
+                    </PopItem>
+                  </>
+                )}
+              </>
+            )}
+          </PopButton>
+        </div>
+        {props.agentId ? (
+          <FilesPane
+            chatId={chatId}
+            tab={tab}
+            tabs={tabs.filter((t): t is FileTab => t.kind === 'file')}
+            mode={mode}
+            agentId={props.agentId}
+            comment={fileText ? comment : undefined}
+            commenting={commenting}
+            slot={slot}
+            onLines={props.onFileLines}
+            onError={onError}
+          />
+        ) : (
+          <EmptyState inline className="pop-empty" title="This chat has no agent" />
+        )}
+      </div>,
+    );
+  if (!doc) return null;
+  return shell(
+    <ArtifactViewer
+      doc={doc}
+      mode="panel"
+      strip={row1}
+      lead={lead}
+      want={props.want && props.want.docId === doc.id ? props.want : null}
+      onShown={shown}
+      tools={tools}
+      by={byline({ openedBy: tab.openedBy, cardTitle: null }, props.userName)}
+      menu={(close) => (
+        <>
+          {doc.cardId && tab.cardTitle && (
+            <PopItem
+              icon={<Icon.board />}
+              onClick={() => {
+                close();
+                void api.panelOpenTask(chatId, doc.cardId!, true).catch(onError);
+              }}
+            >
+              Open the task “{tab.cardTitle}”
+            </PopItem>
+          )}
+          <a className="pop-row" role="menuitem" href={libraryHref(doc.id)} onClick={close}>
+            <Icon.library />
+            <span className="pop-t">Open in the Library</span>
+          </a>
+        </>
+      )}
+      section={tab.section}
+      scrollKey={tab.focusedAt}
+      seenVersion={tab.seenVersion}
+      stream={props.stream}
+      comment={comment}
+      onSeen={() => void api.panelSeen(chatId, doc.id).catch(onError)}
+      onError={onError}
+    />,
+  );
+}
+
+/** What the pane can open (#505): the launcher's icons, the empty panel's big buttons, the phone's « Open ». */
+interface Launch {
+  /** Absent: no browser here (not the desktop app). */
+  browser?: () => void;
+  /** Absent: the chat has no agent, so no workspace. */
+  files?: () => void;
+  library: () => void;
+  task: (cardId: string) => void;
+}
+
+/** The empty panel (#505): the launcher as big buttons; the icon row stays at the top. */
+function EmptyPanel(props: { phone: boolean; agentId: string | null; launch: Launch; onTask(): void; onAdd(): void }) {
+  const { launch, agentId } = props;
+  return (
+    <div className="sd-empty">
+      <b>Open something next to the chat</b>
+      <div className={'sd-big' + (props.phone ? ' ph' : '')}>
+        <BigButton icon={<Icon.board />} title="A task" sub="Running and recent tasks of this project" onClick={props.onTask} />
+        <BigButton icon={<Icon.library />} title="Library" sub="Every artifact of this project" onClick={launch.library} />
+        {launch.files && <BigButton icon={<Icon.folder />} title="Files" sub={`${agentId}’s workspace`} onClick={launch.files} />}
+        {launch.browser && <BigButton icon={<Icon.globe />} title="Browser" sub={agentId ? `The browser you share with ${agentId}` : 'Your own browser'} onClick={launch.browser} />}
+        <BigButton icon={<Icon.plus />} title="An artifact or a file" sub="Find one by name" onClick={props.onAdd} />
+      </div>
+    </div>
+  );
+}
+
+function BigButton(props: { icon: ReactNode; title: string; sub?: string; onClick(): void }) {
+  return (
+    <button type="button" className="sd-bigbtn" onClick={props.onClick}>
+      {props.icon}
+      <span className="t">{props.title}</span>
+      {props.sub && <span className="s">{props.sub}</span>}
+    </button>
+  );
+}
+
+/** « A task… » (#505): the project's running tasks, then the recent ones; a task already in a tab says « open ». */
+function TaskPick(props: { cards: Card[]; projectId: string; open: PanelTab[]; onPick(cardId: string): void }) {
+  const [q, setQ] = useState('');
+  const find = useRef<HTMLInputElement>(null);
+  // Not autoFocus: the popover is still hidden while PopButton places it, and a hidden field can't take focus.
+  useEffect(() => {
+    const f = requestAnimationFrame(() => find.current?.focus());
+    return () => cancelAnimationFrame(f);
+  }, []);
+  const list = taskChoices(props.cards, props.projectId, q);
+  const open = new Set(props.open.flatMap((t) => (t.kind === 'task' ? [t.card.id] : [])));
+  return (
+    <>
+      <input
+        ref={find}
+        className="wb-find"
+        type="search"
+        value={q}
+        placeholder="Find a task"
+        aria-label="Find a task"
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && list[0] && props.onPick(list[0].id)}
+      />
+      {!q && list.length > 0 && <div className="pop-group">Running and recent</div>}
+      {!list.length && <EmptyState inline className="pop-empty" title={q ? 'No task matches' : 'No task in this project yet'} />}
+      {list.map((c) => (
+        <button key={c.id} type="button" role="menuitem" className="pop-row" title={`${cardRef(c)} ${c.title} · ${STATUS_LABEL[c.status]}`} onClick={() => props.onPick(c.id)}>
+          <StatusIcon status={c.status} title="" />
+          <span className="pop-id">{cardRef(c)}</span>
+          <span className="pop-t">{c.title}</span>
+          {open.has(c.id) ? <span className="pop-sub">open</span> : c.assignee && <AgentFace id={c.assignee} />}
+        </button>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The Library as a tab (#505): row 2 holds its find field and folder filter; the rows are the Library's (type, title,
+ * folder, version, author), « open » on an artifact that already has a tab. A row opens its artifact in a new tab
+ * right after this one; its #N opens the task the same way.
+ */
+function LibraryTab(props: { chatId: string; projectId: string; open: PanelTab[]; cards: Card[]; stream: MessageStream; onError(e: unknown): void }) {
+  const { chatId, onError } = props;
+  const [docs, setDocs] = useState<Doc[] | null>(null);
+  const folders = useFolders(props.stream, onError).filter((f) => f.projectId === props.projectId);
+  const [q, setQ] = useState('');
+  const [folder, setFolder] = useState('all');
+  useEffect(() => {
+    let live = true;
+    const load = () => api.documents().then((d) => live && setDocs(d), onError);
+    void load();
+    const off = props.stream.listen('docs', (e) => (e.type === 'doc' || e.type === 'docDeleted') && void load());
+    return () => {
+      live = false;
+      off();
+    };
+  }, [props.stream, onError]);
+  const rows = docs ? libraryRows(docs, props.projectId, folder, q) : [];
+  const open = new Set(props.open.flatMap((t) => (t.kind === 'artifact' ? [t.doc.id] : [])));
+  const folderLabelOf = (id: string) => (id === 'all' ? 'All folders' : id === 'unfiled' ? 'Unfiled' : (folders.find((f) => f.id === id)?.name ?? 'Unfiled'));
+  return (
+    <>
+      <div className="sd-bar">
+        <input className="wb-find sd-find" type="search" value={q} placeholder="Find an artifact" aria-label="Find an artifact" onChange={(e) => setQ(e.target.value)} />
+        <PopButton
+          className="sd-btn sd-fold"
+          title="Folder"
+          ariaLabel={`Folder: ${folderLabelOf(folder)}`}
+          width={220}
+          label={
+            <>
+              {folderLabelOf(folder)}
+              <Icon.chevDown />
+            </>
+          }
+        >
+          {(close) =>
+            ['all', ...folders.map((f) => f.id), 'unfiled'].map((id) => (
+              <PopItem key={id} sub={id === folder ? '✓' : undefined} onClick={() => (close(), setFolder(id))}>
+                {folderLabelOf(id)}
+              </PopItem>
+            ))
+          }
+        </PopButton>
+      </div>
+      <div className="lib-list sd-lib">
+        {!docs && <p className="pop-note">Loading…</p>}
+        {docs && !rows.length && <EmptyState inline className="pop-empty" title={q ? 'No artifact matches' : 'No artifact here yet'} />}
+        {rows.map((d) => {
+          const c = d.cardId ? props.cards.find((x) => x.id === d.cardId) : undefined;
+          return (
+            <div key={d.id} className="lib-row">
+              <button type="button" className="lib-main" title={d.path} onClick={() => void api.panelOpen(chatId, d.id, null, true).catch(onError)}>
+                <span className={'ty ' + d.kind}>
+                  <KindIcon kind={d.kind} />
+                  <span>{TYPE_LABEL[d.kind]}</span>
+                </span>
+                <span className="lib-t">{d.title}</span>
+              </button>
+              <span className="lib-m">
+                {open.has(d.id) && <span className="lib-open">open</span>}
+                {c && (
+                  <button type="button" className="lib-num" title={`${c.title} · open the task`} onClick={() => void api.panelOpenTask(chatId, c.id, true).catch(onError)}>
+                    {cardRef(c)}
+                  </button>
+                )}
+                <span className="lib-fold" title="Folder">
+                  {folderName(folders, d.folderId)}
+                </span>
+                <span className="lib-ver" title={`Version ${d.version}`}>
+                  v{d.version}
+                </span>
+                <AgentFace id={d.agentId} title={'@' + d.agentId} />
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 }
 
@@ -560,10 +818,11 @@ export function DocPanel(props: {
  * × of the panel: every tab closes; unsaved files ask first. The browser closes too, unless the agent is driving it
  * (#306): then the pane only hides, and its button carries a dot while the agent works.
  */
-function closePanel(chatId: string, tabs: PanelTab[], driving: boolean, hide: () => void, onError: (e: unknown) => void) {
+function closePanel(chatId: string, tabs: PanelTab[], driving: boolean, hide: () => void, closed: () => void, onError: (e: unknown) => void) {
   const dirty = tabs.filter((t): t is FileTab => t.kind === 'file' && fileDrafts.dirty(chatId, t.path));
   if (dirty.length && !confirm(`${dirty.map((t) => fileTitle(t.path)).join(', ')} ${dirty.length === 1 ? 'has' : 'have'} unsaved changes. Close the panel and lose them?`)) return;
   for (const t of tabs) if (t.kind === 'file') fileDrafts.drop(chatId, t.path);
+  closed();
   if (tabs.some((t) => t.kind !== 'browser')) void api.panelClose(chatId, null).catch(onError);
   if (!tabs.some((t) => t.kind === 'browser')) return;
   if (driving) hide();
@@ -575,6 +834,8 @@ export interface PaneTabItem {
   key: string;
   kind: PaneKind;
   icon: ReactNode;
+  /** A task's « #N » (#505): before the title, never cut. */
+  id?: string;
   title: string;
   /** A file's folder (#346): shown faint after the name on the active tab, cut from the left. */
   dir?: string;
@@ -594,6 +855,17 @@ export interface PaneTabItem {
 /** The head row's tabs (#302, mockup « the right pane as a workbench »): one strip, every kind, the active one kept in view. */
 function PaneTabs({ items }: { items: PaneTabItem[] }) {
   const strip = useRef<HTMLDivElement>(null);
+  // Below the tabs' minimum the strip scrolls (#505): it fades at its end and « N ▾ » lists every tab.
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const look = () => setOver(el.scrollWidth > el.clientWidth + 1);
+    look();
+    const ro = new ResizeObserver(look);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [items.length]);
   const on = items.find((i) => i.on)?.key;
   // A block body: recent Chrome returns a Promise from scrollIntoView, and React would call it as the cleanup.
   useEffect(() => {
@@ -615,11 +887,13 @@ function PaneTabs({ items }: { items: PaneTabItem[] }) {
     return () => ro.disconnect();
   }, []);
   return (
+    <>
     <div ref={strip} className="sd-tabs" role="tablist" aria-label="Panel tabs">
       {items.map((t) => (
         <div key={t.key} className={'sd-tab' + (t.on ? ' on' : '')} data-kind={t.kind}>
           <button role="tab" aria-selected={t.on} title={t.tip} onClick={() => !t.on && t.onSelect()}>
             {t.icon}
+            {t.id && <span className="sd-tab-id">{t.id}</span>}
             <span className="sd-tab-t">{t.title}</span>
             {t.on && t.dir && (
               <span className="sd-tab-dir">
@@ -635,23 +909,73 @@ function PaneTabs({ items }: { items: PaneTabItem[] }) {
         </div>
       ))}
     </div>
+    {over && (
+      <PopButton
+        className="sd-all"
+        title="Every tab"
+        ariaLabel={`${items.length} tabs: every tab`}
+        width={340}
+        label={
+          <>
+            {items.length}
+            <Icon.chevDown />
+          </>
+        }
+      >
+        {(close) => <TabRows items={items} on={items.find((i) => i.on)} close={close} />}
+      </PopButton>
+    )}
+    </>
   );
 }
 
-/** On a phone (#302): the active tab's title and « · N tabs »; a menu lists every tab, each with its ×. */
-function TabPicker({ items }: { items: PaneTabItem[] }) {
+/** The rows of every tab (the phone's tab menu, « N ▾ »): a click switches, × closes. */
+function TabRows({ items, on, close }: { items: PaneTabItem[]; on: PaneTabItem | undefined; close(): void }) {
+  return items.map((t) => (
+    <div key={t.key} className={'wb-pick' + (t === on ? ' on' : '')} data-kind={t.kind}>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={t === on}
+        className="wb-pick-t"
+        title={t.tip}
+        onClick={() => {
+          close();
+          if (t !== on) t.onSelect();
+        }}
+      >
+        {t.icon}
+        <span className="pop-t">{t.id ? `${t.id} ${t.title}` : t.title}</span>
+        {t.dot && <span className="sd-dot" title="Changed since you looked" />}
+        {t.live && <span className="live-fly" role="img" title={t.live} aria-label={t.live}><i /><i /><i /><i /></span>}
+      </button>
+      <button type="button" className={'sd-tab-x' + (t.unsaved ? ' unsaved' : '')} aria-label={`Close ${t.title}${t.unsaved ? ' (unsaved changes)' : ''}`} onClick={t.onClose}>
+        {t.unsaved ? <span className="wb-udot" aria-hidden="true" /> : '×'}
+      </button>
+    </div>
+  ));
+}
+
+/**
+ * On a phone (#302): the active tab's title and « · N tabs »; a menu lists every tab, each with its ×, then « Open »
+ * (#505): the launcher as buttons. « A task » and « Artifact or file » show their picker in the same menu.
+ */
+function TabPicker(props: { items: PaneTabItem[]; launch: Launch; cards: Card[]; projectId: string; chatId: string; agentId: string | null; open: PanelTab[]; onError(e: unknown): void }) {
+  const { items, launch } = props;
+  const [view, setView] = useState<'tabs' | 'task' | 'add'>('tabs');
   const on = items.find((i) => i.on) ?? items.at(-1);
   if (!on) return null;
+  const go = (close: () => void, f: () => void) => () => (close(), f());
   return (
     <PopButton
       className="wb-tabsel"
       title="Switch tab"
       ariaLabel={`${on.title}, ${items.length} ${items.length === 1 ? 'tab' : 'tabs'}: switch tab`}
-      width={300}
+      width={340}
       label={
         <>
           {on.icon}
-          <span className="t">{on.title}</span>
+          <span className="t">{on.id ? `${on.id} ${on.title}` : on.title}</span>
           <span className="n">
             · {items.length} {items.length === 1 ? 'tab' : 'tabs'}
           </span>
@@ -659,31 +983,38 @@ function TabPicker({ items }: { items: PaneTabItem[] }) {
         </>
       }
     >
-      {(close) =>
-        items.map((t) => (
-          <div key={t.key} className={'wb-pick' + (t === on ? ' on' : '')} data-kind={t.kind}>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={t === on}
-              className="wb-pick-t"
-              title={t.tip}
-              onClick={() => {
-                close();
-                if (t !== on) t.onSelect();
-              }}
-            >
-              {t.icon}
-              <span className="pop-t">{t.title}</span>
-              {t.dot && <span className="sd-dot" title="Changed since you looked" />}
-              {t.live && <span className="live-fly" role="img" title={t.live} aria-label={t.live}><i /><i /><i /><i /></span>}
-            </button>
-            <button type="button" className={'sd-tab-x' + (t.unsaved ? ' unsaved' : '')} aria-label={`Close ${t.title}${t.unsaved ? ' (unsaved changes)' : ''}`} onClick={t.onClose}>
-              {t.unsaved ? <span className="wb-udot" aria-hidden="true" /> : '×'}
-            </button>
-          </div>
-        ))
-      }
+      {(close0) => {
+        const close = () => (close0(), setView('tabs'));
+        if (view === 'task') return <TaskPick cards={props.cards} projectId={props.projectId} open={props.open} onPick={(id) => (close(), launch.task(id))} />;
+        if (view === 'add')
+          return (
+            <>
+              {props.agentId && (
+                <>
+                  <PopItem icon={<FileIcon.file />} onClick={go(close, () => openFiles(props.chatId, props.open, props.onError))}>
+                    A file of {props.agentId}’s workspace
+                  </PopItem>
+                  <div className="pop-sep" />
+                </>
+              )}
+              <ArtifactPick chatId={props.chatId} projectId={props.projectId} open={props.open} onDone={close} onError={props.onError} />
+            </>
+          );
+        return (
+          <>
+            <TabRows items={items} on={on} close={close} />
+            <div className="pop-sep" />
+            <div className="pop-group">Open</div>
+            <div className="sd-big ph">
+              <BigButton icon={<Icon.board />} title="A task" onClick={() => setView('task')} />
+              <BigButton icon={<Icon.library />} title="Library" onClick={go(close, launch.library)} />
+              {launch.files && <BigButton icon={<Icon.folder />} title="Files" onClick={go(close, launch.files)} />}
+              {launch.browser && <BigButton icon={<Icon.globe />} title="Browser" onClick={go(close, launch.browser)} />}
+              <BigButton icon={<Icon.plus />} title="Artifact or file" onClick={() => setView('add')} />
+            </div>
+          </>
+        );
+      }}
     </PopButton>
   );
 }
@@ -692,11 +1023,11 @@ function TabPicker({ items }: { items: PaneTabItem[] }) {
  * + in the head row (#302, #303): open something in a new tab. First the agent's files (⌘P), then the project's
  * artifacts (a filter, latest first); a page joins with the workbench's 5/5.
  */
-function AddMenu(props: { chatId: string; projectId: string; agentId: string | null; open: PanelTab[]; browser: boolean; onError(e: unknown): void }) {
+function AddMenu(props: { chatId: string; projectId: string; agentId: string | null; open: PanelTab[]; browser: boolean; openKey?: number; onError(e: unknown): void }) {
   const { chatId, agentId, onError } = props;
   const what = [props.browser && 'a page', agentId && 'a file (⌘P)', 'an artifact'].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' or $1');
   return (
-    <PopButton className="sd-btn icon-only wb-add" title={'Open ' + what} ariaLabel="Open" width={320} label={<Icon.plus />}>
+    <PopButton className="sd-btn icon-only wb-add" title={'Open ' + what} ariaLabel="Open" width={320} openKey={props.openKey} label={<Icon.plus />}>
       {(close) => (
         <>
           {props.browser && (

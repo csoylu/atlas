@@ -1,4 +1,4 @@
-import { USER, type Doc, type PanelTab } from '@atlas/shared';
+import { USER, type Card, type Doc, type PanelTab } from '@atlas/shared';
 
 /** Side by side above 960px, an overlay over the chat down to 760px, full screen below (phones). */
 export type PanelMode = 'side' | 'overlay' | 'full';
@@ -93,4 +93,32 @@ export function artifactChoices(docs: Doc[], projectId: string, open: ReadonlySe
     .filter((d) => words.every((w) => (d.title + ' ' + d.path).toLowerCase().includes(w)))
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
     .slice(0, ADD_MAX);
+}
+
+/** Most rows the Task picker lists (#505): the filter narrows the rest. */
+export const TASK_PICK_MAX = 12;
+
+/**
+ * The tasks the pane's Task picker offers (#505): the chat's project's tasks (not chats, not archived), running ones
+ * first, then the latest changed; every word of `q` in « #N title » (any case). At most TASK_PICK_MAX.
+ */
+export function taskChoices(cards: Card[], projectId: string, q: string): Card[] {
+  const words = q.toLowerCase().replace(/^#/, '').split(/\s+/).filter(Boolean);
+  return cards
+    .filter((c) => c.board !== 'direct' && c.projectId === projectId && c.status !== 'archived')
+    .filter((c) => words.every((w) => `#${c.number ?? ''} ${c.number ?? ''} ${c.title}`.toLowerCase().includes(w)))
+    .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+    .slice(0, TASK_PICK_MAX);
+}
+
+/**
+ * The Library tab's rows (#505): the chat's project's artifacts in `folder` ('all', 'unfiled' or a folder id),
+ * matching every word of `q` in the title or path, latest first.
+ */
+export function libraryRows(docs: Doc[], projectId: string, folder: string, q: string): Doc[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return docs
+    .filter((d) => d.projectId === projectId && (folder === 'all' || (folder === 'unfiled' ? d.folderId === null : d.folderId === folder)))
+    .filter((d) => words.every((w) => (d.title + ' ' + d.path).toLowerCase().includes(w)))
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
 }
