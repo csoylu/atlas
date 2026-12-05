@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { BrowserTab } from './browser.ts';
+import type { Card } from './index.ts';
 
 /**
  * Artifacts (design §16 « Artifacts », #120; called documents in the code): files in an agent's workspace that Atlas
@@ -97,10 +98,10 @@ export interface DocContent {
  * What a tab of the right pane shows (#302, the workbench): an artifact, a file of the agent's workspace, a web page.
  * Only artifacts exist so far; files come with the workbench's 2/5, pages with 5/5.
  */
-export type PaneKind = 'artifact' | 'file' | 'browser';
+export type PaneKind = 'artifact' | 'file' | 'browser' | 'task' | 'library';
 
-/** A tab in a chat's side panel (the workbench, #302), stored per chat in SQLite with the active one. */
-export type PanelTab = ArtifactTab | FileTab | BrowserPaneTab;
+/** A tab in a chat's side panel (the workbench, #302, #505), stored per chat in SQLite with the active one. */
+export type PanelTab = ArtifactTab | FileTab | BrowserPaneTab | TaskPaneTab | LibraryPaneTab;
 
 /** An artifact open in the pane. */
 export interface ArtifactTab {
@@ -142,8 +143,28 @@ export interface BrowserPaneTab {
   active: boolean;
 }
 
+/** A task open in a chat's pane (#505): the whole task, as in the task panel. `card` is as of the last pane change. */
+export interface TaskPaneTab {
+  kind: 'task';
+  card: Card;
+  openedBy: string;
+  openedAt: string;
+  focusedAt: string;
+  active: boolean;
+}
+
+/** The project's Library as a tab of a chat's pane (#505): one per chat. */
+export interface LibraryPaneTab {
+  kind: 'library';
+  openedBy: string;
+  openedAt: string;
+  focusedAt: string;
+  active: boolean;
+}
+
 /** The key of a tab, unique in a chat's pane. */
-export const tabKey = (t: PanelTab): string => (t.kind === 'artifact' ? 'artifact:' + t.doc.id : t.kind === 'file' ? 'file:' + t.path : 'browser');
+export const tabKey = (t: PanelTab): string =>
+  t.kind === 'artifact' ? 'artifact:' + t.doc.id : t.kind === 'file' ? 'file:' + t.path : t.kind === 'task' ? 'task:' + t.card.id : t.kind;
 
 /* ── Files of an agent's workspace (#303) ─────────────────────────────── */
 

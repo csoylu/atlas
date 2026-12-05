@@ -53,7 +53,7 @@ export interface CardViewProps {
  * screen (ThreadPanel, #222). `lead` starts the header row (‹ Back on phones), `close` ends it (×). `clamp` (the panel): a long description shows its first lines and « Show more », so
  * the latest messages and the composer stay in view.
  */
-export const CardView = forwardRef<HTMLTextAreaElement, CardViewProps & { lead?: ReactNode; close: ReactNode; clamp?: boolean; titleId?: string }>(
+export const CardView = forwardRef<HTMLTextAreaElement, CardViewProps & { lead?: ReactNode; close: ReactNode; clamp?: boolean; titleId?: string; /** The header row's class: « sd-bar » in a chat pane's task tab (#505, its row 2). */ headClass?: string }>(
   function CardView(props, composer) {
     const { card, stream, onError, onClose } = props;
     const convo = useCardConversation(card, stream, onError);
@@ -127,7 +127,7 @@ export const CardView = forwardRef<HTMLTextAreaElement, CardViewProps & { lead?:
 
     return (
       <>
-        <header className="cm-head">
+        <header className={props.headClass ?? 'cm-head'}>
           <div className="cm-row">
             {props.lead}
             <StatusControl card={card} run={convo.run} onMove={(st) => save({ status: st })} />

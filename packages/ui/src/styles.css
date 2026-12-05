@@ -3869,3 +3869,53 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 /* « Reduce motion »: every animation and transition stops; each still state is the finished one (the agent's four
    squares assembled, the mark at rest). */
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* The chat's pane as a workbench (#505, mockup #499): row 1 = the pane (tabs, the launcher, +, Full size, ×), row 2
+   (.sd-bar) = the active tab's own tools. Tasks, the Library and Files are tabs; an empty panel shows big buttons. */
+.sd-launch { flex: none; display: flex; align-items: center; gap: 0; }
+.sd-launch .sd-btn.on { background: var(--hover); color: var(--text); }
+.sd-sep { flex: none; width: 1px; height: 18px; background: var(--line-2); margin: 0 4px; }
+.sd-tab .status-icon { flex: none; }
+.sd-tab-id { flex: none; font-variant-numeric: tabular-nums; }
+.sd-tab:not(.on) .sd-tab-id { color: var(--muted); }
+.sd-tab:not(.on) .sd-tab-id + .sd-tab-t { color: var(--muted); }
+.sd-head .sd-tab { flex: 0 1 auto; min-width: 88px; max-width: 200px; }
+.sd-head .sd-tab.on { min-width: 140px; }
+.sd-head .sd-tab > button[role='tab'] { flex: 1; }
+.sd-head .sd-tab.on[data-kind='file'] { max-width: 200px; }
+.sd-head .sd-tab.on[data-kind='file'] .sd-tab-t { flex: 0 1 auto; max-width: none; }
+.sd-head .sd-tab-dir { display: none; }
+.sd-tabs:has(+ .sd-all) { mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.sd-all { flex: none; display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 6px 0 8px; border: 0; background: none; color: var(--muted); font: inherit; font-size: var(--fs-small); font-variant-numeric: tabular-nums; cursor: pointer; }
+.sd-all:hover, .sd-all.open { background: var(--hover); color: var(--text); }
+.sd-none { flex: 1; min-width: 0; padding: 0 6px; color: var(--muted); font-size: var(--fs-small); white-space: nowrap; }
+.sd-bar { height: 40px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--rule); min-width: 0; font-size: var(--fs-small); color: var(--muted); }
+.sd-bar > .cm-row { flex: 1; min-width: 0; flex-wrap: nowrap; }
+.sd-bar .cm-st { height: 26px; }
+.sd-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; color: var(--muted); }
+.sd-path.mono { font-family: var(--mono); }
+.sd-path > span { direction: ltr; unicode-bidi: embed; }
+.sd-by { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.sd-by .dot-avatar { width: 18px; height: 18px; flex: none; }
+.sd-bar .sd-find { flex: 1; margin: 0; }
+.sd-fold { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.sd-bar .wb-state.fresh { color: var(--text); }
+.sd-lib .lib-row { padding: 0 12px; }
+.sd-lib .lib-m .dot-avatar { width: 18px; height: 18px; }
+.sd-lib .lib-main { border: 0; background: none; font: inherit; text-align: left; cursor: pointer; padding: 0; }
+.lib-open { color: var(--text); }
+.pop-group { font-size: var(--fs-small); color: var(--muted); font-weight: var(--fw-medium); padding: 6px 8px 2px; }
+.pop-row .pop-id { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.pop-row .dot-avatar { width: 18px; height: 18px; flex: none; margin-left: auto; }
+.sd-empty { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 32px 24px; }
+.sd-empty > b { font-size: var(--fs-large); font-weight: var(--fw-bold); line-height: var(--lh-tight); color: var(--text); }
+.sd-big { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.sd-bigbtn { display: grid; grid-template-columns: 16px 1fr; grid-template-rows: auto 1fr; column-gap: 10px; row-gap: 2px; align-items: start; text-align: left; padding: 12px 14px; border: 1px solid var(--line-2); background: var(--raised); color: var(--text); font: inherit; cursor: pointer; }
+.sd-bigbtn:hover { background: var(--hover); }
+.sd-bigbtn .icon { width: 16px; height: 16px; margin-top: 1px; color: var(--muted); }
+.sd-bigbtn .t { font-size: var(--fs-base); font-weight: var(--fw-medium); line-height: var(--lh-tight); }
+.sd-bigbtn .s { grid-column: 2; font-size: var(--fs-small); color: var(--muted); line-height: var(--lh-normal); }
+.sd-big.ph { grid-template-columns: 1fr 1fr; padding: 2px; }
+.sd-big.ph .sd-bigbtn { padding: 10px 12px; }
+.sd-bar .wb-state, .sd-bar .wb-ro { margin: 0 4px; }
+.sd-bar .wb-save { flex: none; margin-right: 2px; }

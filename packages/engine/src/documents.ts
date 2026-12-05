@@ -82,14 +82,30 @@ export class Documents {
      * engine passes Secrets; absent (tests), nothing is replaced.
      */
     private secrets?: { redact(text: string): { text: string }; redactor(): { values: string[]; redact: (text: string) => string } },
-  ) {}
+  ) {
+    // A deleted task leaves every pane it is open in (#505).
+    bus.on((e) => {
+      if (e.type !== 'card.deleted') return;
+      const chats = this.db.prepare('SELECT chat_id FROM panel_cards WHERE card_id = ?').all(e.id) as { chat_id: string }[];
+      if (!chats.length) return;
+      this.db.prepare('DELETE FROM panel_cards WHERE card_id = ?').run(e.id);
+      for (const c of chats) this.emitPanel(c.chat_id);
+    });
+  }
 
   /** The chat's browser tab (#306), from Browser (wired in index.ts); none in tests that don't wire it. */
   browserTab: (chatId: string) => { tab: BrowserTab; openedAt: string; focusedAt: string } | null = () => null;
 
   /** The browser tab changed (Browser.onPane): `focus` makes it the pane's active tab; the pane's tabs are sent again. */
   browserChanged(chatId: string, focus: boolean): void {
-    if (focus) this.db.prepare('UPDATE browser_tabs SET focused_at = ? WHERE chat_id = ?').run(this.now(chatId), chatId);
+    this.db
+      .transaction(() => {
+        // A browser tab Browser just made has no place in the strip yet (#505): the end.
+        if (this.db.prepare('SELECT 1 FROM browser_tabs WHERE chat_id = ? AND pos IS NULL').get(chatId))
+          this.db.prepare('UPDATE browser_tabs SET pos = ? WHERE chat_id = ?').run(this.slot(chatId, false), chatId);
+        if (focus) this.db.prepare('UPDATE browser_tabs SET focused_at = ? WHERE chat_id = ?').run(this.now(chatId), chatId);
+      })
+      .immediate();
     this.emitPanel(chatId);
   }
 
@@ -554,39 +570,52 @@ export class Documents {
   tabs(chatId: string): PanelTab[] {
     const files = this.db
       .prepare('SELECT * FROM panel_files WHERE chat_id = ? ORDER BY opened_at, rowid')
-      .all(chatId) as { path: string; opened_by: string; opened_at: string; focused_at: string; line: number | null }[];
+      .all(chatId) as { path: string; opened_by: string; opened_at: string; focused_at: string; line: number | null; pos: number | null }[];
     const rows = this.db
       .prepare(
         `SELECT t.*, c.title AS card_title FROM panel_tabs t JOIN documents d ON d.id = t.doc_id
          LEFT JOIN cards c ON c.id = d.card_id WHERE t.chat_id = ? ORDER BY t.opened_at, t.rowid`,
       )
-      .all(chatId) as { doc_id: string; opened_by: string; opened_at: string; focused_at: string; section: string | null; seen_version: number; card_title: string | null }[];
-    const tabs: PanelTab[] = [
+      .all(chatId) as { doc_id: string; opened_by: string; opened_at: string; focused_at: string; section: string | null; seen_version: number; card_title: string | null; pos: number | null }[];
+    type Item = { opened_by: string; opened_at: string; focused_at: string; pos: number };
+    const cards = this.db.prepare('SELECT * FROM panel_cards WHERE chat_id = ? ORDER BY opened_at, rowid').all(chatId) as (Item & { card_id: string })[];
+    const lib = this.db.prepare('SELECT * FROM panel_library WHERE chat_id = ?').get(chatId) as Item | undefined;
+    const placed: { tab: PanelTab; pos: number | null }[] = [
       ...rows.map((r) => ({
-        kind: 'artifact' as const,
-        doc: this.get(r.doc_id),
-        openedBy: r.opened_by,
-        openedAt: r.opened_at,
-        focusedAt: r.focused_at,
-        section: r.section,
-        seenVersion: r.seen_version,
-        active: false,
-        cardTitle: r.card_title,
+        pos: r.pos,
+        tab: {
+          kind: 'artifact' as const,
+          doc: this.get(r.doc_id),
+          openedBy: r.opened_by,
+          openedAt: r.opened_at,
+          focusedAt: r.focused_at,
+          section: r.section,
+          seenVersion: r.seen_version,
+          active: false,
+          cardTitle: r.card_title,
+        },
       })),
-      ...files.map((r) => ({ kind: 'file' as const, path: r.path, openedBy: r.opened_by, openedAt: r.opened_at, focusedAt: r.focused_at, line: r.line, active: false })),
+      ...files.map((r) => ({ pos: r.pos, tab: { kind: 'file' as const, path: r.path, openedBy: r.opened_by, openedAt: r.opened_at, focusedAt: r.focused_at, line: r.line, active: false } })),
+      ...cards.map((r) => ({ pos: r.pos, tab: { kind: 'task' as const, card: this.kanban.get(r.card_id), openedBy: r.opened_by, openedAt: r.opened_at, focusedAt: r.focused_at, active: false } })),
+      ...(lib ? [{ pos: lib.pos, tab: { kind: 'library' as const, openedBy: lib.opened_by, openedAt: lib.opened_at, focusedAt: lib.focused_at, active: false } }] : []),
     ];
     // The chat's browser (#306): one tab, ordered with the others.
     const b = this.browserTab(chatId);
-    if (b) tabs.push({ kind: 'browser', tab: b.tab, openedAt: b.openedAt, focusedAt: b.focusedAt, active: false });
-    // Stable: artifacts and files opened in the same millisecond keep their table order.
-    tabs.sort((a, b) => (a.openedAt < b.openedAt ? -1 : a.openedAt > b.openedAt ? 1 : 0));
+    if (b) placed.push({ pos: this.browserPos(chatId), tab: { kind: 'browser', tab: b.tab, openedAt: b.openedAt, focusedAt: b.focusedAt, active: false } });
+    // One strip (#505): by position; a tab without one yet (a browser tab just made) goes last, by opening time.
+    // Stable: tabs opened in the same millisecond keep their table order.
+    placed.sort((x, y) => (x.pos ?? Infinity) - (y.pos ?? Infinity) || (x.tab.openedAt < y.tab.openedAt ? -1 : x.tab.openedAt > y.tab.openedAt ? 1 : 0));
+    const tabs = placed.map((p) => p.tab);
     const active = tabs.reduce<PanelTab | null>((a, t) => (!a || t.focusedAt >= a.focusedAt ? t : a), null);
     if (active) active.active = true;
     return tabs;
   }
 
-  /** Open a document in a chat's panel (or focus it and scroll to `section` if it's open). */
-  open(chatId: string, docId: string, by: string, section: string | null = null): PanelTab[] {
+  /**
+   * Open a document in a chat's panel (or focus it and scroll to `section` if it's open). `after`: a new tab goes right
+   * after the active one (#505: a link clicked inside a tab), else at the end of the strip.
+   */
+  open(chatId: string, docId: string, by: string, section: string | null = null, after = false): PanelTab[] {
     this.chat(chatId);
     const doc = this.get(docId);
     const now = this.now(chatId);
@@ -596,7 +625,9 @@ export class Documents {
         this.db.prepare('UPDATE documents SET chat_id = COALESCE(chat_id, ?) WHERE id = ?').run(chatId, docId);
         if (had) this.db.prepare('UPDATE panel_tabs SET focused_at = ?, section = ?, opened_by = ? WHERE chat_id = ? AND doc_id = ?').run(now, section, by, chatId, docId);
         else {
-          this.db.prepare('INSERT INTO panel_tabs (chat_id, doc_id, opened_by, opened_at, focused_at, section, seen_version) VALUES (?, ?, ?, ?, ?, ?, ?)').run(chatId, docId, by, now, now, section, doc.version);
+          this.db
+            .prepare('INSERT INTO panel_tabs (chat_id, doc_id, opened_by, opened_at, focused_at, section, seen_version, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(chatId, docId, by, now, now, section, doc.version, this.slot(chatId, after));
           const extra = this.db.prepare('SELECT doc_id FROM panel_tabs WHERE chat_id = ? ORDER BY focused_at DESC, rowid DESC LIMIT -1 OFFSET ?').all(chatId, MAX_TABS) as { doc_id: string }[];
           for (const e of extra) this.db.prepare('DELETE FROM panel_tabs WHERE chat_id = ? AND doc_id = ?').run(chatId, e.doc_id);
         }
@@ -615,6 +646,8 @@ export class Documents {
       this.db.transaction(() => {
         this.db.prepare('DELETE FROM panel_tabs WHERE chat_id = ?').run(chatId);
         this.db.prepare('DELETE FROM panel_files WHERE chat_id = ?').run(chatId);
+        this.db.prepare('DELETE FROM panel_cards WHERE chat_id = ?').run(chatId);
+        this.db.prepare('DELETE FROM panel_library WHERE chat_id = ?').run(chatId);
       })();
     }
     return this.emitPanel(chatId);
@@ -624,14 +657,14 @@ export class Documents {
    * Open a file of the chat's agent workspace in its pane (#303), or focus it and jump to `line`. `path` is already
    * checked against the workspace (WorkspaceFiles.resolve). Like artifacts, at most MAX_TABS files: the oldest go.
    */
-  openFile(chatId: string, path: string, by: string, line: number | null = null): PanelTab[] {
+  openFile(chatId: string, path: string, by: string, line: number | null = null, after = false): PanelTab[] {
     this.chat(chatId);
     const now = this.now(chatId);
     this.db
       .transaction(() => {
         const r = this.db.prepare('UPDATE panel_files SET focused_at = ?, line = ?, opened_by = ? WHERE chat_id = ? AND path = ?').run(now, line, by, chatId, path);
         if (r.changes) return;
-        this.db.prepare('INSERT INTO panel_files (chat_id, path, opened_by, opened_at, focused_at, line) VALUES (?, ?, ?, ?, ?, ?)').run(chatId, path, by, now, now, line);
+        this.db.prepare('INSERT INTO panel_files (chat_id, path, opened_by, opened_at, focused_at, line, pos) VALUES (?, ?, ?, ?, ?, ?, ?)').run(chatId, path, by, now, now, line, this.slot(chatId, after));
         const extra = this.db.prepare('SELECT path FROM panel_files WHERE chat_id = ? ORDER BY focused_at DESC, rowid DESC LIMIT -1 OFFSET ?').all(chatId, MAX_TABS) as { path: string }[];
         for (const e of extra) this.db.prepare('DELETE FROM panel_files WHERE chat_id = ? AND path = ?').run(chatId, e.path);
       })
@@ -671,7 +704,82 @@ export class Documents {
     return this.emitPanel(chatId);
   }
 
+  /**
+   * Open a task in a chat's pane (#505), or focus its tab. Like a document: `after` puts a new tab right after the
+   * active one. Only tasks: a chat is not a tab.
+   */
+  openTask(chatId: string, cardId: string, by: string, after = false): PanelTab[] {
+    this.chat(chatId);
+    if (this.kanban.get(cardId).board === 'direct') throw new InvalidError(`${cardId} is a chat, not a task`);
+    const now = this.now(chatId);
+    this.db
+      .transaction(() => {
+        const r = this.db.prepare('UPDATE panel_cards SET focused_at = ? WHERE chat_id = ? AND card_id = ?').run(now, chatId, cardId);
+        if (r.changes) return;
+        this.db.prepare('INSERT INTO panel_cards (chat_id, card_id, opened_by, opened_at, focused_at, pos) VALUES (?, ?, ?, ?, ?, ?)').run(chatId, cardId, by, now, now, this.slot(chatId, after));
+        const extra = this.db.prepare('SELECT card_id FROM panel_cards WHERE chat_id = ? ORDER BY focused_at DESC, rowid DESC LIMIT -1 OFFSET ?').all(chatId, MAX_TABS) as { card_id: string }[];
+        for (const e of extra) this.db.prepare('DELETE FROM panel_cards WHERE chat_id = ? AND card_id = ?').run(chatId, e.card_id);
+      })
+      .immediate();
+    return this.emitPanel(chatId);
+  }
+
+  closeTask(chatId: string, cardId: string): PanelTab[] {
+    this.chat(chatId);
+    const r = this.db.prepare('DELETE FROM panel_cards WHERE chat_id = ? AND card_id = ?').run(chatId, cardId);
+    if (!r.changes) throw new NotFoundError(`task ${cardId} is not open in chat ${chatId}`);
+    return this.emitPanel(chatId);
+  }
+
+  focusTask(chatId: string, cardId: string): PanelTab[] {
+    const r = this.db.prepare('UPDATE panel_cards SET focused_at = ? WHERE chat_id = ? AND card_id = ?').run(this.now(chatId), chatId, cardId);
+    if (!r.changes) throw new NotFoundError(`task ${cardId} is not open in chat ${chatId}`);
+    return this.emitPanel(chatId);
+  }
+
+  /** The project's Library as a tab (#505): one per chat, opened at the end of the strip or focused. */
+  openLibrary(chatId: string, by: string): PanelTab[] {
+    this.chat(chatId);
+    const now = this.now(chatId);
+    this.db
+      .transaction(() => {
+        const r = this.db.prepare('UPDATE panel_library SET focused_at = ? WHERE chat_id = ?').run(now, chatId);
+        if (!r.changes) this.db.prepare('INSERT INTO panel_library (chat_id, opened_by, opened_at, focused_at, pos) VALUES (?, ?, ?, ?, ?)').run(chatId, by, now, now, this.slot(chatId, false));
+      })
+      .immediate();
+    return this.emitPanel(chatId);
+  }
+
+  closeLibrary(chatId: string): PanelTab[] {
+    this.chat(chatId);
+    const r = this.db.prepare('DELETE FROM panel_library WHERE chat_id = ?').run(chatId);
+    if (!r.changes) throw new NotFoundError(`the Library is not open in chat ${chatId}`);
+    return this.emitPanel(chatId);
+  }
+
   /* ── internals ─────────────────────────────────────────────────────────── */
+
+  /** The tables holding a chat's tabs, each with a `pos` (#505). */
+  private static readonly TAB_TABLES = ['panel_tabs', 'panel_files', 'panel_cards', 'panel_library', 'browser_tabs'] as const;
+
+  /** The browser tab's position (browserChanged gives a new tab the end of the strip). */
+  private browserPos(chatId: string): number | null {
+    return (this.db.prepare('SELECT pos FROM browser_tabs WHERE chat_id = ?').get(chatId) as { pos: number | null } | undefined)?.pos ?? null;
+  }
+
+  /**
+   * The position of a new tab (inside the caller's transaction): the end of the strip, or right after the active tab
+   * (`after`), the tabs behind it moving one place on.
+   */
+  private slot(chatId: string, after: boolean): number {
+    const all = Documents.TAB_TABLES.map((t) => `SELECT pos, focused_at FROM ${t} WHERE chat_id = @chat`).join(' UNION ALL ');
+    const end = (this.db.prepare(`SELECT COALESCE(MAX(pos), 0) + 1 AS p FROM (${all})`).get({ chat: chatId }) as { p: number }).p;
+    if (!after) return end;
+    const active = this.db.prepare(`SELECT pos FROM (${all}) ORDER BY focused_at DESC LIMIT 1`).get({ chat: chatId }) as { pos: number | null } | undefined;
+    if (active?.pos == null) return end;
+    for (const t of Documents.TAB_TABLES) this.db.prepare(`UPDATE ${t} SET pos = pos + 1 WHERE chat_id = ? AND pos > ?`).run(chatId, active.pos);
+    return active.pos + 1;
+  }
 
   private chat(chatId: string): void {
     if (this.kanban.get(chatId).board !== 'direct') throw new ConflictError(`${chatId} is not a direct chat: panels belong to chats`);
@@ -681,7 +789,7 @@ export class Documents {
   private now(chatId: string): string {
     const now = new Date().toISOString();
     const last = (
-      this.db.prepare('SELECT MAX(m) AS m FROM (SELECT MAX(focused_at) AS m FROM panel_tabs WHERE chat_id = ? UNION ALL SELECT MAX(focused_at) FROM panel_files WHERE chat_id = ? UNION ALL SELECT focused_at FROM browser_tabs WHERE chat_id = ?)').get(chatId, chatId, chatId) as {
+      this.db.prepare('SELECT MAX(m) AS m FROM (SELECT MAX(focused_at) AS m FROM panel_tabs WHERE chat_id = ? UNION ALL SELECT MAX(focused_at) FROM panel_files WHERE chat_id = ? UNION ALL SELECT MAX(focused_at) FROM panel_cards WHERE chat_id = ? UNION ALL SELECT focused_at FROM panel_library WHERE chat_id = ? UNION ALL SELECT focused_at FROM browser_tabs WHERE chat_id = ?)').get(chatId, chatId, chatId, chatId, chatId) as {
         m: string | null;
       }
     ).m;

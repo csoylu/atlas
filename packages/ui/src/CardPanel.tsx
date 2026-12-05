@@ -163,6 +163,8 @@ export function CardPanel(props: {
   onShowDocs?(): void;
   /** The side panel is on screen: a header button hides it (⌘\ toggles). */
   onHideDocs?(): void;
+  /** Open the empty panel (#505): no tab yet. */
+  onOpenPanel?(): void;
   /** A quote chip in a message was clicked: open that document part in the panel. */
   onOpenRef?(ref: MessageRef): void;
   /** A pane passage's chip or card (#368): open its tab and light it. */
@@ -190,6 +192,11 @@ export function CardPanel(props: {
             <Icon.doc /> <span className="doc-reopen-l">Documents · </span>
             {props.hiddenDocs}
             {props.hiddenLive && <span className="wb-hdot" aria-hidden="true" />}
+          </button>
+        )}
+        {props.onOpenPanel && (
+          <button type="button" className="icon-btn doc-hide" onClick={props.onOpenPanel} aria-label="Open the panel" title="Open the panel (⌘\)">
+            <Icon.panel />
           </button>
         )}
         {props.onHideDocs && (

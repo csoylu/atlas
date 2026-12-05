@@ -720,8 +720,25 @@ export function createApi(deps: {
     res.json(documents.tabs(req.params.id));
   });
   app.post('/api/chats/:id/panel/open', (req, res) => {
-    const b = req.body as { docId?: unknown; section?: unknown };
-    res.json(documents.open(req.params.id, String(b.docId ?? ''), USER, typeof b.section === 'string' ? b.section : null));
+    const b = req.body as { docId?: unknown; section?: unknown; after?: unknown };
+    res.json(documents.open(req.params.id, String(b.docId ?? ''), USER, typeof b.section === 'string' ? b.section : null, b.after === true));
+  });
+  // Tasks and the Library as tabs of the chat's pane (#505). `after`: right after the active tab (a link inside a tab).
+  app.post('/api/chats/:id/panel/task/open', (req, res) => {
+    const b = req.body as { cardId?: unknown; after?: unknown };
+    res.json(documents.openTask(req.params.id, String(b.cardId ?? ''), USER, b.after === true));
+  });
+  app.post('/api/chats/:id/panel/task/close', (req, res) => {
+    res.json(documents.closeTask(req.params.id, String((req.body as { cardId?: unknown }).cardId ?? '')));
+  });
+  app.post('/api/chats/:id/panel/task/focus', (req, res) => {
+    res.json(documents.focusTask(req.params.id, String((req.body as { cardId?: unknown }).cardId ?? '')));
+  });
+  app.post('/api/chats/:id/panel/library/open', (req, res) => {
+    res.json(documents.openLibrary(req.params.id, USER));
+  });
+  app.post('/api/chats/:id/panel/library/close', (req, res) => {
+    res.json(documents.closeLibrary(req.params.id));
   });
   app.post('/api/chats/:id/panel/close', (req, res) => {
     const b = req.body as { docId?: unknown };
@@ -768,22 +785,23 @@ export function createApi(deps: {
     res.json(deps.files.write(req.params.id, SaveWsFile.parse(req.body)));
   });
   app.post('/api/chats/:id/panel/file/open', (req, res) => {
-    const b = req.body as { path?: unknown; line?: unknown };
+    const b = req.body as { path?: unknown; line?: unknown; after?: unknown };
     const { root } = deps.files.where(req.params.id);
     const { rel } = deps.files.resolve(root, String(b.path ?? ''));
     const line = typeof b.line === 'number' && Number.isInteger(b.line) && b.line > 0 ? b.line : null;
-    res.json(documents.openFile(req.params.id, rel, USER, line));
+    res.json(documents.openFile(req.params.id, rel, USER, line, b.after === true));
   });
   // A link in the chat to a file Atlas serves (#339, `/api/files/<root>/<path>`): its artifact, else the file in Files
   // when it is in the chat's workspace. Anything else is 404: the UI opens it outside the window.
   app.post('/api/chats/:id/panel/link', (req, res) => {
-    const url = (req.body as { url?: unknown }).url;
+    const { url, after: afterRaw } = req.body as { url?: unknown; after?: unknown };
+    const after = afterRaw === true;
     // Only its path matters: the UI's origin is whatever host Master reached the engine by.
     const base = 'http://atlas.invalid';
     const served = typeof url === 'string' && URL.canParse(url, base) ? servedFile(new URL(url, base).pathname, base) : null;
     if (!served) throw new InvalidError('give the address of a file Atlas serves: /api/files/<agent>/<path>');
     const doc = documents.byServed(served.root, served.path);
-    if (doc) return void res.json(documents.open(req.params.id, doc.id, USER));
+    if (doc) return void res.json(documents.open(req.params.id, doc.id, USER, null, after));
     const { root } = deps.files.where(req.params.id);
     let dir: string;
     try {
@@ -795,7 +813,7 @@ export function createApi(deps: {
     if (dir !== root) throw new NotFoundError(`${served.root}/${served.path} is not in this chat's workspace`);
     const { abs, rel } = deps.files.resolve(root, served.path);
     if (!statSync(abs).isFile()) throw new NotFoundError(`${served.path} is not a file`);
-    res.json(documents.openFile(req.params.id, rel, USER));
+    res.json(documents.openFile(req.params.id, rel, USER, null, after));
   });
   app.post('/api/chats/:id/panel/file/close', (req, res) => {
     res.json(documents.closeFile(req.params.id, String((req.body as { path?: unknown }).path ?? '')));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { activeTab, ADD_MAX, artifactChoices, byline, CHAT_MIN, diagramWidth, PANEL_MIN, panelBounds, panelKey, panelMode, panelWidth, parsePanelWidth, SCREEN_MIN, taskPanelMode } from './docPanel.ts';
-import type { Doc, PanelTab } from '@atlas/shared';
+import { activeTab, ADD_MAX, artifactChoices, byline, CHAT_MIN, diagramWidth, PANEL_MIN, panelBounds, panelKey, panelMode, panelWidth, parsePanelWidth, SCREEN_MIN, taskPanelMode, taskChoices, libraryRows, TASK_PICK_MAX } from './docPanel.ts';
+import type { Card, Doc, PanelTab } from '@atlas/shared';
 
 describe('side panel helpers', () => {
   it('chooses side by side, overlay or full screen by viewport width', () => {
@@ -95,5 +95,40 @@ describe('artifactChoices (#302, the + menu)', () => {
   it('lists at most ADD_MAX', () => {
     const many = Array.from({ length: ADD_MAX + 5 }, (_, i) => d('m' + i, 'Doc ' + i, `2026-11-${String(i % 28 + 1).padStart(2, '0')}`));
     expect(artifactChoices(many, 'atlas', new Set(), '')).toHaveLength(ADD_MAX);
+  });
+});
+
+describe('taskChoices (#505, the Task picker)', () => {
+  const c = (n: number | null, title: string, status: string, updatedAt: string, extra: Partial<Card> = {}) =>
+    ({ id: 'c' + n + title, number: n, title, status, updatedAt, board: n === null ? 'direct' : 'main', projectId: 'atlas', ...extra }) as unknown as Card;
+  const cards = [
+    c(1, 'Old done', 'done', '2026-11-01'),
+    c(2, 'Fresh ready', 'ready', '2026-12-04'),
+    c(3, 'Running early', 'running', '2026-11-02'),
+    c(4, 'Archived', 'archived', '2026-12-05'),
+    c(null, 'A chat', 'running', '2026-12-05'),
+    c(5, 'Other project', 'running', '2026-12-05', { projectId: 'datinel' }),
+  ];
+  it("lists the project's tasks, running first then latest changed; no chat, no archived", () => {
+    expect(taskChoices(cards, 'atlas', '').map((x) => x.number)).toEqual([3, 2, 1]);
+  });
+  it('finds by number or words of the title', () => {
+    expect(taskChoices(cards, 'atlas', '#2').map((x) => x.number)).toEqual([2]);
+    expect(taskChoices(cards, 'atlas', 'DONE old').map((x) => x.number)).toEqual([1]);
+  });
+  it('lists at most TASK_PICK_MAX', () => {
+    const many = Array.from({ length: TASK_PICK_MAX + 3 }, (_, i) => c(i + 10, 'T' + i, 'ready', '2026-12-01'));
+    expect(taskChoices(many, 'atlas', '')).toHaveLength(TASK_PICK_MAX);
+  });
+});
+
+describe('libraryRows (#505, the Library tab)', () => {
+  const d = (id: string, folderId: string | null, updatedAt: string, projectId = 'atlas') => ({ id, title: 'Doc ' + id, path: `docs/${id}.md`, folderId, updatedAt, projectId }) as unknown as Doc;
+  const docs = [d('a', null, '2026-11-01'), d('b', 'f1', '2026-12-01'), d('c', 'f1', '2026-11-15'), d('x', null, '2026-12-05', 'datinel')];
+  it("shows the project's artifacts of a folder, latest first, filtered by words", () => {
+    expect(libraryRows(docs, 'atlas', 'all', '').map((x) => x.id)).toEqual(['b', 'c', 'a']);
+    expect(libraryRows(docs, 'atlas', 'unfiled', '').map((x) => x.id)).toEqual(['a']);
+    expect(libraryRows(docs, 'atlas', 'f1', '').map((x) => x.id)).toEqual(['b', 'c']);
+    expect(libraryRows(docs, 'atlas', 'all', 'DOC c.md').map((x) => x.id)).toEqual(['c']);
   });
 });

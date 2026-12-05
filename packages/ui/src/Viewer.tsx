@@ -209,12 +209,27 @@ export function ArtifactViewer(props: {
       {lib ? (
         // The Library (redesign #270): one screen header (breadcrumb, title, project tag in App), these on its right.
         <HeaderActions>{controls}</HeaderActions>
+      ) : props.strip ? (
+        // A chat's pane (#505): row 1 is the pane (its tabs, launcher, Full size, ×), row 2 this artifact's own tools.
+        <>
+          <div className="sd-head">
+            {props.lead}
+            {props.strip}
+          </div>
+          <div className="sd-bar">
+            <span className="sd-by">
+              <AgentFace id={doc.updatedBy || doc.agentId} />
+              <span className="sd-path" title={doc.path}>
+                <span>{doc.path}</span>
+              </span>
+            </span>
+            {controls}
+          </div>
+        </>
       ) : (
         <div className="sd-head">
           {props.lead}
-          {props.strip ? (
-            props.strip
-          ) : props.tabs ? (
+          {props.tabs ? (
             <div className="sd-tabs" role="tablist" aria-label="Artifacts">
               {props.tabs.map((t) => (
                 <div key={t.doc.id} className={'sd-tab' + (t.doc.id === doc.id ? ' on' : '')}>
