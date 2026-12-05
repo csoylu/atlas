@@ -38,10 +38,11 @@ export interface BrowserTab {
 
 /**
  * One action of the agent on the page (#306), shown as a pulse on the spot and a caption (« paris clicked « Search » »).
- * `target` names what was acted on (an accessible name, a field's label, an address), never a typed value.
+ * `target` names what was acted on (an accessible name, a field's label, an address, an attached file's name), never a typed
+ * value.
  */
 export interface BrowserAction {
-  verb: 'opened' | 'clicked' | 'typed in' | 'pressed' | 'selected' | 'scrolled' | 'went back';
+  verb: 'opened' | 'clicked' | 'typed in' | 'pressed' | 'selected' | 'scrolled' | 'went back' | 'attached';
   target: string;
   /** The spot, in CSS px of the page's viewport (a click, the field typed in); null for actions without one. */
   point: { x: number; y: number } | null;
@@ -69,6 +70,7 @@ const TRIED: Record<BrowserAction['verb'], string> = {
   selected: 'select',
   scrolled: 'scroll',
   'went back': 'go back',
+  attached: 'attach',
 };
 
 /** How long after its last action the agent still counts as driving (live dot, accent edge, pane-button dot). */

@@ -1,5 +1,6 @@
+import { realpathSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type { ImageBlock } from '@atlas/shared';
 import type { ToolSpec } from './providers/types.ts';
@@ -51,11 +52,13 @@ const SPECS = {
     input: z.object({ image: z.boolean().default(false).describe('add a screenshot') }),
   },
   browser_act: {
-    description: 'Act on the page like a user, then return the new snapshot.',
+    description:
+      'Act on the page like a user, then return the new snapshot. upload: puts a file of your workspace in a file input (ref: the input, its label, or the button next to it, e.g. « Add photos »), instead of the file dialog no agent can drive.',
     input: z.object({
-      action: z.enum(['click', 'type', 'press', 'select', 'scroll', 'back']),
-      ref: z.number().int().positive().optional().describe('element from the snapshot (click, select; type: focus it first)'),
+      action: z.enum(['click', 'type', 'press', 'select', 'scroll', 'back', 'upload']),
+      ref: z.number().int().positive().optional().describe('element from the snapshot (click, select, upload; type: focus it first)'),
       text: z.string().max(10_000).optional().describe('type: the text; press: a key (Enter, Tab, Meta+a); select: option label or value; scroll: up or down'),
+      path: z.string().max(4000).optional().describe('upload: the file, in your workspace (no dotfiles; copy another agent\'s file into yours first)'),
     }),
   },
   browser_ask: {
@@ -126,9 +129,11 @@ async function call(name: keyof typeof SPECS, input: unknown, ctx: BrowserToolCo
   }
   if (name === 'browser_snapshot') return snapshot(ctx, (input as Input<'browser_snapshot'>).image, '');
   const o = input as Input<'browser_act'>;
+  // A file is checked before the page is touched: a refused path does nothing.
+  const file = o.action === 'upload' ? uploadable(ctx.workdir, o.path) : null;
   // What the pane shows is read first: after a click the element may be gone (a new page).
   const seen = await shown(ctx, o);
-  const done = await act(ctx, o);
+  const done = await act(ctx, o, file);
   browser.acted(chatId, seen);
   return snapshot(ctx, false, done ? done + '\n' : '', ACT_GRACE_MS);
 }
@@ -137,8 +142,8 @@ async function call(name: keyof typeof SPECS, input: unknown, ctx: BrowserToolCo
 async function tried(ctx: BrowserToolContext, name: 'browser_open' | 'browser_act', input: unknown): Promise<Omit<BrowserAction, 'at'>> {
   if (name === 'browser_open') return { verb: 'opened', target: shortUrl((input as Input<'browser_open'>).url), point: null, refused: true };
   const o = input as Input<'browser_act'>;
-  let target = o.action === 'press' ? (o.text ?? '') : '';
-  if (o.ref !== undefined && o.action !== 'press' && o.action !== 'back') {
+  let target = o.action === 'press' ? (o.text ?? '') : o.action === 'upload' ? basename(o.path ?? '') : '';
+  if (o.ref !== undefined && o.action !== 'press' && o.action !== 'back' && o.action !== 'upload') {
     // A read (no input) as Master's side: the agent's own calls are refused now. A page that can't answer: no name.
     const r = await untilAborted(ctx.browser.cdp(ctx.chatId, 'Accessibility.getPartialAXTree', { backendNodeId: o.ref, fetchRelatives: false }, 'master'), ctx.signal).then(
       (v) => v as { nodes: AxNode[] },
@@ -152,7 +157,35 @@ async function tried(ctx: BrowserToolContext, name: 'browser_open' | 'browser_ac
 /** « localhost:5173/tenders », for the caption. */
 const shortUrl = (url: string) => url.replace(/^https?:\/\//, '').replace(/\/$/, '');
 
-const VERB = { click: 'clicked', type: 'typed in', press: 'pressed', select: 'selected', scroll: 'scrolled', back: 'went back' } as const;
+const VERB = { click: 'clicked', type: 'typed in', press: 'pressed', select: 'selected', scroll: 'scrolled', back: 'went back', upload: 'attached' } as const;
+
+/**
+ * The file an upload may attach (#511): inside the agent's workspace, links resolved (a symlink out is refused), no
+ * dotfile or dot folder on the way (.env, .git/…, as /api/files), a regular file. Returns its real absolute path.
+ */
+export function uploadable(workdir: string, p: string | undefined): string {
+  if (!p) throw new Error('upload needs a path: a file in your workspace');
+  const outside = (root: string, full: string) => {
+    const rel = relative(root, full);
+    return rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel);
+  };
+  const hidden = (rel: string) => rel.split(/[\\/]/).some((s) => s.startsWith('.'));
+  const full = resolve(workdir, p);
+  if (outside(workdir, full)) throw new Error(`upload refused: ${p} is outside your workspace ${workdir}. Copy the file into your workspace first.`);
+  if (hidden(relative(workdir, full))) throw new Error(`upload refused: ${p} is a hidden file (a dotfile or in a dot folder): never uploaded.`);
+  let real: string;
+  try {
+    real = realpathSync(full);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`upload: no such file ${p} in your workspace`);
+    throw e;
+  }
+  const root = realpathSync(workdir);
+  if (outside(root, real)) throw new Error(`upload refused: ${p} links to ${real}, outside your workspace. Copy the file into your workspace first.`);
+  if (hidden(relative(root, real))) throw new Error(`upload refused: ${p} links to a hidden file (a dotfile or in a dot folder): never uploaded.`);
+  if (!statSync(real).isFile()) throw new Error(`upload: ${p} is not a file`);
+  return real;
+}
 
 /**
  * The pane shows the action (#306): a pulse on the element, a caption naming it (its accessible name; for a key, the
@@ -161,6 +194,14 @@ const VERB = { click: 'clicked', type: 'typed in', press: 'pressed', select: 'se
 async function shown(ctx: BrowserToolContext, o: Input<'browser_act'>): Promise<Omit<BrowserAction, 'at'>> {
   let target = o.action === 'press' ? (o.text ?? '') : '';
   let point: { x: number; y: number } | null = null;
+  if (o.action === 'upload') {
+    // The file's name, and the pulse on the element when it has a box (a file input is often hidden).
+    if (o.ref !== undefined) point = await center(ctx, o.ref).catch((e: unknown) => {
+      if (ctx.signal.aborted || e instanceof BrowserBusyError) throw e;
+      return null;
+    });
+    return { verb: VERB.upload, target: basename(o.path ?? ''), point };
+  }
   if (o.ref !== undefined && o.action !== 'back') {
     const ref = o.ref;
     await ctx.browser.settle(ctx.chatId, { signal: ctx.signal }); // the debugger attaches only after the first load
@@ -195,7 +236,7 @@ function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /** Does the action; returns a line to put above the snapshot, or ''. */
-async function act(ctx: BrowserToolContext, o: Input<'browser_act'>): Promise<string> {
+async function act(ctx: BrowserToolContext, o: Input<'browser_act'>, file: string | null): Promise<string> {
   await ctx.browser.settle(ctx.chatId, { signal: ctx.signal }); // the debugger attaches only after the first load
   const needRef = () => {
     if (o.ref === undefined) throw new Error(`${o.action} needs a ref from the snapshot`);
@@ -253,8 +294,40 @@ async function act(ctx: BrowserToolContext, o: Input<'browser_act'>): Promise<st
       await cdp(ctx, 'Page.navigateToHistoryEntry', { entryId: prev.id });
       return '';
     }
+    case 'upload': {
+      const ref = needRef();
+      const { object } = await onNode(ctx, ref, () => cdp<{ object: { objectId: string } }>(ctx, 'DOM.resolveNode', { backendNodeId: ref }));
+      const r = await cdp<{ result: { type: string; subtype?: string; value?: unknown; objectId?: string } }>(ctx, 'Runtime.callFunctionOn', {
+        objectId: object.objectId,
+        functionDeclaration: FILE_INPUT,
+        returnByValue: false,
+      });
+      if (r.result.type === 'string') throw new Error(String(r.result.value));
+      if (r.result.subtype !== 'node' || !r.result.objectId) throw new Error('upload: the page did not give back its file input');
+      await cdp(ctx, 'DOM.setFileInputFiles', { files: [file!], objectId: r.result.objectId });
+      const rel = relative(realpathSync(ctx.workdir), file!);
+      return `Attached ${rel} (${statSync(file!).size} bytes) to the file input. The page may take a moment to show it.`;
+    }
   }
 }
+
+/**
+ * The file input an upload fills (#511): the element itself, the input its label controls, or else the only file input
+ * near it (in it or in one of its 5 nearest ancestors), as sites put a hidden input next to their « Add photos » button.
+ * A string is the error.
+ */
+const FILE_INPUT = `function () {
+  const isFile = (e) => e instanceof HTMLInputElement && e.type === 'file';
+  if (isFile(this)) return this.disabled ? 'this file input is disabled' : this;
+  if (this instanceof HTMLLabelElement && isFile(this.control)) return this.control;
+  let el = this.nodeType === 1 ? this : this.parentElement;
+  for (let i = 0; el && i <= 5; i++, el = el.parentElement) {
+    const found = [...el.querySelectorAll('input[type=file]')].filter((x) => !x.disabled);
+    if (found.length === 1) return found[0];
+    if (found.length > 1) return 'several file inputs are near this element: give the ref of the input itself, or of its label';
+  }
+  return 'this element is not a file input, and no file input is near it: give the ref of the input, its label, or the button next to it';
+}`;
 
 const SELECT = `function (want) {
   if (!(this instanceof HTMLSelectElement)) return 'this element is not a select (a list box): click it instead';

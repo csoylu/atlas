@@ -1,3 +1,6 @@
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { actionCaption, type ContentBlock } from '@atlas/shared';
 import { launch } from '../test/kit/index.ts';
@@ -19,6 +22,7 @@ class FakeHost implements BrowserHost {
   sent: { method: string; params?: Record<string, unknown> }[] = [];
   url = '';
   value = '';
+  files: { files: string[]; objectId: string }[] = [];
   entries: { id: number; url: string; title: string }[] = [];
   private listeners = new Set<(e: HostEvent) => void>();
   open(t: HostTab) {
@@ -81,9 +85,18 @@ class FakeHost implements BrowserHost {
         if (params?.backendNodeId === 404) throw new Error('No node with given id found');
         return { quads: [[10, 20, 110, 20, 110, 60, 10, 60]] };
       case 'DOM.resolveNode':
-        return { object: { objectId: 'obj-9' } };
+        return { object: { objectId: `obj-${String(params?.backendNodeId)}` } };
       case 'Runtime.callFunctionOn':
+        // The upload's search for its file input (#511): ref 11 is the « Add photos » button next to a hidden input.
+        if (String(params?.functionDeclaration).includes('input[type=file]')) {
+          return params?.objectId === 'obj-11'
+            ? { result: { type: 'object', subtype: 'node', objectId: 'file-input' } }
+            : { result: { type: 'string', value: 'this element is not a file input, and no file input is near it' } };
+        }
         return { result: { value: null } };
+      case 'DOM.setFileInputFiles':
+        this.files.push(params as { files: string[]; objectId: string });
+        return {};
       case 'Input.insertText':
         this.value += String(params!.text);
         return {};
@@ -301,6 +314,71 @@ describe('browser tools (#298 S7)', () => {
     const again = await l.tool('browser_act', { action: 'click', ref: 5 });
     expect(again.output).not.toContain(HANDED_BACK);
     expect(l.host.sent.some((s) => s.method === 'Input.dispatchMouseEvent')).toBe(true);
+  });
+});
+
+describe('upload a workspace file to a file input (#511)', () => {
+  it('sets the file over CDP on the input the button sits next to; the pane names the file', async () => {
+    const l = await setup();
+    mkdirSync(join(l.workdir, 'media'), { recursive: true });
+    writeFileSync(join(l.workdir, 'media', 'clip.mp4'), 'fake video bytes');
+    await l.tool('browser_open', { url: 'http://localhost:3000/compose' });
+    l.host.signals = [];
+    const r = await l.tool('browser_act', { action: 'upload', ref: 11, path: 'media/clip.mp4' });
+    expect(r.isError).toBe(false);
+    expect(r.output.startsWith('Attached media/clip.mp4 (16 bytes) to the file input.')).toBe(true);
+    expect(r.output).toContain('URL: http://localhost:3000/compose');
+    expect(l.host.files).toEqual([{ files: [realpathSync(join(l.workdir, 'media', 'clip.mp4'))], objectId: 'file-input' }]);
+    expect(l.host.signals).toEqual([{ caption: 'atlas attached « clip.mp4 »', point: { x: 60, y: 40 } }]);
+    // An absolute path inside the workspace is fine too.
+    expect((await l.tool('browser_act', { action: 'upload', ref: 11, path: join(l.workdir, 'media', 'clip.mp4') })).isError).toBe(false);
+  });
+
+  it('refuses a path outside the workspace, a symlink out, a dotfile, a folder, no file; nothing reaches the page', async () => {
+    const l = await setup();
+    const out = join(tmpdir(), `atlas-511-${Date.now()}.png`);
+    writeFileSync(out, 'outside');
+    symlinkSync(out, join(l.workdir, 'link.png'));
+    writeFileSync(join(l.workdir, '.env'), 'X=1');
+    mkdirSync(join(l.workdir, '.git'), { recursive: true });
+    writeFileSync(join(l.workdir, '.git', 'a.png'), 'x');
+    symlinkSync(join(l.workdir, '.env'), join(l.workdir, 'env.png'));
+    mkdirSync(join(l.workdir, 'dir'), { recursive: true });
+    await l.tool('browser_open', { url: 'http://localhost:3000/compose' });
+    l.host.sent = [];
+    const up = (path?: string) => l.tool('browser_act', { action: 'upload', ref: 11, ...(path === undefined ? {} : { path }) });
+    expect((await up(out)).output).toMatch(/^upload refused: .* is outside your workspace .*Copy the file into your workspace first\.$/);
+    expect((await up('../other/x.png')).output).toMatch(/^upload refused: \.\.\/other\/x\.png is outside your workspace/);
+    expect((await up('link.png')).output).toMatch(/^upload refused: link\.png links to .*, outside your workspace/);
+    expect((await up('.env')).output).toBe('upload refused: .env is a hidden file (a dotfile or in a dot folder): never uploaded.');
+    expect((await up('.git/a.png')).output).toContain('is a hidden file');
+    expect((await up('env.png')).output).toBe('upload refused: env.png links to a hidden file (a dotfile or in a dot folder): never uploaded.');
+    expect((await up('dir')).output).toBe('upload: dir is not a file');
+    expect((await up('nope.png')).output).toBe('upload: no such file nope.png in your workspace');
+    expect((await up()).output).toBe('upload needs a path: a file in your workspace');
+    expect(l.host.sent).toEqual([]);
+    expect(l.host.files).toEqual([]);
+    rmSync(out);
+  });
+
+  it('an element that is not a file input, or no ref: a clear error, no file set', async () => {
+    const l = await setup();
+    writeFileSync(join(l.workdir, 'a.png'), 'png');
+    await l.tool('browser_open', { url: 'http://localhost:3000/compose' });
+    const r = await l.tool('browser_act', { action: 'upload', ref: 5, path: 'a.png' });
+    expect(r).toEqual({ output: 'this element is not a file input, and no file input is near it', isError: true });
+    expect((await l.tool('browser_act', { action: 'upload', path: 'a.png' })).output).toBe('upload needs a ref from the snapshot');
+    expect(l.host.files).toEqual([]);
+  });
+
+  it('refused while Master has the browser; the pane says what was tried', async () => {
+    const l = await setup();
+    writeFileSync(join(l.workdir, 'a.png'), 'png');
+    await l.tool('browser_open', { url: 'http://localhost:3000/compose' });
+    await l.call('POST', `/browser/tabs/${l.chat.id}/owner`, { owner: 'master' });
+    expect(await l.tool('browser_act', { action: 'upload', ref: 11, path: 'a.png' })).toEqual({ output: BUSY, isError: true });
+    expect(l.host.files).toEqual([]);
+    expect(actionCaption('atlas', l.engine.browser.get(l.chat.id)!.action!)).toBe('atlas tried to attach « a.png »: you have control');
   });
 });
 
