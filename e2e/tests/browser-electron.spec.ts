@@ -1,6 +1,6 @@
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import { build } from 'esbuild';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -42,6 +42,13 @@ async function site(): Promise<{ url: string; close(): Promise<void> }> {
       res.setHeader('content-type', 'text/html');
       return res.end(
         `<title>Quote</title><body style="margin:0;font:20px sans-serif"><p id=t style="position:fixed;left:10px;top:10px;margin:0">Plans start at nine euros</p><input id=i style="position:fixed;left:10px;top:100px;width:300px"><div id=ce contenteditable style="position:fixed;left:10px;top:160px;width:300px;height:30px;border:1px solid">edit</div><p id=n style="position:fixed;left:10px;top:220px;margin:0;user-select:none">Not selectable</p></body>`,
+      );
+    }
+    if (req.url?.startsWith('/upload')) {
+      // #511: X's shape, a hidden file input next to an « Add photos » button; the page shows what it got.
+      res.setHeader('content-type', 'text/html');
+      return res.end(
+        `<title>Upload</title><div><button id=add aria-label="Add photos" style="width:120px;height:40px">+</button><input type=file id=f accept="image/*,video/*" style="display:none" onchange="document.getElementById('got').textContent='got '+this.files[0].name+' '+this.files[0].size"></div><p id=got>nothing</p>`,
       );
     }
     if (req.url?.startsWith('/dl')) res.setHeader('content-disposition', 'attachment; filename="atlas.dmg"');
@@ -337,6 +344,23 @@ test('agent tools (S7): snapshot → click → type → Master takes control →
   expect(back.output.startsWith('Master handed back the browser; the page is now:\nPage: Site /tools')).toBe(true);
   expect(back.output).toContain('value="munih and Master"');
   expect((await tool('browser_snapshot', {})).output.startsWith('Page: ')).toBe(true);
+});
+
+test('#511: upload puts a workspace file in the hidden file input next to the button; the page reads it', async () => {
+  const chat = (await atlas.call<{ id: string }>('POST', '/agents/atlas/chats')).body;
+  const tool = (name: string, input: unknown) =>
+    app.evaluate((_e, [n, i, id]) => (globalThis as any).__atlas.tool(n, i, id), [name, input, chat.id] as const) as Promise<{ output: string; isError: boolean }>;
+  const workdir = join(dataDir, 'workspaces', 'atlas');
+  mkdirSync(join(workdir, 'media'), { recursive: true });
+  writeFileSync(join(workdir, 'media', 'shot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+  const snap = await tool('browser_open', { url: web.url + '/upload' });
+  const button = Number(snap.output.match(/- button "Add photos" \[ref=(\d+)\]/)?.[1]);
+  expect(button).toBeGreaterThan(0);
+  const r = await tool('browser_act', { action: 'upload', ref: button, path: 'media/shot.png' });
+  expect(r.isError).toBe(false);
+  expect(r.output).toContain('Attached media/shot.png (70 bytes) to the file input.');
+  expect(r.output).toContain('got shot.png 70');
+  expect((await tool('browser_act', { action: 'upload', ref: button, path: '../x.png' })).output).toMatch(/^upload refused/);
 });
 
 test('#368: Master’s selection on the page is read in Atlas’s world and drawn as Atlas’s pill; Q quotes it; Q in an input or a contenteditable is the page’s', async () => {
