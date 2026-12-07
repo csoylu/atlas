@@ -2,7 +2,8 @@ import { type MouseEvent, useEffect, useMemo, useState } from 'react';
 import { type Agent, type Card, type CreateWorkflow, type TriggerConfig, type Workflow, type WorkflowNode } from '@atlas/shared';
 import { api } from './api.ts';
 import { AgentFace } from './AgentFace.tsx';
-import { HeaderActions } from './ScreenHeader.tsx';
+import { HeaderActions, Icon } from './ScreenHeader.tsx';
+import { deleteWorkflow } from './workflowDelete.ts';
 import { effectiveFilter, inFilter, ProjectFilterButton, ProjTag, projectForNew, useProjectFilter, useProjects } from './projects.tsx';
 import type { MessageStream } from './useMessages.ts';
 import { WorkflowCanvas } from './WorkflowCanvas.tsx';
@@ -259,6 +260,12 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
       <span />
     </label>
   );
+  // #526: Delete sits next to Run now (in a phone row, next to the switch); the same confirm as the workflow's ⋯.
+  const del = (
+    <button className="icon-btn" title="Delete workflow" aria-label="Delete workflow" onClick={() => void deleteWorkflow(w, onError)}>
+      <Icon.trash />
+    </button>
+  );
   const alerts = (
     <>
       {failure && (
@@ -295,7 +302,10 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
         <span className="t" title={w.name}>
           {w.name}
         </span>
-        {toggle}
+        <span className="acts">
+          {toggle}
+          {del}
+        </span>
         <span className="m">
           <span title={run ? new Date(run.startedAt).toLocaleString() : undefined}>
             {t ? (t.kind === 'manual' ? 'By hand' : describeTrigger(t)) : 'no trigger'}
@@ -422,6 +432,7 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
             {toggle}
           </>
         )}
+        {del}
       </div>
     </div>
   );

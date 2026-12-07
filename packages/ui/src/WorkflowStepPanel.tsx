@@ -22,6 +22,7 @@ import {
 import { useProjects } from './projects.tsx';
 import { STATUS_LABEL } from './StatusIcon.tsx';
 import { api } from './api.ts';
+import { deleteWorkflow } from './workflowDelete.ts';
 import { WebhookFields } from './WorkflowWebhook.tsx';
 import {
   blankTrigger,
@@ -123,7 +124,7 @@ export function StepPanel(props: { n: WorkflowNode; g: Graph; w: Workflow; agent
             <span className="wf-sum">The trigger can't be deleted.</span>
             <button
               className="btn ghost danger"
-              onClick={() => confirm(`Delete workflow "${props.w.name}"? Its tasks stay.`) && api.deleteWorkflow(props.w.id).then(() => props.go('#/workflows'), props.onError)}
+              onClick={() => void deleteWorkflow(props.w, props.onError).then((ok) => ok && props.go('#/workflows'))}
             >
               Delete workflow
             </button>
