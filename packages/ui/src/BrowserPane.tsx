@@ -207,7 +207,7 @@ export function BrowserPane(props: {
     driver = (
       <span className="wb-driver">
         <span className="you">{tight ? 'You' : 'You have the browser'}</span>
-        {!tab.needs && <button type="button" className="btn small" title={`${agent} gets the page as it is now`} onClick={() => owner('agent')}>
+        {!tab.needs && !waiting && <button type="button" className="btn small" title={`${agent} gets the page as it is now`} onClick={() => owner('agent')}>
           {tight ? 'Hand back' : `Hand back to ${agent}`}
         </button>}
       </span>
