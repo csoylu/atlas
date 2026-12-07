@@ -281,6 +281,10 @@ export class ElectronBrowser implements BrowserHost {
     const tab = this.tabs.get(id);
     if (!tab) return;
     tab.owner = owner;
+    // #519: while the agent has it, the page keeps drawing and running off screen (its timers, animations and frames
+    // are not throttled, and it reads as visible): a task's tab is seldom on screen, and a page that waits for an
+    // animation frame (a popup closing) would never react to the agent's click there. Master's tab is throttled again.
+    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setBackgroundThrottling(owner !== 'agent');
     if (owner === 'master' && tab.overlayUntil) {
       tab.overlayUntil = 0; // Master drives: nothing over the page
       this.place();

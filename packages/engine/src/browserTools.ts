@@ -119,7 +119,10 @@ async function call(name: keyof typeof SPECS, input: unknown, ctx: BrowserToolCo
     // Master gets the input at once (the pane's banner says why); the agent waits for the hand-back.
     browser.ask(chatId, (input as Input<'browser_ask'>).why);
     browser.setOwner(chatId, 'master');
-    return { output: 'Master was asked and now has the browser. Stop here and wait (in a task: task_block needs_input saying what you asked); your next browser call after they hand it back gets the page as they left it.' };
+    return {
+      output:
+        'Master was asked and now has the browser: the page and your reason show in this chat or task (a task opens on its page). Stop here and wait (in a task: task_block needs_input saying what you asked); your next browser call after they hand it back gets the page as they left it.',
+    };
   }
   if (!tab?.url) throw new Error("No page is open in this chat's browser: browser_open a URL first.");
   if (back) {
@@ -460,7 +463,7 @@ export function renderAxTree(nodes: AxNode[]): string {
 }
 
 /** The page as the agent reads it: title, URL, the tab's error if any, the tree (cut if long), a screenshot on demand. */
-async function snapshot(ctx: BrowserToolContext, image: boolean, head: string, graceMs = 0): Promise<{ output: string; images?: ImageBlock[] }> {
+async function snapshot(ctx: BrowserToolContext & { waiting?: string | null }, image: boolean, head: string, graceMs = 0): Promise<{ output: string; images?: ImageBlock[] }> {
   const settled = await ctx.browser.settle(ctx.chatId, { graceMs, signal: ctx.signal });
   const tab = ctx.browser.get(ctx.chatId)!;
   const hist = await cdp<{ currentIndex: number; entries: { url: string; title: string }[] }>(ctx, 'Page.getNavigationHistory');
@@ -477,8 +480,14 @@ async function snapshot(ctx: BrowserToolContext, image: boolean, head: string, g
     tree.length > SNAPSHOT_CHARS ? headTail(tree, SNAPSHOT_CHARS, `snapshot cut (${tree.length} chars)`) : tree,
   ];
   if (!image) return { output: lines.join('\n') };
-  const { data } = await cdp<{ data: string }>(ctx, 'Page.captureScreenshot', { format: 'png' });
-  const bytes = Buffer.from(data, 'base64');
+  // The host's picture, not CDP's Page.captureScreenshot: that one waits for a frame, which a tab not on screen never
+  // draws (#519).
+  ctx.waiting = 'a picture of the page';
+  const shot = await untilAborted(ctx.browser.picture(ctx.chatId, 'agent'), ctx.signal);
+  ctx.waiting = null;
+  const m = /^data:image\/png;base64,(.*)$/.exec(shot.image);
+  if (!m) throw new Error('the picture of the page is not a png data: URL');
+  const bytes = Buffer.from(m[1]!, 'base64');
   await mkdir(join(ctx.workdir, 'screenshots'), { recursive: true });
   const file = join('screenshots', `browser-${new Date().toISOString().replace(/[:.]/g, '-')}.png`);
   await writeFile(join(ctx.workdir, file), bytes);
