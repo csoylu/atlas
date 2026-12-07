@@ -2,7 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 import { WORKFLOW_FAILING_EXITS, type RunWorkflow, type Agent, type Card, type Workflow, type WorkflowEdge, type WorkflowNode, type WorkflowNodeKind, type WorkflowRun, type WorkflowRunStep } from '@atlas/shared';
 import { api } from './api.ts';
 import { AgentFace } from './AgentFace.tsx';
-import { HeaderActions } from './ScreenHeader.tsx';
+import { HeaderActions, Icon } from './ScreenHeader.tsx';
+import { PopButton, PopItem } from './HeadMenu.tsx';
+import { deleteWorkflow } from './workflowDelete.ts';
 import type { MessageStream } from './useMessages.ts';
 import { useMedia } from './Inbox.tsx';
 import { KindIcon, StepPanel } from './WorkflowStepPanel.tsx';
@@ -313,6 +315,21 @@ export function WorkflowCanvas(props: {
         </button>
         {picking && runOn && <RunOnPicker kind={runOn} w={w} cards={props.cards} onRun={runNow} onClose={() => setPicking(false)} />}
       </span>
+      {/* #526: the workflow's ⋯, at the end of the one header row (the trigger's panel has it too). */}
+      <PopButton className="btn icon-only wf-more" title="Workflow menu: delete" ariaLabel="Workflow menu" width={200} label={<Icon.dots />}>
+        {(close) => (
+          <PopItem
+            danger
+            icon={<Icon.trash />}
+            onClick={() => {
+              close();
+              void deleteWorkflow(w, onError).then((ok) => ok && props.go('#/workflows'));
+            }}
+          >
+            Delete workflow
+          </PopItem>
+        )}
+      </PopButton>
     </HeaderActions>
   );
 

@@ -2776,7 +2776,8 @@ button.wfl-ghead:hover { color: var(--text); background: var(--hover); }
 .wf-row-cp .t { font-weight: var(--fw-medium); line-height: var(--lh-tight); color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-row-cp.past .t { color: var(--muted); }
 .wf-row-cp .m { grid-column: 1; display: flex; gap: 4px var(--s2); align-items: center; color: var(--faint); font-size: var(--fs-small); line-height: var(--lh-normal); min-width: 0; flex-wrap: wrap; }
-.wf-row-cp .sw { grid-row: 1 / span 2; grid-column: 2; align-self: center; margin-left: 0; }
+.wf-row-cp .acts { grid-row: 1 / span 2; grid-column: 2; align-self: center; display: flex; align-items: center; gap: var(--s2); }
+.wf-row-cp .sw { margin-left: 0; }
 .wf-row-cp .x { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; }
 .wf-row-cp:has(.wfl-alert.bad) { box-shadow: inset 3px 0 0 var(--negative); }
 .wf-row-cp:has(.wfl-alert.need) { box-shadow: inset 3px 0 0 var(--bk-dot); }
