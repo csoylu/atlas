@@ -1,6 +1,6 @@
 import { _electron as electron, expect, test, type ElectronApplication } from '@playwright/test';
 import { build } from 'esbuild';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -85,7 +85,9 @@ async function launch(dataDir: string) {
       const tab = (globalThis as any).__atlas.host.tabs.get(id);
       if (!tab) return null;
       const wc = tab.view.webContents;
-      return { url: wc.getURL() as string, visible: tab.view.getVisible() as boolean, text: wc.isLoading() ? null : ((await wc.executeJavaScript('document.body?.innerText ?? ""')) as string) };
+      const b = tab.view.getBounds();
+      // onScreen: laid over the window (#539: a tab off screen is laid outside it, sized, drawn while the agent drives)
+      return { url: wc.getURL() as string, visible: tab.view.getVisible() as boolean, onScreen: (tab.view.getVisible() as boolean) && b.x >= 0, size: [b.width, b.height] as number[], text: wc.isLoading() ? null : ((await wc.executeJavaScript('document.body?.innerText ?? ""')) as string) };
     }, chatId);
   return { app, call, view };
 }
@@ -401,6 +403,41 @@ test('agent tools (S7): snapshot → click → type → Master stops it (#525) �
   expect(back.isError).toBe(false);
   expect(back.output.startsWith('Page: Site /tools')).toBe(true);
   expect(back.output).toContain('value="munih and Master"');
+});
+
+test('#539: in a tab not on screen (never shown, then hidden), the agent’s click presses the button and its screenshot is a real png', async () => {
+  const chat = (await atlas.call<{ id: string }>('POST', '/agents/atlas/chats')).body;
+  const tool = (name: string, input: unknown) =>
+    app.evaluate((_e, [n, i, id]) => (globalThis as any).__atlas.tool(n, i, id), [name, input, chat.id] as const) as Promise<{ output: string; isError: boolean; images?: unknown[] }>;
+  const clicks = () => app.evaluate((_e, id) => (globalThis as any).__atlas.host.tabs.get(id).view.webContents.executeJavaScript('document.getElementById("b").dataset.n'), chat.id);
+  const shot = async () => {
+    const r = await tool('browser_snapshot', { image: true });
+    expect(r.isError, r.output).toBe(false);
+    const file = r.output.match(/Screenshot saved: (\S+)/)?.[1];
+    const bytes = readFileSync(join(dataDir, 'workspaces', 'atlas', file!));
+    expect(bytes.subarray(1, 4).toString()).toBe('PNG');
+    expect(bytes.length).toBeGreaterThan(1000);
+  };
+
+  const snap = await tool('browser_open', { url: web.url + '/hidden' });
+  expect(await atlas.view(chat.id)).toMatchObject({ onScreen: false, size: [1280, 800] });
+  const button = Number(snap.output.match(/- button "0" \[ref=(\d+)\]/)?.[1]);
+  expect(button).toBeGreaterThan(0);
+  expect((await tool('browser_act', { action: 'click', ref: button })).isError).toBe(false);
+  await expect.poll(clicks).toBe('1');
+  await shot();
+
+  // Shown in the pane, then the pane goes elsewhere: the tab, hidden again, still takes clicks and draws.
+  await atlas.call('PUT', '/browser/view', { chatId: chat.id, bounds: { x: 600, y: 80, width: 500, height: 600 } });
+  expect(await atlas.view(chat.id)).toMatchObject({ onScreen: true, size: [500, 600] });
+  expect((await tool('browser_act', { action: 'click', ref: button })).isError).toBe(false);
+  await expect.poll(clicks).toBe('2');
+  await shot();
+  await atlas.call('PUT', '/browser/view', { chatId: null });
+  expect(await atlas.view(chat.id)).toMatchObject({ onScreen: false, size: [500, 600] });
+  expect((await tool('browser_act', { action: 'click', ref: button })).isError).toBe(false);
+  await expect.poll(clicks).toBe('3');
+  await shot();
 });
 
 test('#511: upload puts a workspace file in the hidden file input next to the button; the page reads it', async () => {
