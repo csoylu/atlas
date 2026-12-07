@@ -207,13 +207,14 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     expect(await sandbox.probe()).toMatchObject({ ok: true });
     const child = spawnAgentCommand(
       { cwd: ws, env: { PATH: process.env.PATH }, sandbox: { sandbox, projectId: 'p', projectName: 'P', agentId: 'c', workspace: ws } },
-      `test -x '${CHROME_APP}' && echo visible; '${CHROME_APP}' --version; echo "exit=$?"`,
+      `test -f '${CHROME_APP}' && echo visible; test -x '${CHROME_APP}' || echo not-executable; '${CHROME_APP}' --version; echo "exit=$?"`,
     );
     let out = '';
     child.stdout!.on('data', (d) => (out += d));
     child.stderr!.on('data', (d) => (out += d));
     await new Promise((r) => child.on('close', r));
-    expect(out).toContain('visible');
+    expect(out).toContain('visible'); // the file is there (findChrome sees it: the screenshot suite skips by insideSeatbelt)
+    expect(out).toContain('not-executable'); // access(X_OK) follows the exec deny
     expect(out).toMatch(DENIED);
     expect(out).toContain('exit=126');
     expect(out).not.toMatch(/Google Chrome \d/);
