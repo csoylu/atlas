@@ -1,10 +1,11 @@
 // screenshot tool (#133) with a real headless Chrome against a real engine and the built UI. Slow project (starts
-// Chrome); skipped when Chrome is not installed or the UI is not built (`npm run build`).
+// Chrome); skipped when Chrome is not installed or the UI is not built (`npm run build`), and inside an agent's sandbox
+// (#522: Google Chrome.app crashes there and macOS shows Master « quit unexpectedly »; the sandbox refuses it anyway).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expectNoProcessLeft } from './kit/index.ts';
+import { expectNoProcessLeft, insideSeatbelt } from './kit/index.ts';
 import { readdirSync } from 'node:fs';
 import sharp from 'sharp';
 import { startEngine, type Engine } from '../src/index.ts';
@@ -14,12 +15,15 @@ import { runTool, type ToolContext } from '../src/tools.ts';
 import type { CommentAnchor, ImageBlock } from '@atlas/shared';
 
 const uiDir = resolve(import.meta.dirname, '../../ui/dist');
-let chrome = true;
-try {
-  findChrome();
-} catch {
-  chrome = false;
-}
+const found = () => {
+  try {
+    return !!findChrome();
+  } catch {
+    return false;
+  }
+};
+if (insideSeatbelt) console.warn('screenshot with Chrome: skipped inside the agent sandbox (#522); it runs on CI and in your own shell');
+const chrome = !insideSeatbelt && found();
 const ready = chrome && existsSync(join(uiDir, 'index.html'));
 
 describe.skipIf(!ready)('screenshot with Chrome', () => {

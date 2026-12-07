@@ -100,6 +100,17 @@ describe('sandbox (#298 S1, S2)', () => {
     expect(seatbeltProfile({ home: '/h', dataDir: '/d', workspace: '/w"x', private: '/p', enginePort: null, path: '' })).toContain('(subpath "/w\\"x")');
   });
 
+  it('Google Chrome.app (#522): never started by an agent command, its channels and helpers too; nothing else of /Applications', () => {
+    const p = seatbeltProfile({ home: '/h', dataDir: '/d', workspace: '/w', private: '/p', enginePort: null, path: '' });
+    const rule = '(deny process-exec (regex #"^/Applications/Google Chrome( [A-Za-z]+)?\\.app/"))';
+    expect(p).toContain(rule);
+    const re = new RegExp(rule.match(/#"(.*)"\)\)$/)![1]!);
+    for (const path of ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary', '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper'])
+      expect(re.test(path), path).toBe(true);
+    for (const path of ['/Users/u/Library/Caches/ms-playwright/chromium_headless_shell-1200/chrome-mac/headless_shell', '/Applications/Safari.app/Contents/MacOS/Safari', '/Applications/Google Chromebook.app/x'])
+      expect(re.test(path), path).toBe(false);
+  });
+
   it('other processes (#322): no procargs sysctl, process info and signals only inside the same sandbox, no sysmond (pgrep)', () => {
     const p = seatbeltProfile({ home: '/h', dataDir: '/d', workspace: '/w', private: '/p', enginePort: null, path: '' });
     const at = (rule: string) => {

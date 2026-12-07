@@ -14,6 +14,12 @@ const cannotRun = (file: string, args: string[]) => !!spawnSync(file, args, { st
 export const psBlocked = cannotRun('ps', ['-p', String(process.pid)]);
 /** `osascript` is refused: the app swap falls back to two renames. */
 export const osascriptBlocked = process.platform === 'darwin' && cannotRun('/usr/bin/osascript', ['-e', '1']);
+/**
+ * These tests run inside an agent's Seatbelt sandbox (#522): a nested sandbox-exec is refused there (« sandbox_apply:
+ * Operation not permitted »), on a Mac's own shell and on CI it runs. Google Chrome.app started in the sandbox crashes and
+ * macOS shows Master « Google Chrome quit unexpectedly »: a test that starts Chrome.app skips here.
+ */
+export const insideSeatbelt = process.platform === 'darwin' && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], { stdio: 'ignore' }).status !== 0;
 /** The shared /tmp is not writable (or absent). */
 export const sharedTmpBlocked = (() => {
   try {

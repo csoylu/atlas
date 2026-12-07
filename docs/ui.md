@@ -48,7 +48,8 @@ messages or the composer, the modal or panel off-screen, uncaught page errors, a
   fixture page that opens an update in the Inbox gets a fake 204 for « mark read » (listed under refused writes).
 - **It runs inside the agent sandbox** (#314). The browser is Playwright's `chrome-headless-shell --no-sandbox`
   (`scripts/ui-check/tooling.mjs` finds it in `~/Library/Caches/ms-playwright` and installs it once when missing;
-  `ATLAS_CHROME=<binary>` overrides, e.g. Chrome.app on Master's Mac). The engine is `scripts/ui-check/engine.ts`: a real
+  `ATLAS_CHROME=<binary>` overrides, e.g. Chrome.app on Master's Mac, outside the sandbox only: the sandbox refuses
+  Chrome.app, #522). The engine is `scripts/ui-check/engine.ts`: a real
   engine (no dispatch, no model, no GitHub) on a seeded database in `$TMPDIR`, removed when the run ends. `--port N`
   checks an engine you started instead (outside the sandbox: a copy of the live data on Master's Mac).
 - **Seeded vs live data.** The seed has 4 agents, one chat of ~30 mixed messages (prose, list, table, code, a long unbroken
