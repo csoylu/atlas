@@ -196,6 +196,29 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     await eventually(() => expect(count()).toBe(0), { timeout: 20_000, what: 'every sleep gone after the kill' });
   }, 60_000);
 
+  // #522: Google Chrome.app started in the sandbox crashed, and macOS showed Master « Google Chrome quit unexpectedly ».
+  // Its binary stays visible; starting it is refused before it runs (the CI runner has Chrome.app; elsewhere it skips).
+  const CHROME_APP = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  it.skipIf(!mac || !existsSync(CHROME_APP))('Google Chrome.app is refused at exec: it never starts, so it cannot crash (#522)', async () => {
+    const dataDir = dataDirUnderHome();
+    const ws = join(dataDir, 'workspaces', 'c');
+    mkdirSync(ws, { recursive: true });
+    const sandbox = new Sandbox({ enabled: true, dataDir, enginePort: () => null });
+    expect(await sandbox.probe()).toMatchObject({ ok: true });
+    const child = spawnAgentCommand(
+      { cwd: ws, env: { PATH: process.env.PATH }, sandbox: { sandbox, projectId: 'p', projectName: 'P', agentId: 'c', workspace: ws } },
+      `test -x '${CHROME_APP}' && echo visible; '${CHROME_APP}' --version; echo "exit=$?"`,
+    );
+    let out = '';
+    child.stdout!.on('data', (d) => (out += d));
+    child.stderr!.on('data', (d) => (out += d));
+    await new Promise((r) => child.on('close', r));
+    expect(out).toContain('visible');
+    expect(out).toMatch(DENIED);
+    expect(out).toContain('exit=126');
+    expect(out).not.toMatch(/Google Chrome \d/);
+  }, 30_000);
+
   /**
    * #322: another command's env (granted secrets, the proxy token) and argv. A reads B's node and an unsandboxed node
    * through the raw sysctl kern.procargs2 (what `ps` would show), lists them with pgrep and signals them: all refused.

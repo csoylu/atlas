@@ -32,7 +32,9 @@ works inside it; what it takes away is listed here.
   `~/Library/Caches/ms-playwright`, Homebrew), `~/.gitconfig` (name and email). **Writable:** your workspace and your
   private `$TMPDIR`. `HOME` is your workspace: npm, git and gh keep their caches and config there.
 - **Not there:** the Atlas data dir (`atlas.db`, other agents' workspaces), your real home (`~/.ssh`, `~/.config/gh`,
-  keychains), the shared `/tmp`, the live engine's port, Docker, `open`, `osascript`, `launchctl`, Google Chrome.app, ssh.
+  keychains), the shared `/tmp`, the live engine's port, Docker, `open`, `osascript`, `launchctl`, ssh. **Google Chrome.app**
+  (and its Beta/Dev/Canary): its files are visible, but starting it is refused (« Operation not permitted », exit 126):
+  started in the sandbox it crashed and macOS showed Master « Google Chrome quit unexpectedly » (#522).
   Use `$TMPDIR`, never a literal `/tmp/…`. Ask the engine through your tools, not `curl /api`.
   **Quote `"$TMPDIR"` and `"$HOME"`**: both sit under `Application Support`, a path with a space. Tests that pass a
   path to a shell command or parse it from output quote it too (#314).
@@ -54,10 +56,12 @@ works inside it; what it takes away is listed here.
   a background `shell` and use `shell_output` / `shell_kill`. You cannot tell whether another agent runs a ui-check: see
   « One ui-check at a time » in `docs/ui.md`.
 - **Browser:** `chrome-headless-shell --no-sandbox` from Playwright's cache (`npx playwright install
-  chromium-headless-shell` when missing; `scripts/ui-check/tooling.mjs` does it for you). `ATLAS_CHROME` overrides.
+  chromium-headless-shell` when missing; `scripts/ui-check/tooling.mjs` does it for you). `ATLAS_CHROME` overrides
+  (never with Chrome.app here: refused, see above).
 - **Tests inside the sandbox:** `npm run typecheck && npm test` pass (a few tests skip by name where the sandbox refuses `ps`/`pgrep`,
   `osascript` or a long unix-socket path; CI and your own shell run them). `test:full`'s slow suites that need the host
-  (real Chrome, voice models) skip or fail there, by design.
+  (real Chrome, voice models) skip or fail there, by design. The real-Chrome screenshot suite skips itself inside the
+  sandbox (`insideSeatbelt`, test kit) and runs on CI.
 - **Check a command as an agent runs it:** `node --import tsx scripts/test/sandbox-run.ts <clone> -- '<command>'` (the real
   profile on a copy of the clone, GH_TOKEN passed through from your environment).
 - **Master only** (need a real window, a screen or `/Applications`): `npm run desktop`, `orb-check`, `install:mac`.

@@ -145,6 +145,10 @@ export function seatbeltProfile(i: ProfileInput): string {
     '(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.security.agent") (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.coreservices.quarantine-resolver"))',
     '(deny appleevent-send)',
     '(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))',
+    // Google Chrome.app (#522): its binary is readable, but started in here it crashes, and macOS shows Master « Google
+    // Chrome quit unexpectedly » on top of everything. Refused at exec instead (Beta, Dev, Canary and its helpers too);
+    // agents use Playwright's chrome-headless-shell (docs/ui.md).
+    '(deny process-exec (regex #"^/Applications/Google Chrome( [A-Za-z]+)?\\.app/"))',
     // Other processes (#322): their argv and env (granted secrets, the proxy token) are readable through the raw
     // sysctl kern.procargs2 even when `ps` is denied; only the sysctl deny and process-info together close it. pgrep
     // asks sysmond instead (no pgrep/pkill at all in the sandbox), and signals stay inside the command's own tree.
