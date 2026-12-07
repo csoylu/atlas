@@ -1,3 +1,4 @@
+import { USER, parseExchangePrefix, parseExchangeReply } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { NotFoundError, type Kanban } from './kanban.ts';
@@ -54,8 +55,8 @@ export class ChatReads {
   }
 
   /**
-   * A run ended (inside its transaction): if it was a direct chat's run and its last message is the agent's reply,
-   * that is a final reply. Read at once when a window has the chat on screen; else unread. Returns the event to send
+   * A run ended (inside its transaction): if it was a direct chat's run and its last message is the agent's reply to
+   * Master, that is a final reply (an answer to another agent's message is not, #527: forMaster). Read at once when a window has the chat on screen; else unread. Returns the event to send
    * after the commit (the desktop notification), or null.
    */
   replied(cardId: string, agentId: string): { type: 'chat.replied'; chatId: string; agentId: string; projectId: string; seq: number; text: string } | null {
@@ -70,7 +71,7 @@ export class ChatReads {
     const text = (JSON.parse(last.content) as { type: string; text?: string }[])
       .flatMap((b) => (b.type === 'text' && b.text?.trim() ? [b.text.trim()] : []))
       .join('\n');
-    if (!text) return null;
+    if (!text || !this.forMaster(card.conversation_id, last.seq)) return null;
     const viewed = this.viewed(card.id);
     this.db
       .prepare(
@@ -80,6 +81,29 @@ export class ChatReads {
       .run(card.id, last.seq, viewed ? last.seq : 0);
     if (viewed) return null;
     return { type: 'chat.replied', chatId: card.id, agentId, projectId: card.project_id, seq: last.seq, text: preview(text) };
+  }
+
+  /**
+   * Whether the turn a reply ends answers Master (#527). The turn: the messages since the agent's previous final reply
+   * (an assistant message with no tool call), tool results aside. A message Master typed in it: yes. Else, a message
+   * from another agent (agent_message, task_message) or the answer to one (the note in the sender's chat): no, that
+   * reply goes to the agent. Anything else (a background process that ended, a system note): yes, as before.
+   */
+  private forMaster(conversationId: string, replySeq: number): boolean {
+    const rows = this.db
+      .prepare('SELECT role, author, content FROM messages WHERE conversation_id = ? AND seq < ? AND rewind_id IS NULL ORDER BY seq DESC')
+      .iterate(conversationId, replySeq) as IterableIterator<{ role: string; author: string; content: string }>;
+    let fromAgent = false;
+    for (const m of rows) {
+      const blocks = JSON.parse(m.content) as { type: string; text?: string }[];
+      if (m.role === 'assistant') {
+        if (blocks.some((b) => b.type === 'tool_use')) continue;
+        break;
+      }
+      if (m.author === USER) return true;
+      if (blocks.some((b) => b.type === 'text' && b.text && (parseExchangePrefix(b.text) || parseExchangeReply(b.text)))) fromAgent = true;
+    }
+    return !fromAgent;
   }
 
   /** Chats with an unread reply, in active projects (the sidebar's chats): the Dock count. */
