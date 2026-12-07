@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -98,9 +98,11 @@ class FakeHost implements BrowserHost {
   }
   /** Pictures taken by the host (#519: the agent's screenshot, drawn even for a tab not on screen). */
   captured = 0;
+  /** #539: what an Electron view that draws nothing gave (an empty image). */
+  emptyPicture = false;
   async capture() {
     this.captured++;
-    return { image: 'data:image/png;base64,' + PNG, width: 800, height: 600, scroll: { x: 0, y: 0 } };
+    return { image: 'data:image/png;base64,' + (this.emptyPicture ? '' : PNG), width: 800, height: 600, scroll: { x: 0, y: 0 } };
   }
   /** What the pane showed over the page (#306): the caption and the pulse's spot. */
   signals: { caption: string; point: { x: number; y: number } | null }[] = [];
@@ -413,6 +415,16 @@ describe('browser tools (#298 S7)', () => {
     // Taken by the host (capturePage draws a hidden view), never CDP's Page.captureScreenshot (#519).
     expect(l.host.captured).toBe(1);
     expect(l.host.sent.map((s) => s.method)).not.toContain('Page.captureScreenshot');
+  });
+
+  it('#539: an empty picture fails loudly, and no 0-byte file is saved', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:3000/' });
+    l.host.emptyPicture = true;
+    const r = await l.tool('browser_snapshot', { image: true });
+    expect(r.isError).toBe(true);
+    expect(r.output).toMatch(/^The browser gave an empty picture of the page/);
+    expect(existsSync(join(l.workdir, 'screenshots')) ? readdirSync(join(l.workdir, 'screenshots')) : []).toEqual([]);
   });
 });
 

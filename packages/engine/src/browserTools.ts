@@ -575,6 +575,8 @@ async function snapshot(ctx: BrowserToolContext & { waiting?: string | null }, i
   const m = /^data:image\/png;base64,(.*)$/.exec(shot.image);
   if (!m) throw new Error('the picture of the page is not a png data: URL');
   const bytes = Buffer.from(m[1]!, 'base64');
+  // #539: an empty picture fails here, never a 0-byte file.
+  if (!bytes.length) throw new Error('The browser gave an empty picture of the page (the page is not drawing): nothing saved. Try browser_act reload, or show the tab in the pane.');
   await mkdir(join(ctx.workdir, 'screenshots'), { recursive: true });
   const file = join('screenshots', `browser-${new Date().toISOString().replace(/[:.]/g, '-')}.png`);
   await writeFile(join(ctx.workdir, file), bytes);

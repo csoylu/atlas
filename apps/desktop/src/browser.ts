@@ -125,6 +125,14 @@ const GESTURE_MS = 1000;
 /** The only schemes a page may hand to the system, after Master's gesture (§3.2: mail and phone links). */
 export const EXTERNAL_SCHEMES = ['mailto:', 'tel:'];
 
+/**
+ * The size of a tab no pane has shown yet (#539), in window px. A view never sized is 0×0: its page lays out in no
+ * viewport (an agent's click lands outside it, on nothing) and `capturePage` gives an empty picture.
+ */
+const DEFAULT_SIZE = { width: 1280, height: 800 };
+/** Where a tab the agent drives off screen is laid: drawn and laid out like one on screen, outside the window. */
+const OFF_SCREEN = -20_000;
+
 export class ElectronBrowser implements BrowserHost {
   private tabs = new Map<string, Tab>();
   private listeners = new Set<(e: BrowserHostEvent) => void>();
@@ -136,6 +144,8 @@ export class ElectronBrowser implements BrowserHost {
   private pillView: WebContentsView | null = null;
   private pillAt: { id: string; x: number; y: number; size: [number, number] } | null = null;
   private bounds: { x: number; y: number; width: number; height: number } | null = null;
+  /** The page's size the last time the pane showed one (window px): a tab off screen keeps it (#539). */
+  private size = { width: DEFAULT_SIZE.width, height: DEFAULT_SIZE.height };
 
   /**
    * `window()`: the Atlas window now (it can be closed and made again on macOS). `openExternal`: the system's opener
@@ -300,6 +310,7 @@ export class ElectronBrowser implements BrowserHost {
     // are not throttled, and it reads as visible): a task's tab is seldom on screen, and a page that waits for an
     // animation frame (a popup closing) would never react to the agent's click there. Master's tab is throttled again.
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setBackgroundThrottling(driver !== 'agent');
+    this.place(); // #539: a tab the agent drives keeps drawing off screen; Master's is hidden again
     // A dialog the agent left open: Master drives now, they see it (Electron's own box) and answer it.
     if (driver === 'master' && tab.dialog) {
       const d = tab.dialog;
@@ -325,7 +336,13 @@ export class ElectronBrowser implements BrowserHost {
 
   async capture(id: string): Promise<BrowserShot> {
     const tab = this.need(id);
+    if (tab.view.webContents.isDestroyed()) throw new Error('The page is gone (its view was closed): open it again.');
     const img = await tab.view.webContents.capturePage();
+    // #539: never an empty file for a picture. A view that draws nothing (no size, not composited) gives an empty image.
+    if (img.isEmpty() || img.getSize().width === 0 || img.getSize().height === 0) {
+      const b = tab.view.getBounds();
+      throw new Error(`The browser gave an empty picture of the page (its view is ${b.width}×${b.height}, ${tab.view.getVisible() ? 'drawn' : 'hidden'}): the page is not drawing. Try browser_act reload, or show the tab in the pane.`);
+    }
     // Where the page is scrolled (#504): marks made on an earlier picture are moved by the difference on this one.
     const at = (await tab.view.webContents.executeJavaScript('[scrollX, scrollY]')) as [number, number];
     const zoom = this.window()?.webContents.getZoomFactor() ?? 1;
@@ -376,6 +393,7 @@ export class ElectronBrowser implements BrowserHost {
     // WebRTC: no UDP that skips the proxy (STUN would reach the internet directly, past the workspace's level).
     view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     view.setVisible(false);
+    view.setBounds({ x: OFF_SCREEN, y: 0, ...this.size }); // #539: a real viewport from the start, never 0×0
     const tab: Tab = { id: t.id, view, partition: t.partition, proxyKey, driver: 'master', agentInput: 0, attached: false, gestureAt: 0, overlay: null, overlayUntil: 0, overlayTimer: null, sel: null, typing: false, selRead: 0, dialog: null };
     this.tabs.set(t.id, tab);
     this.wire(tab, view.webContents);
@@ -627,21 +645,32 @@ export class ElectronBrowser implements BrowserHost {
     await tab.view.webContents.loadURL(url).catch(() => undefined);
   }
 
-  /** Every view hidden but the one on screen, laid over the pane at the page's zoom. */
+  /**
+   * The tab on screen laid over the pane at the page's zoom; every other one keeps the pane's last size (#539: a page
+   * with no size has no viewport). A tab the agent drives off screen stays drawn, laid outside the window (nobody
+   * sees or clicks it there): a hidden view stops compositing, so its clicks found no target and its picture was
+   * empty. Master's other tabs are hidden.
+   */
   private place(): void {
     const win = this.window();
     if (!win || win.isDestroyed()) return;
     const zoom = win.webContents.getZoomFactor();
+    const shown = this.onScreen && this.bounds && this.bounds.width > 0 && this.bounds.height > 0 ? this.bounds : null;
+    if (shown) this.size = { width: Math.round(shown.width * zoom), height: Math.round(shown.height * zoom) };
     for (const tab of [...this.tabs.values()]) {
       if (tab.view.webContents.isDestroyed()) {
         this.tabs.delete(tab.id); // went with a closed window: the engine makes it again at the next show
         continue;
       }
       if (!win.contentView.children.includes(tab.view)) win.contentView.addChildView(tab.view);
-      const on = tab.id === this.onScreen && !!this.bounds && this.bounds.width > 0 && this.bounds.height > 0;
-      const bounds = on ? { x: Math.round(this.bounds!.x * zoom), y: Math.round(this.bounds!.y * zoom), width: Math.round(this.bounds!.width * zoom), height: Math.round(this.bounds!.height * zoom) } : null;
-      if (bounds) tab.view.setBounds(bounds);
-      tab.view.setVisible(on);
+      const bounds = shown && tab.id === this.onScreen ? { x: Math.round(shown.x * zoom), y: Math.round(shown.y * zoom), ...this.size } : null;
+      if (bounds) {
+        tab.view.setBounds(bounds);
+        tab.view.setVisible(true);
+      } else {
+        tab.view.setBounds({ x: OFF_SCREEN, y: 0, ...this.size });
+        tab.view.setVisible(tab.driver === 'agent');
+      }
       const o = tab.overlay;
       if (o && !o.webContents.isDestroyed()) {
         const over = !!bounds && tab.driver === 'agent' && Date.now() < tab.overlayUntil;
