@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { ImageBlock } from '@atlas/shared';
 import type { ToolSpec } from './providers/types.ts';
 import type { BrowserAction } from '@atlas/shared';
-import { BrowserBusyError, type Browser } from './browser.ts';
+import { BrowserBusyError, type Browser, type BrowserDialog } from './browser.ts';
 import { describeImage, imageLine } from './images.ts';
 import { specsOf } from './toolSpec.ts';
 import { headTail } from './web.ts';
@@ -19,6 +19,12 @@ import { headTail } from './web.ts';
  * Input owner: while Master has the browser, every call answers « Master is using the browser » at once. The first
  * call after Master hands it back starts with « Master handed back the browser » and the page as Master left it; an
  * action is not done then (its ref came from a page Master may have changed).
+ *
+ * Dialogs (#520): a page's alert, confirm or prompt is never drawn on an agent's tab; it waits for the agent. A
+ * snapshot shows it (« Dialog (confirm): … »), `browser_act dialog` answers it, and a call waiting on the page when one
+ * opens stops at once and says so (a blocked page answers no CDP command). A page that asks to stay (beforeunload) is
+ * left anyway when the agent navigates, and the result says so. A stuck page: `browser_act reload`, then the view is
+ * made again. Master is asked only for what needs them (a sign-in, a captcha, a payment).
  */
 
 export interface BrowserToolContext {
@@ -31,15 +37,32 @@ export interface BrowserToolContext {
   redact?: (text: string) => string;
 }
 
-/** What the agent reads when a call hit the bound: what it waited for and what to do next. */
-export const timedOut = (ms: number, waiting: string | null) =>
-  `The browser did not answer within ${ms / 1000} s${waiting ? ` (waiting for ${waiting})` : ''}: the page may have a dialog open (alert, confirm), be frozen, or not be drawing. The action may or may not have happened. Take a browser_snapshot, or browser_open the page again; if it still does not answer, browser_ask Master to look at the page.`;
+/** « confirm: « Leave this page? » », a dialog as results name it. */
+const dialogText = (d: BrowserDialog, hide: (t: string) => string = (t) => t) => {
+  const m = hide(d.message.replace(/\s+/g, ' ').trim());
+  return `${d.type}: « ${m.length > 300 ? m.slice(0, 299) + '…' : m} »`;
+};
+const ANSWER_IT = 'Answer it with browser_act dialog (answer: accept or dismiss; a prompt: text is the answer).';
+
+/** What the agent reads when a call hit the bound: what it waited for, an open dialog, and how to recover itself. */
+export const timedOut = (ms: number, waiting: string | null, dialog: BrowserDialog | null = null) =>
+  `The browser did not answer within ${ms / 1000} s${waiting ? ` (waiting for ${waiting})` : ''}. ` +
+  (dialog ? `A dialog is open on the page (${dialogText(dialog)}): the page takes nothing until it is answered. ${ANSWER_IT} ` : 'The page may be frozen or not drawing. ') +
+  'The action may or may not have happened. Recover first: browser_snapshot (it shows an open dialog), browser_act press Escape (a popup of the page itself), browser_act reload (a stuck page; its view is made again if it still does not answer). browser_ask Master only for what needs them: a sign-in, a captcha, a payment.';
+
+/** A page call stopped because a dialog opened on the page (#520). */
+class DialogOpened extends Error {
+  constructor() {
+    super('a dialog opened on the page');
+  }
+}
 
 /** A snapshot longer than this is cut in the middle. */
 export const SNAPSHOT_CHARS = 20_000;
 /** A click's navigation starts a moment after the click: the snapshot waits this long before reading the page. */
 const ACT_GRACE_MS = 300;
-export const BUSY = 'Master is using the browser. Your next browser call after they hand it back gets the page as they left it.';
+export const BUSY =
+  'Master is using the browser: they took control of this tab, nothing was done. Your next browser call after they hand it back gets the page as they left it. If you stop to wait, say so in your question with where to click: « You have this task’s browser: click Hand back at the top of its browser tab when you are done. »';
 export const HANDED_BACK = 'Master handed back the browser; the page is now:';
 
 const SPECS = {
@@ -53,11 +76,12 @@ const SPECS = {
   },
   browser_act: {
     description:
-      'Act on the page like a user, then return the new snapshot. upload: puts a file of your workspace in a file input (ref: the input, its label, or the button next to it, e.g. « Add photos »), instead of the file dialog no agent can drive.',
+      'Act on the page like a user, then return the new snapshot. upload: puts a file of your workspace in a file input (ref: the input, its label, or the button next to it, e.g. « Add photos »), instead of the file dialog no agent can drive. dialog: answers the alert, confirm or prompt the snapshot shows. reload: a stuck page (made again if it still does not answer).',
     input: z.object({
-      action: z.enum(['click', 'type', 'press', 'select', 'scroll', 'back', 'upload']),
+      action: z.enum(['click', 'type', 'press', 'select', 'scroll', 'back', 'upload', 'dialog', 'reload']),
       ref: z.number().int().positive().optional().describe('element from the snapshot (click, select, upload; type: focus it first)'),
-      text: z.string().max(10_000).optional().describe('type: the text; press: a key (Enter, Tab, Meta+a); select: option label or value; scroll: up or down'),
+      text: z.string().max(10_000).optional().describe('type: the text; press: a key (Enter, Tab, Meta+a); select: option label or value; scroll: up or down; dialog: a prompt\'s answer'),
+      answer: z.enum(['accept', 'dismiss']).optional().describe('dialog: accept (OK) or dismiss (Cancel)'),
       path: z.string().max(4000).optional().describe('upload: the file, in your workspace (no dotfiles; copy another agent\'s file into yours first)'),
     }),
   },
@@ -86,15 +110,25 @@ export async function runBrowserTool(name: string, raw: unknown, ctx: BrowserToo
   const onStop = () => bound.abort(ctx.signal.reason);
   ctx.signal.addEventListener('abort', onStop, { once: true });
   if (ctx.signal.aborted) onStop();
-  const timer = setTimeout(() => bound.abort(new Error(timedOut(ms, inner.waiting ?? null))), ms);
+  const timer = setTimeout(() => bound.abort(new Error(timedOut(ms, inner.waiting ?? null, ctx.browser.dialogOf(ctx.chatId)))), ms);
+  // A dialog that opens while the call waits on the page (#520: a click that leads to a confirm): the page answers
+  // nothing until it is answered, so the call stops at once and says so.
+  const offDialog = ctx.browser.whenDialog(ctx.chatId, () => {
+    if (inner.waiting && !bound.signal.aborted) bound.abort(new DialogOpened());
+  });
   try {
     return { ...(await call(name as keyof typeof SPECS, parsed.data, inner)), isError: false };
   } catch (e) {
     if (ctx.signal.aborted) throw e;
     if (e instanceof BrowserBusyError) return { output: BUSY, isError: true };
+    if (e instanceof DialogOpened) {
+      const d = ctx.browser.dialogOf(ctx.chatId);
+      if (d) return { output: dialogView(ctx, d, name === 'browser_act' ? 'Your action led the page to open a dialog; the action waits on it.\n' : 'The page opened a dialog.\n'), isError: false };
+    }
     return { output: e instanceof Error ? e.message : String(e), isError: true };
   } finally {
     clearTimeout(timer);
+    offDialog();
     ctx.signal.removeEventListener('abort', onStop);
   }
 }
@@ -105,12 +139,19 @@ async function call(name: keyof typeof SPECS, input: unknown, ctx: BrowserToolCo
   if (tab?.owner === 'master') {
     // At once, nothing done; the pane says what the agent tried (#306 « Master has control »).
     if (name === 'browser_open' || name === 'browser_act') browser.acted(chatId, await tried(ctx, name, input));
+    // A snapshot too (#520): the pane tells Master the agent is waiting for the browser.
+    else if (name === 'browser_snapshot') browser.acted(chatId, { verb: 'read', target: '', point: null, refused: true });
     throw new BrowserBusyError();
   }
   const back = !!tab && browser.takeHandBack(chatId);
+  const open = tab ? browser.dialogOf(chatId) : null;
   if (name === 'browser_open') {
     const { url } = input as Input<'browser_open'>;
-    const left = back ? `${HANDED_BACK} ${tab!.url ?? 'no page'}${tab!.title ? ` (${tab!.title})` : ''}. Now opening ${url}:\n` : '';
+    let left = back ? `${HANDED_BACK} ${tab!.url ?? 'no page'}${tab!.title ? ` (${tab!.title})` : ''}. Now opening ${url}:\n` : '';
+    if (open) {
+      browser.answer(chatId, false);
+      left += `The page had a dialog open (${dialogText(open, ctx.redact)}): dismissed to leave it.\n`;
+    }
     const opened = browser.open(chatId, url, 'agent');
     browser.acted(chatId, { verb: 'opened', target: shortUrl(opened.url ?? url), point: null });
     return snapshot(ctx, false, left);
@@ -132,6 +173,20 @@ async function call(name: keyof typeof SPECS, input: unknown, ctx: BrowserToolCo
   }
   if (name === 'browser_snapshot') return snapshot(ctx, (input as Input<'browser_snapshot'>).image, '');
   const o = input as Input<'browser_act'>;
+  if (o.action === 'dialog') {
+    if (!open) throw new Error('No dialog is open on the page: nothing to answer. Take a browser_snapshot to see the page.');
+    if (!o.answer) throw new Error(`dialog needs answer: accept or dismiss (the page shows ${dialogText(open, ctx.redact)})`);
+    const accept = o.answer === 'accept';
+    browser.answer(chatId, accept, accept && open.type === 'prompt' ? (o.text ?? open.defaultText) : undefined);
+    browser.acted(chatId, { verb: accept ? 'accepted' : 'dismissed', target: hide(ctx)(open.message), point: null });
+    return snapshot(ctx, false, `${accept ? 'Accepted' : 'Dismissed'} the ${open.type}.\n`, ACT_GRACE_MS);
+  }
+  if (o.action === 'reload') {
+    const done = await reload(ctx, open);
+    browser.acted(chatId, { verb: 'reloaded', target: '', point: null });
+    return snapshot(ctx, false, done + '\n');
+  }
+  if (open) throw new Error(`A dialog is open on the page (${dialogText(open, ctx.redact)}): the page takes nothing else until it is answered. ${ANSWER_IT}`);
   // A file is checked before the page is touched: a refused path does nothing.
   const file = o.action === 'upload' ? uploadable(ctx.workdir, o.path) : null;
   // What the pane shows is read first: after a click the element may be gone (a new page).
@@ -160,7 +215,56 @@ async function tried(ctx: BrowserToolContext, name: 'browser_open' | 'browser_ac
 /** « localhost:5173/tenders », for the caption. */
 const shortUrl = (url: string) => url.replace(/^https?:\/\//, '').replace(/\/$/, '');
 
-const VERB = { click: 'clicked', type: 'typed in', press: 'pressed', select: 'selected', scroll: 'scrolled', back: 'went back', upload: 'attached' } as const;
+const VERB = { click: 'clicked', type: 'typed in', press: 'pressed', select: 'selected', scroll: 'scrolled', back: 'went back', upload: 'attached', dialog: 'accepted', reload: 'reloaded' } as const;
+
+const hide = (ctx: BrowserToolContext) => ctx.redact ?? ((t: string) => t);
+
+/** The page while a dialog waits (#520): its address and the dialog, no tree (a blocked page cannot give one). */
+function dialogView(ctx: BrowserToolContext, d: BrowserDialog, head: string): string {
+  const tab = ctx.browser.get(ctx.chatId);
+  return [
+    head + `Page: ${tab?.title || '(no title)'}`,
+    `URL: ${tab?.url ?? ''}`,
+    '',
+    `Dialog (${dialogText(d, ctx.redact)})`,
+    ...(d.type === 'prompt' && d.defaultText ? [`Its default answer: ${JSON.stringify(hide(ctx)(d.defaultText))}`] : []),
+    `The page is blocked until it is answered. ${ANSWER_IT}`,
+  ].join('\n');
+}
+
+/** How long a page has to answer after a reload before its view is made again (#520): 5 s, less under a short bound. */
+const probeMs = (callMs: number) => Math.min(5_000, callMs / 4);
+
+/**
+ * Reload a stuck page (#520): an open dialog dismissed, a reload, and if the page still does not answer a trivial
+ * command, its view made again at the same address with the same profile. Returns what was done.
+ */
+async function reload(ctx: BrowserToolContext & { waiting?: string | null }, open: BrowserDialog | null): Promise<string> {
+  const { browser, chatId } = ctx;
+  const said: string[] = [];
+  if (open) {
+    browser.answer(chatId, false);
+    said.push(`Dismissed the page's dialog (${dialogText(open, ctx.redact)}) to reload.`);
+  }
+  browser.nav(chatId, 'reload');
+  await browser.settle(chatId, { graceMs: ACT_GRACE_MS, timeoutMs: 10_000, signal: ctx.signal });
+  const probe = new AbortController();
+  const onStop = () => probe.abort(ctx.signal.reason);
+  ctx.signal.addEventListener('abort', onStop, { once: true });
+  const t = setTimeout(() => probe.abort(new Error('no answer')), probeMs(browser.callMs));
+  try {
+    await untilAborted(browser.cdp(chatId, 'Runtime.evaluate', { expression: '1', returnByValue: true }, 'agent'), probe.signal);
+    said.push('Reloaded.');
+  } catch (e) {
+    if (ctx.signal.aborted || e instanceof BrowserBusyError) throw e;
+    browser.remake(chatId);
+    said.push(`The page did not answer after the reload (${e instanceof Error ? e.message : String(e)}): its view was made again at the same address, with the same profile (cookies and sign-ins kept, unsaved input lost).`);
+  } finally {
+    clearTimeout(t);
+    ctx.signal.removeEventListener('abort', onStop);
+  }
+  return said.join('\n');
+}
 
 /**
  * The file an upload may attach (#511): inside the agent's workspace, links resolved (a symlink out is refused), no
@@ -311,6 +415,9 @@ async function act(ctx: BrowserToolContext, o: Input<'browser_act'>, file: strin
       const rel = relative(realpathSync(ctx.workdir), file!);
       return `Attached ${rel} (${statSync(file!).size} bytes) to the file input. The page may take a moment to show it.`;
     }
+    case 'dialog':
+    case 'reload':
+      throw new Error(`${o.action} is done before act`); // call() answers both
   }
 }
 
@@ -465,6 +572,10 @@ export function renderAxTree(nodes: AxNode[]): string {
 /** The page as the agent reads it: title, URL, the tab's error if any, the tree (cut if long), a screenshot on demand. */
 async function snapshot(ctx: BrowserToolContext & { waiting?: string | null }, image: boolean, head: string, graceMs = 0): Promise<{ output: string; images?: ImageBlock[] }> {
   const settled = await ctx.browser.settle(ctx.chatId, { graceMs, signal: ctx.signal });
+  // The agent left a page that asked to stay (#520): said once.
+  if (ctx.browser.takeLeft(ctx.chatId)) head += 'The page asked to stay (beforeunload): left anyway, its unsaved input discarded.\n';
+  const open = ctx.browser.dialogOf(ctx.chatId);
+  if (open) return { output: dialogView(ctx, open, head) };
   const tab = ctx.browser.get(ctx.chatId)!;
   const hist = await cdp<{ currentIndex: number; entries: { url: string; title: string }[] }>(ctx, 'Page.getNavigationHistory');
   const cur = hist.entries[hist.currentIndex];

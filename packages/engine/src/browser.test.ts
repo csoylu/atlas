@@ -57,6 +57,9 @@ class FakeHost implements BrowserHost {
     this.flashes.push([id, passage, selector]);
     return passage !== 'gone';
   }
+  answer(id: string, accept: boolean, text?: string) {
+    this.calls.push(['answer', id, accept, text]);
+  }
   on(l: (e: HostEvent) => void) {
     this.listeners.add(l);
     return () => this.listeners.delete(l);
@@ -219,15 +222,17 @@ describe('the shared browser (#298 S6)', () => {
     l.host.emit({ type: 'input-blocked', id: chat.id });
     expect(l.events.at(-1)).toEqual({ type: 'browser.updated', tab: expect.objectContaining({ owner: 'agent' }), blocked: true });
     expect(l.host.owners.get(chat.id)).toBe('agent');
-    // The agent has it but is not acting (its last action is old): Master's click takes control (#298 §3.1).
+    // The agent has it but is not acting (its last action is old): Master's click no longer takes control by itself
+    // (#520: Master had the agent's browser without knowing). Said to the UI; Take control is the only way.
     vi.useFakeTimers({ now: Date.now() + DRIVING_MS + 1, toFake: ['Date'] });
     try {
       l.host.emit({ type: 'input-blocked', id: chat.id });
     } finally {
       vi.useRealTimers();
     }
-    expect(l.host.owners.get(chat.id)).toBe('master');
-    expect(l.engine.browser.get(chat.id)!.owner).toBe('master');
+    expect(l.events.at(-1)).toEqual({ type: 'browser.updated', tab: expect.objectContaining({ owner: 'agent' }), blocked: true });
+    expect(l.host.owners.get(chat.id)).toBe('agent');
+    expect(l.engine.browser.get(chat.id)!.owner).toBe('agent');
     await l.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'master' });
     expect(l.host.owners.get(chat.id)).toBe('master');
     expect((await l.call<{ error: string }>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'nobody' })).status).toBe(400);
@@ -339,10 +344,35 @@ describe('the browser tab in the pane (#306)', () => {
     const taken = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'master' })).body;
     expect(isDriving(taken)).toBe(false);
     expect(taken.agentUsed).toBe(true);
-    // Handed back, the agent drives again only once it acts: Master's click in the idle tab takes control.
+    // Handed back, the agent drives again only once it acts.
     const back = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' })).body;
     expect(back.action).toBeNull();
     expect(isDriving(back)).toBe(false);
+  });
+
+  it('#520: a dialog the host reports is kept live (not in the tab), answered once; remake makes the view again at the same address', async () => {
+    const l = await withBrowser();
+    const chat = await l.chat();
+    l.engine.browser.open(chat.id, 'https://example.com', 'agent');
+    expect(() => l.engine.browser.answer(chat.id, true)).toThrow('No dialog is open on the page.');
+    l.host.emit({ type: 'dialog', id: chat.id, dialog: { type: 'confirm', message: 'Leave?', defaultText: '' } });
+    expect(l.engine.browser.dialogOf(chat.id)).toEqual({ type: 'confirm', message: 'Leave?', defaultText: '' });
+    expect(l.engine.browser.get(chat.id)).not.toHaveProperty('dialog');
+    l.engine.browser.answer(chat.id, false);
+    expect(l.host.calls.at(-1)).toEqual(['answer', chat.id, false, undefined]);
+    expect(l.engine.browser.dialogOf(chat.id)).toBeNull();
+    // The host drops it (the page navigated): gone too.
+    l.host.emit({ type: 'dialog', id: chat.id, dialog: { type: 'alert', message: 'x', defaultText: '' } });
+    l.host.emit({ type: 'dialog', id: chat.id, dialog: null });
+    expect(l.engine.browser.dialogOf(chat.id)).toBeNull();
+    // left: said once.
+    l.host.emit({ type: 'left', id: chat.id });
+    expect(l.engine.browser.takeLeft(chat.id)).toBe(true);
+    expect(l.engine.browser.takeLeft(chat.id)).toBe(false);
+    l.host.calls = [];
+    l.engine.browser.remake(chat.id);
+    expect(l.host.calls.map((c) => c[0])).toEqual(['close', 'open']);
+    expect(l.host.calls[1]![1]).toMatchObject({ id: chat.id, url: 'https://example.com' });
   });
 
   it('a login wall: the agent asks for Master, the pane says why; handing back clears it', async () => {

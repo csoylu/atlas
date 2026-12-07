@@ -1,0 +1,1 @@
+## Fixed · #520 · An agent no longer gets stuck on a page's alert, confirm or « leave this page? » in the browser: it sees and answers them itself, and a click in an agent's browser tab no longer takes it over without you knowing.

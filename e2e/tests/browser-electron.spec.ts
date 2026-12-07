@@ -51,6 +51,13 @@ async function site(): Promise<{ url: string; close(): Promise<void> }> {
         `<title>Upload</title><div><button id=add aria-label="Add photos" style="width:120px;height:40px">+</button><input type=file id=f accept="image/*,video/*" style="display:none" onchange="document.getElementById('got').textContent='got '+this.files[0].name+' '+this.files[0].size"></div><p id=got>nothing</p>`,
       );
     }
+    if (req.url?.startsWith('/dialogs')) {
+      // #520: buttons that open each dialog, and a draft that asks to stay (beforeunload, X's composer).
+      res.setHeader('content-type', 'text/html');
+      return res.end(
+        `<title>Dialogs</title><button id=a onclick="alert('Saved!');document.getElementById('r').textContent='alerted'">Alert</button><button id=c onclick="document.getElementById('r').textContent='confirm '+confirm('Delete this post?')">Confirm</button><button id=p onclick="document.getElementById('r').textContent='prompt '+prompt('Your name?','anon')">Prompt</button><textarea id=draft aria-label="Draft" oninput="window.onbeforeunload=(e)=>{e.preventDefault();e.returnValue=''}"></textarea><p id=r>none</p>`,
+      );
+    }
     if (req.url?.startsWith('/dl')) res.setHeader('content-disposition', 'attachment; filename="atlas.dmg"');
     res.setHeader('set-cookie', `visit=${encodeURIComponent(req.url ?? '/')}; Path=/; Max-Age=3600`);
     res.setHeader('content-type', 'text/html');
@@ -154,7 +161,7 @@ test('a host outside the workspace’s allow-list is refused in the pane, with t
   await expect.poll(async () => (await atlas.call<Tab>('GET', `/browser/tabs/${chat.id}`)).body).toMatchObject({ title: 'Site /dev', error: null });
 });
 
-test('Master’s input is blocked while the agent acts; a click when it is not acting takes control; the agent’s CDP input passes', async () => {
+test('Master’s input is blocked while the agent has the tab (#520: even idle, a click never takes control); the agent’s CDP input passes', async () => {
   const chat = (await atlas.call<{ id: string }>('POST', '/agents/atlas/chats')).body;
   await atlas.call('POST', `/browser/tabs/${chat.id}/open`, { url: web.url + '/input' });
   await atlas.call('PUT', '/browser/view', { chatId: chat.id, bounds: { x: 600, y: 80, width: 600, height: 700 } });
@@ -206,12 +213,64 @@ test('Master’s input is blocked while the agent acts; a click when it is not a
   }, chat.id);
   expect(refused).toBe('Master is using the browser');
 
-  // Handed back but idle (no recent action): Master's first click takes control (swallowed), the next one counts.
+  // Handed back but idle (no recent action): Master's click is refused and said (the strip), the agent keeps the tab
+  // (#520: before, it took control silently and the agent waited on Master without them knowing).
   await atlas.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' });
+  const before = await app.evaluate(() => (globalThis as any).__atlas.events.filter((e: any) => e.type === 'browser.updated' && e.blocked).length);
+  await app.evaluate((_e, id) => void ((globalThis as any).__atlas.host.tabs.get(id).blockedAt = 0), chat.id);
   await masterClick();
-  await expect.poll(owner).toBe('master');
   await masterClick();
-  await expect.poll(count).toBe('4');
+  expect(await owner()).toBe('agent');
+  expect(await count()).toBe('3');
+  await expect.poll(() => app.evaluate(() => (globalThis as any).__atlas.events.filter((e: any) => e.type === 'browser.updated' && e.blocked).length)).toBeGreaterThan(before);
+});
+
+test('#520: alert, confirm, prompt on an agent tab never hang its calls; the snapshot shows each, dialog answers it; browser_open leaves a page that asks to stay', async () => {
+  const chat = (await atlas.call<{ id: string }>('POST', '/agents/atlas/chats')).body;
+  const tool = (name: string, input: unknown) =>
+    app.evaluate((_e, [n, i, id]) => (globalThis as any).__atlas.tool(n, i, id), [name, input, chat.id] as const) as Promise<{ output: string; isError: boolean }>;
+  const ref = (snap: string, name: string) => Number(snap.match(new RegExp(`- button "${name}" \\[ref=(\\d+)\\]`))?.[1]);
+  const result = () => app.evaluate((_e, id) => (globalThis as any).__atlas.host.tabs.get(id).view.webContents.executeJavaScript('document.getElementById("r").textContent'), chat.id);
+  await app.evaluate(() => void ((globalThis as any).__atlas.engine.browser.callMs = 10_000));
+
+  const snap = (await tool('browser_open', { url: web.url + '/dialogs' })).output;
+  await atlas.call('PUT', '/browser/view', { chatId: chat.id, bounds: { x: 600, y: 80, width: 600, height: 700 } });
+  for (const [button, kind, message, answer, text, after] of [
+    ['Alert', 'alert', 'Saved!', 'accept', undefined, 'alerted'],
+    ['Confirm', 'confirm', 'Delete this post?', 'dismiss', undefined, 'confirm false'],
+    ['Confirm', 'confirm', 'Delete this post?', 'accept', undefined, 'confirm true'],
+    ['Prompt', 'prompt', 'Your name?', 'accept', 'munih', 'prompt munih'],
+  ] as const) {
+    const t0 = Date.now();
+    const clicked = await tool('browser_act', { action: 'click', ref: ref(snap, button) });
+    expect(Date.now() - t0).toBeLessThan(8_000); // the bound is 10 s: it came back on the dialog, not the timeout
+    expect(clicked.isError).toBe(false);
+    expect(clicked.output).toContain(`Dialog (${kind}: « ${message} »)`);
+    // Left open, it freezes nothing: a snapshot comes back at once with it.
+    const t1 = Date.now();
+    expect((await tool('browser_snapshot', {})).output).toContain(`Dialog (${kind}:`);
+    expect(Date.now() - t1).toBeLessThan(3_000);
+    const answered = await tool('browser_act', { action: 'dialog', answer, ...(text ? { text } : {}) });
+    expect(answered.isError).toBe(false);
+    expect(answered.output).not.toContain('Dialog (');
+    await expect.poll(result).toBe(after);
+  }
+
+  // beforeunload: a draft typed (the agent's input is a user gesture), then the agent leaves: left anyway, said so.
+  const fresh = (await tool('browser_snapshot', {})).output;
+  const draft = Number(fresh.match(/- textbox "Draft" \[ref=(\d+)\]/)?.[1]);
+  expect((await tool('browser_act', { action: 'type', ref: draft, text: 'a draft' })).isError).toBe(false);
+  const left = await tool('browser_open', { url: web.url + '/after' });
+  expect(left.isError).toBe(false);
+  expect(left.output).toMatch(/^The page asked to stay \(beforeunload\): left anyway, its unsaved input discarded\.\nPage: Site \/after/);
+
+  // A dialog the page opens by itself, while no call waits: the next snapshot shows it; browser_open dismisses it.
+  await tool('browser_open', { url: web.url + '/dialogs' });
+  void app.evaluate((_e, id) => (globalThis as any).__atlas.host.tabs.get(id).view.webContents.executeJavaScript('setTimeout(() => alert("By itself"), 0); 1'), chat.id);
+  await expect.poll(async () => (await tool('browser_snapshot', {})).output).toContain('Dialog (alert: « By itself »)');
+  const away = await tool('browser_open', { url: web.url + '/away' });
+  expect(away.output).toMatch(/^The page had a dialog open \(alert: « By itself »\): dismissed to leave it\.\nPage: Site \/away/);
+  await app.evaluate(() => void ((globalThis as any).__atlas.engine.browser.callMs = 60_000));
 });
 
 /** A tab of agent atlas on the local site, on screen, loaded. */

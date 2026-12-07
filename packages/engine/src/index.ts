@@ -503,6 +503,6 @@ export type { SecretStore } from './secrets.ts';
 export type { VoiceHost } from './voice.ts';
 export type { NotifierHost } from './api.ts';
 export type { UpdateHost } from './updater.ts';
-export type { BrowserHost, HostEvent as BrowserHostEvent, HostTab as BrowserHostTab } from './browser.ts';
+export type { BrowserHost, BrowserDialog, HostEvent as BrowserHostEvent, HostTab as BrowserHostTab } from './browser.ts';
 export type { VoiceChat } from './voiceChat.ts';
 export type { OrbPosition } from './settings.ts';

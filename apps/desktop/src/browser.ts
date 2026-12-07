@@ -1,4 +1,4 @@
-import { session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron';
+import { dialog, session, shell, WebContentsView, type BrowserWindow, type Session, type WebContents } from 'electron';
 import type { BrowserHost, BrowserHostEvent, BrowserHostTab } from '@atlas/engine';
 import { cssPath, DRIVING_MS, findPassage, type BrowserPill, type BrowserSelection, type BrowserShot } from '@atlas/shared';
 
@@ -16,6 +16,12 @@ import { cssPath, DRIVING_MS, findPassage, type BrowserPill, type BrowserSelecti
  * location, devices…), WebRTC sends no UDP outside the proxy, and a page reaches the system only through
  * `EXTERNAL_SCHEMES` (mailto:, tel:) or an http(s) download, each right after Master's own click or key in that view.
  * Everything else (smb:, file:, custom app schemes, a page opening things by itself) is refused, and the tab says so.
+ *
+ * Dialogs (#520): a page's alert, confirm or prompt on a tab the agent has is never drawn (a native box nobody sees
+ * blocked the renderer, and every CDP call of the agent hung); it waits for the agent's answer (`answer`). On Master's
+ * tabs Electron's own box shows, as before; one still waiting when Master takes control is shown to them then. A page
+ * that asks to stay (beforeunload) is left anyway when the agent has the tab (Electron cancelled the navigation
+ * silently: X's composer with a draft), and asked to Master in a box when they have it.
  */
 
 interface Tab {
@@ -47,7 +53,17 @@ interface Tab {
   typing: boolean;
   /** Reads in flight answer in order: an older one never overwrites a newer. */
   selRead: number;
+  /** #520: the JavaScript dialog waiting on the page for the agent's answer (Electron's `-run-dialog` callback). */
+  dialog: { info: RunDialog; answer: (ok: boolean, text: string) => void } | null;
 }
+
+/** What Electron's internal `-run-dialog` event gives (lib/browser/api/web-contents.ts, Electron 38–45). */
+interface RunDialog {
+  dialogType: 'alert' | 'confirm' | 'prompt';
+  messageText: string;
+  defaultPromptText: string;
+}
+type RunDialogListener = (info: RunDialog, cb: (ok: boolean, text: string) => void) => void;
 
 const BLOCK_REPORT_MS = 1500;
 
@@ -285,10 +301,27 @@ export class ElectronBrowser implements BrowserHost {
     // are not throttled, and it reads as visible): a task's tab is seldom on screen, and a page that waits for an
     // animation frame (a popup closing) would never react to the agent's click there. Master's tab is throttled again.
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setBackgroundThrottling(owner !== 'agent');
+    // A dialog the agent left open: Master has the page now, they see it (Electron's own box) and answer it.
+    if (owner === 'master' && tab.dialog) {
+      const d = tab.dialog;
+      tab.dialog = null;
+      this.emit({ type: 'dialog', id, dialog: null });
+      this.nativeDialog(tab, d.info, d.answer);
+    }
     if (owner === 'master' && tab.overlayUntil) {
       tab.overlayUntil = 0; // Master drives: nothing over the page
       this.place();
     }
+  }
+
+  /** The agent's answer to the page's dialog (#520). */
+  answer(id: string, accept: boolean, text?: string): void {
+    const tab = this.need(id);
+    const d = tab.dialog;
+    if (!d) throw new Error('No dialog is open on the page.');
+    tab.dialog = null;
+    this.emit({ type: 'dialog', id, dialog: null });
+    d.answer(accept, text ?? '');
   }
 
   async capture(id: string): Promise<BrowserShot> {
@@ -344,7 +377,7 @@ export class ElectronBrowser implements BrowserHost {
     // WebRTC: no UDP that skips the proxy (STUN would reach the internet directly, past the workspace's level).
     view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     view.setVisible(false);
-    const tab: Tab = { id: t.id, view, partition: t.partition, proxyKey, owner: 'master', agentInput: 0, attached: false, blockedAt: 0, gestureAt: 0, overlay: null, overlayUntil: 0, overlayTimer: null, sel: null, typing: false, selRead: 0 };
+    const tab: Tab = { id: t.id, view, partition: t.partition, proxyKey, owner: 'master', agentInput: 0, attached: false, blockedAt: 0, gestureAt: 0, overlay: null, overlayUntil: 0, overlayTimer: null, sel: null, typing: false, selRead: 0, dialog: null };
     this.tabs.set(t.id, tab);
     this.wire(tab, view.webContents);
     this.window()?.contentView.addChildView(view);
@@ -452,9 +485,56 @@ export class ElectronBrowser implements BrowserHost {
     this.listeners.forEach((l) => l(e));
   }
 
+  /** Electron's own box for a dialog (its `-run-dialog` listener, kept aside in `wire`): Master's tabs. */
+  private natives = new WeakMap<WebContents, RunDialogListener[]>();
+  private nativeDialog(tab: Tab, info: RunDialog, answer: (ok: boolean, text: string) => void): void {
+    const wc = tab.view.webContents;
+    const own = this.natives.get(wc) ?? [];
+    if (wc.isDestroyed() || !own.length) return answer(false, '');
+    for (const l of own) l.call(wc, info, answer);
+  }
+
   private wire(tab: Tab, wc: WebContents): void {
     const emit = (e: BrowserHostEvent) => this.emit(e);
     const id = tab.id;
+    // #520: dialogs. Electron shows a page's alert/confirm in a box of its own through the internal `-run-dialog`
+    // event (no public hook but `disableDialogs`, which answers every one with Cancel): its listener is kept aside for
+    // Master's tabs; on the agent's, the dialog waits for `answer`, and the engine shows it in the snapshot.
+    const ev = wc as unknown as NodeJS.EventEmitter;
+    const own = ev.listeners('-run-dialog') as RunDialogListener[];
+    if (!own.length) throw new Error('Electron has no -run-dialog listener: the browser pane cannot catch page dialogs (#520); check apps/desktop/src/browser.ts against this Electron version');
+    this.natives.set(wc, own);
+    ev.removeAllListeners('-run-dialog');
+    ev.on('-run-dialog', (info: RunDialog, cb: (ok: boolean, text: string) => void) => {
+      if (tab.owner !== 'agent') return this.nativeDialog(tab, info, cb);
+      if (tab.dialog) return cb(false, ''); // one at a time, as Chromium does
+      let done = false;
+      const answer = (ok: boolean, text: string) => {
+        if (done) return;
+        done = true;
+        cb(ok, text);
+      };
+      tab.dialog = { info, answer };
+      emit({ type: 'dialog', id, dialog: { type: info.dialogType, message: info.messageText ?? '', defaultText: info.defaultPromptText ?? '' } });
+    });
+    // The page navigated or closed with a dialog open: Chromium dropped it.
+    ev.on('-cancel-dialogs', () => {
+      if (!tab.dialog) return;
+      tab.dialog = null;
+      emit({ type: 'dialog', id, dialog: null });
+    });
+    // beforeunload (#520): a page that asks to stay. Electron cancels the navigation silently unless this is
+    // prevented: the agent's navigation leaves anyway (and the engine says so); Master is asked.
+    wc.on('will-prevent-unload', (e) => {
+      if (tab.owner === 'agent') {
+        e.preventDefault();
+        return emit({ type: 'left', id });
+      }
+      const win = this.window();
+      const opts = { type: 'question' as const, buttons: ['Leave', 'Stay'], defaultId: 0, cancelId: 1, message: 'Leave this page?', detail: 'The page says changes you made may not be saved.' };
+      const leave = (win && !win.isDestroyed() ? dialog.showMessageBoxSync(win, opts) : dialog.showMessageBoxSync(opts)) === 0;
+      if (leave) e.preventDefault();
+    });
     wc.on('login', (e, _details, auth, cb) => {
       const c = this.creds.get(tab.partition);
       if (!auth.isProxy || !c) return;
@@ -502,9 +582,9 @@ export class ElectronBrowser implements BrowserHost {
       }
       e.preventDefault();
       const now = Date.now();
-      // Reported at most every BLOCK_REPORT_MS while the agent acts (the strip); at once when it is idle, since then
-      // the click takes control (engine browser.ts) and must not be lost to a report made just before.
-      if (now - tab.blockedAt > BLOCK_REPORT_MS || now >= tab.overlayUntil) emit({ type: 'input-blocked', id });
+      // Reported at most every BLOCK_REPORT_MS (the strip: « Take control to use it yourself »). It never takes
+      // control by itself (#520): Master's « Take control » does.
+      if (now - tab.blockedAt > BLOCK_REPORT_MS) emit({ type: 'input-blocked', id });
       tab.blockedAt = now;
     };
     wc.on('before-input-event', (e, i) => {

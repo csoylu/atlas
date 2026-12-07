@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { actionCaption, type ContentBlock } from '@atlas/shared';
 import { launch } from '../test/kit/index.ts';
-import type { BrowserHost, HostEvent, HostTab } from './browser.ts';
+import type { BrowserDialog, BrowserHost, HostEvent, HostTab } from './browser.ts';
 import type { ModelRequest } from './providers/types.ts';
 import type { SecretStore } from './secrets.ts';
 import { BUSY, HANDED_BACK, keyEvents, renderAxTree, runBrowserTool, timedOut } from './browserTools.ts';
@@ -27,11 +27,21 @@ class FakeHost implements BrowserHost {
   files: { files: string[]; objectId: string }[] = [];
   entries: { id: number; url: string; title: string }[] = [];
   private listeners = new Set<(e: HostEvent) => void>();
+  /** Views made (a closed one is made again by the next open, and loads its page: #520's remake). */
+  views = new Set<string>();
   open(t: HostTab) {
-    if (!t.url || !t.load) return;
+    const fresh = !this.views.has(t.id);
+    this.views.add(t.id);
+    if (!t.url || !(t.load || fresh)) return;
     this.go(t.id, t.url);
   }
+  /** #520: the page asks to stay (beforeunload): an agent's navigation leaves it anyway, and the host says so. */
+  guard = false;
   private go(id: string, url: string) {
+    if (this.guard && this.url) {
+      this.guard = false;
+      setTimeout(() => this.emit({ type: 'left', id }), 1);
+    }
     this.url = url;
     this.entries.push({ id: this.entries.length + 1, url, title: `Title of ${new URL(url).pathname}` });
     // The page loads a moment later, as a real view does.
@@ -41,8 +51,42 @@ class FakeHost implements BrowserHost {
       this.emit({ type: 'loading', id, loading: false });
     }, 5);
   }
-  history() {}
-  close() {}
+  reloads = 0;
+  history(id: string, action: string) {
+    if (action !== 'reload') return;
+    this.reloads++;
+    setTimeout(() => {
+      this.emit({ type: 'loading', id, loading: true });
+      this.emit({ type: 'loading', id, loading: false });
+    }, 5);
+  }
+  closed = 0;
+  close(id: string) {
+    this.closed++;
+    this.views.delete(id);
+    this.silent.clear(); // a new view: a page that answers
+  }
+  /**
+   * #520: a JavaScript dialog. While one is open the page answers no CDP command but the browser's own (the
+   * navigation history), as a real renderer blocked in alert() does; answering it lets the waiting commands go on.
+   */
+  dialog: BrowserDialog | null = null;
+  answers: { accept: boolean; text?: string }[] = [];
+  private held: (() => void)[] = [];
+  /** A click that leads the page to open this dialog (a « Delete » button with a confirm). */
+  clickOpens: BrowserDialog | null = null;
+  openDialog(id: string, d: BrowserDialog) {
+    this.dialog = d;
+    this.emit({ type: 'dialog', id, dialog: d });
+  }
+  answer(id: string, accept: boolean, text?: string) {
+    if (!this.dialog) throw new Error('no dialog');
+    this.answers.push({ accept, ...(text !== undefined ? { text } : {}) });
+    this.dialog = null;
+    this.emit({ type: 'dialog', id, dialog: null });
+    for (const go of this.held.splice(0)) go();
+  }
+
   show() {}
   owner: 'agent' | 'master' = 'master';
   setOwner(_id: string, o: 'agent' | 'master') {
@@ -64,6 +108,13 @@ class FakeHost implements BrowserHost {
   async send(id: string, method: string, params?: Record<string, unknown>) {
     this.sent.push({ method, ...(params ? { params } : {}) });
     if (this.silent.has(method)) return new Promise(() => {});
+    if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased' && this.clickOpens) {
+      const d = this.clickOpens;
+      this.clickOpens = null;
+      setTimeout(() => this.openDialog(id, d), 1);
+      return new Promise((ok) => this.held.push(() => ok({})));
+    }
+    if (this.dialog && method !== 'Page.getNavigationHistory') return new Promise((ok) => this.held.push(() => ok(this.send(id, method, params))));
     const cur = this.entries.length - 1;
     switch (method) {
       case 'Page.getNavigationHistory':
@@ -456,6 +507,135 @@ describe('a page that never answers (#452)', () => {
     const p = runBrowserTool('browser_act', { action: 'scroll', text: 'down' }, { browser: l.engine.browser, chatId: l.chat.id, workdir: l.workdir, signal: stop.signal });
     setTimeout(() => stop.abort(new Error('stopped')), 20);
     await expect(p).rejects.toThrow('stopped');
+  });
+});
+
+describe('dialogs, beforeunload and stuck pages (#520)', () => {
+  const ALERT: BrowserDialog = { type: 'alert', message: 'Saved!', defaultText: '' };
+  const CONFIRM: BrowserDialog = { type: 'confirm', message: 'Delete this post?', defaultText: '' };
+  const PROMPT: BrowserDialog = { type: 'prompt', message: 'Your name?', defaultText: 'anon' };
+
+  it('alert, confirm, prompt: the snapshot shows it at once (no hang), browser_act dialog answers it, the page answers again', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/d' });
+    l.engine.browser.callMs = 2_000;
+    for (const [d, answer, text, want] of [
+      [ALERT, 'accept', undefined, { accept: true }],
+      [CONFIRM, 'dismiss', undefined, { accept: false }],
+      [PROMPT, 'accept', 'munih', { accept: true, text: 'munih' }],
+    ] as const) {
+      l.host.openDialog(l.chat.id, d);
+      const t0 = Date.now();
+      const snap = await l.tool('browser_snapshot', {});
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(snap.isError).toBe(false);
+      expect(snap.output).toContain(`Dialog (${d.type}: « ${d.message} »)`);
+      expect(snap.output).toContain('browser_act dialog');
+      if (d.type === 'prompt') expect(snap.output).toContain('Its default answer: "anon"');
+      // Anything else waits for the answer: refused at once, naming the dialog.
+      const click = await l.tool('browser_act', { action: 'click', ref: 5 });
+      expect(click).toEqual({ output: expect.stringContaining(`A dialog is open on the page (${d.type}: « ${d.message} »)`), isError: true });
+      expect((await l.tool('browser_act', { action: 'dialog' })).output).toContain('dialog needs answer: accept or dismiss');
+      const r = await l.tool('browser_act', { action: 'dialog', answer, ...(text ? { text } : {}) });
+      expect(r.isError).toBe(false);
+      expect(r.output).toMatch(new RegExp(`^${answer === 'accept' ? 'Accepted' : 'Dismissed'} the ${d.type}\\.\nPage: `));
+      expect(r.output).toContain('- button "Click me" [ref=5]');
+      expect(l.host.answers.at(-1)).toEqual(want);
+      expect(actionCaption('atlas', l.engine.browser.get(l.chat.id)!.action!)).toBe(`atlas ${answer === 'accept' ? 'accepted' : 'dismissed'} « ${d.message} »`);
+    }
+    // A prompt accepted with no text: its default answer.
+    l.host.openDialog(l.chat.id, PROMPT);
+    await l.tool('browser_act', { action: 'dialog', answer: 'accept' });
+    expect(l.host.answers.at(-1)).toEqual({ accept: true, text: 'anon' });
+    expect((await l.tool('browser_act', { action: 'dialog', answer: 'accept' })).output).toMatch(/^No dialog is open on the page/);
+  });
+
+  it('a click that opens a confirm comes back at once with the dialog, not after the timeout; the answer lets the page go on', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/posts' });
+    l.engine.browser.callMs = 5_000;
+    l.host.clickOpens = CONFIRM;
+    const t0 = Date.now();
+    const r = await l.tool('browser_act', { action: 'click', ref: 5 });
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(r.isError).toBe(false);
+    expect(r.output).toMatch(/^Your action led the page to open a dialog; the action waits on it\.\nPage: .*\nURL: http:\/\/localhost:5173\/posts\n/);
+    expect(r.output).toContain('Dialog (confirm: « Delete this post? »)');
+    // A dialog left open does not freeze the next call.
+    const t1 = Date.now();
+    expect((await l.tool('browser_snapshot', {})).output).toContain('Dialog (confirm');
+    expect(Date.now() - t1).toBeLessThan(1_000);
+    const ok = await l.tool('browser_act', { action: 'dialog', answer: 'accept' });
+    expect(ok.output).toMatch(/^Accepted the confirm\./);
+    expect(ok.output).toContain('- button "Click me" [ref=5]');
+  });
+
+  it('browser_open leaves a page with a dialog open (dismissed) and a page that asks to stay (left, said once)', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/compose' });
+    l.host.openDialog(l.chat.id, ALERT);
+    const r = await l.tool('browser_open', { url: 'http://localhost:5173/home' });
+    expect(r.output).toMatch(/^The page had a dialog open \(alert: « Saved! »\): dismissed to leave it\.\nPage: Title of \/home/);
+    expect(l.host.answers).toEqual([{ accept: false }]);
+    // beforeunload: X's composer with a draft.
+    l.host.guard = true;
+    const left = await l.tool('browser_open', { url: 'http://localhost:5173/next' });
+    expect(left.isError).toBe(false);
+    expect(left.output).toMatch(/^The page asked to stay \(beforeunload\): left anyway, its unsaved input discarded\.\nPage: Title of \/next/);
+    expect((await l.tool('browser_snapshot', {})).output.startsWith('Page: ')).toBe(true);
+  });
+
+  it('the timeout path names an open dialog and tells the agent to recover before asking Master', async () => {
+    const msg = timedOut(60_000, 'Page.captureScreenshot', CONFIRM);
+    expect(msg).toContain('within 60 s (waiting for Page.captureScreenshot)');
+    expect(msg).toContain('A dialog is open on the page (confirm: « Delete this post? »)');
+    expect(msg).toContain('browser_act dialog');
+    expect(timedOut(1_000, null)).toMatch(/browser_act press Escape .*browser_act reload .*browser_ask Master only for what needs them: a sign-in, a captcha, a payment/);
+    // In a call: a dialog the host reported while no page call was waiting (the race the abort cannot see).
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/x' });
+    l.engine.browser.callMs = 1_000;
+    l.host.silent.add('Input.dispatchMouseEvent');
+    const p = l.tool('browser_act', { action: 'scroll', text: 'down' });
+    await new Promise((ok) => setTimeout(ok, 50));
+    // The host reports the dialog with the page call already waiting: the call stops at once and shows it.
+    l.host.openDialog(l.chat.id, CONFIRM);
+    const r = await p;
+    expect(r.output).toContain('Dialog (confirm: « Delete this post? »)');
+  });
+
+  it('reload: a page that answers is reloaded; one that does not is made again at the same address and profile', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/app' });
+    l.engine.browser.callMs = 8_000; // the probe after a reload: 2 s
+    const r = await l.tool('browser_act', { action: 'reload' });
+    expect(r.output).toMatch(/^Reloaded\.\nPage: Title of \/app/);
+    expect(l.host.reloads).toBe(1);
+    expect(l.host.closed).toBe(0);
+    // A frozen renderer: the reload does not help, the view is made again (the fake's new view answers).
+    l.host.silent.add('Runtime.evaluate');
+    const t0 = Date.now();
+    const again = await l.tool('browser_act', { action: 'reload' });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(again.isError).toBe(false);
+    expect(again.output).toContain('its view was made again at the same address, with the same profile');
+    expect(again.output).toContain('URL: http://localhost:5173/app');
+    expect(l.host.closed).toBe(1);
+    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ url: 'http://localhost:5173/app', owner: 'agent' });
+    // With a dialog open: dismissed first.
+    l.host.openDialog(l.chat.id, ALERT);
+    expect((await l.tool('browser_act', { action: 'reload' })).output).toMatch(/^Dismissed the page's dialog \(alert: « Saved! »\) to reload\.\nReloaded\./);
+  });
+
+  it('refused while Master has it: the result says where Master clicks to hand it back', async () => {
+    const l = await setup();
+    await l.tool('browser_open', { url: 'http://localhost:5173/' });
+    l.engine.browser.setOwner(l.chat.id, 'master');
+    const r = await l.tool('browser_snapshot', {});
+    expect(r).toEqual({ output: BUSY, isError: true });
+    expect(BUSY).toContain('click Hand back at the top of its browser tab');
+    // The pane knows the agent waits on Master (the « waiting for the browser » strip).
+    expect(actionCaption('atlas', l.engine.browser.get(l.chat.id)!.action!)).toBe('atlas tried to read the page: you have control');
   });
 });
 

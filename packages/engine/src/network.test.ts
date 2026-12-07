@@ -231,6 +231,7 @@ describe('internet levels (#298 S3)', () => {
       pill() {},
       flash: async () => false,
       clearData: async (partition: string) => void cleared.push(partition),
+      answer() {},
       on: () => () => {},
     };
     const l = await launch({ dispatch: false, browser: host });

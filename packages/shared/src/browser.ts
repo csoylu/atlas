@@ -42,7 +42,7 @@ export interface BrowserTab {
  * value.
  */
 export interface BrowserAction {
-  verb: 'opened' | 'clicked' | 'typed in' | 'pressed' | 'selected' | 'scrolled' | 'went back' | 'attached';
+  verb: 'opened' | 'clicked' | 'typed in' | 'pressed' | 'selected' | 'scrolled' | 'went back' | 'attached' | 'reloaded' | 'accepted' | 'dismissed' | 'read';
   target: string;
   /** The spot, in CSS px of the page's viewport (a click, the field typed in); null for actions without one. */
   point: { x: number; y: number } | null;
@@ -71,6 +71,10 @@ const TRIED: Record<BrowserAction['verb'], string> = {
   scrolled: 'scroll',
   'went back': 'go back',
   attached: 'attach',
+  reloaded: 'reload',
+  accepted: 'accept',
+  dismissed: 'dismiss',
+  read: 'read the page',
 };
 
 /** How long after its last action the agent still counts as driving (live dot, accent edge, pane-button dot). */
