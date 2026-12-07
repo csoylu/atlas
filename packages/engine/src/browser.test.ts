@@ -33,8 +33,8 @@ class FakeHost implements BrowserHost {
     this.calls.push(['show', id, bounds]);
     this.shown = { id, bounds };
   }
-  setOwner(id: string, owner: string) {
-    this.owners.set(id, owner);
+  setDriver(id: string, driver: string) {
+    this.owners.set(id, driver);
   }
   async send(id: string, method: string, params?: Record<string, unknown>) {
     this.calls.push(['send', id, method, params]);
@@ -69,6 +69,15 @@ class FakeHost implements BrowserHost {
   }
 }
 
+/** A run of the chat's agent going now (#525), or one that resumes `resumes` after a restart. */
+function liveRun(l: { engine: { db: import('better-sqlite3').Database } }, cardId: string, id: string, resumes: string | null = null) {
+  l.engine.db
+    .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at, resumes) VALUES (?, ?, 'atlas', 'running', ?, ?)")
+    .run(id, cardId, new Date().toISOString(), resumes);
+}
+const endRun = (l: { engine: { db: import('better-sqlite3').Database } }, id: string) =>
+  l.engine.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+
 async function withBrowser(o: Parameters<typeof launch>[0] = {}) {
   const host = new FakeHost();
   const l = await launch({ dispatch: false, browser: host, ...o });
@@ -94,7 +103,7 @@ describe('the shared browser (#298 S6)', () => {
     const chat = await l.chat();
     const r = await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/open`, { url: 'https://example.com/a' });
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ chatId: chat.id, projectId: l.pid, agentId: 'atlas', url: 'https://example.com/a', owner: 'master', loading: true, error: null });
+    expect(r.body).toMatchObject({ chatId: chat.id, projectId: l.pid, agentId: 'atlas', url: 'https://example.com/a', running: false, stopped: false, loading: true, error: null });
     const t = l.host.tabs.get(chat.id)!;
     expect(t.partition).toBe(`persist:ws-${l.pid}-atlas`);
     expect(t.url).toBe('https://example.com/a');
@@ -130,8 +139,8 @@ describe('the shared browser (#298 S6)', () => {
     expect(parts[2]).toBe('persist:master');
     expect(l.host.tabs.get(MASTER_PANE)!.proxy).toBeNull();
     expect(l.host.tabs.get(b.id)!.proxy!.password).not.toBe(l.host.tabs.get(a.id)!.proxy!.password);
-    // No agent drives Master's pane.
-    const r = await l.call<{ error: string }>('POST', `/browser/tabs/${MASTER_PANE}/owner`, { owner: 'agent' });
+    // No agent drives Master's pane: nothing to stop.
+    const r = await l.call<{ error: string }>('POST', `/browser/tabs/${MASTER_PANE}/stop`);
     expect(r.status).toBe(400);
   });
 
@@ -203,39 +212,75 @@ describe('the shared browser (#298 S6)', () => {
     expect(l.host.flashes).toEqual([[chat.id, 'Example Domain', 'body > h1'], [chat.id, 'gone', null]]);
   });
 
-  it('input owner: the agent is refused while Master has it; hand back gives it the page; take control again', async () => {
+  it('#525 Stop: no owner; Master’s Stop or input during the agent’s live run turns the browser off for that run only', async () => {
     const l = await withBrowser();
     const chat = await l.chat();
     await l.call('POST', `/browser/tabs/${chat.id}/open`, { url: 'https://example.com' });
-    await expect(l.engine.browser.cdp(chat.id, 'Page.reload', {}, 'agent')).rejects.toThrow('Master is using the browser');
-    expect(() => l.engine.browser.open(chat.id, 'https://other.test', 'agent')).toThrow('Master is using the browser');
-    const back = await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' });
-    expect(back.body.owner).toBe('agent');
-    expect(l.host.owners.get(chat.id)).toBe('agent');
+    // Nobody owns the tab: the agent acts after Master opened it, Master after the agent.
     expect(await l.engine.browser.cdp(chat.id, 'Accessibility.getFullAXTree', {}, 'agent')).toEqual({ ok: true });
+    expect(l.host.owners.get(chat.id)).toBe('agent');
     l.engine.browser.open(chat.id, 'https://other.test', 'agent');
-    expect(l.engine.browser.get(chat.id)!.owner).toBe('agent');
-    expect(l.engine.browser.takeHandBack(chat.id)).toBe(true);
-    expect(l.engine.browser.takeHandBack(chat.id)).toBe(false);
-    // Master's click in the view while the agent is acting: refused by the host, said to the UI (the strip).
-    l.engine.browser.acted(chat.id, { verb: 'clicked', target: 'Go', point: null });
-    l.host.emit({ type: 'input-blocked', id: chat.id });
-    expect(l.events.at(-1)).toEqual({ type: 'browser.updated', tab: expect.objectContaining({ owner: 'agent' }), blocked: true });
-    expect(l.host.owners.get(chat.id)).toBe('agent');
-    // The agent has it but is not acting (its last action is old): Master's click no longer takes control by itself
-    // (#520: Master had the agent's browser without knowing). Said to the UI; Take control is the only way.
-    vi.useFakeTimers({ now: Date.now() + DRIVING_MS + 1, toFake: ['Date'] });
-    try {
-      l.host.emit({ type: 'input-blocked', id: chat.id });
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(l.events.at(-1)).toEqual({ type: 'browser.updated', tab: expect.objectContaining({ owner: 'agent' }), blocked: true });
-    expect(l.host.owners.get(chat.id)).toBe('agent');
-    expect(l.engine.browser.get(chat.id)!.owner).toBe('agent');
-    await l.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'master' });
+    expect(l.engine.browser.get(chat.id)).toMatchObject({ running: false, stopped: false });
+    // No live run: Master's input just works (nothing stopped), and Stop has nothing to stop.
+    l.host.emit({ type: 'input', id: chat.id });
     expect(l.host.owners.get(chat.id)).toBe('master');
-    expect((await l.call<{ error: string }>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'nobody' })).status).toBe(400);
+    expect(l.engine.browser.get(chat.id)).toMatchObject({ running: false, stopped: false });
+    expect((await l.call<{ error: string }>('POST', `/browser/tabs/${chat.id}/stop`)).body.error).toMatch(/no run going/);
+    // A live run: the tab says so (the bar's Stop); Stop locks it, stored on the tab.
+    liveRun(l, chat.id, 'r_1');
+    l.engine.browser.acted(chat.id, { verb: 'clicked', target: 'Go', point: null });
+    expect(l.engine.browser.get(chat.id)).toMatchObject({ running: true, stopped: false });
+    const stopped = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/stop`)).body;
+    expect(stopped).toMatchObject({ running: true, stopped: true, action: null });
+    expect(l.events.at(-1)).toEqual({ type: 'browser.updated', tab: expect.objectContaining({ stopped: true }) });
+    expect(l.engine.browser.stoppedFor(chat.id, 'r_1')).toBe(true);
+    expect(l.engine.db.prepare('SELECT stopped_run_id FROM browser_tabs WHERE chat_id = ?').pluck().get(chat.id)).toBe('r_1');
+    // The run ends; a new run browses again, and Master's click during it counts as Stop.
+    endRun(l, 'r_1');
+    liveRun(l, chat.id, 'r_2');
+    expect(l.engine.browser.stoppedFor(chat.id, 'r_2')).toBe(false);
+    expect(l.engine.browser.get(chat.id)).toMatchObject({ running: true, stopped: false });
+    l.host.emit({ type: 'input', id: chat.id });
+    expect(l.engine.browser.stoppedFor(chat.id, 'r_2')).toBe(true);
+    // Master's own navigation (the bar, a link) during a live run counts as Stop too.
+    endRun(l, 'r_2');
+    liveRun(l, chat.id, 'r_3');
+    await l.call('POST', `/browser/tabs/${chat.id}/nav`, { action: 'reload' });
+    expect(l.engine.browser.stoppedFor(chat.id, 'r_3')).toBe(true);
+    // Master's own pane has no agent: nothing to stop.
+    const own = await l.call<BrowserTab>('POST', '/browser/tabs/master/create');
+    expect((await l.call<{ error: string }>('POST', `/browser/tabs/${own.body.chatId}/stop`)).status).toBe(400);
+  });
+
+  it('#525 the lock survives a restart: the run that resumes the stopped one is stopped too; a new one is not', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atlas-browser-'));
+    try {
+      const dbFile = join(dir, 'atlas.db');
+      const first = await withBrowser({ dbFile, dataDir: dir });
+      const chat = await first.chat();
+      first.engine.browser.open(chat.id, 'https://example.com', 'agent');
+      liveRun(first, chat.id, 'r_a');
+      first.engine.browser.stop(chat.id);
+      await first.engine.stop();
+
+      const again = await withBrowser({ dbFile, dataDir: dir });
+      // The same run, resumed after the restart (runs.resumes): still stopped, and the tab says so.
+      endRun(again, 'r_a');
+      liveRun(again, chat.id, 'r_b', 'r_a');
+      expect(again.engine.browser.stoppedFor(chat.id, 'r_b')).toBe(true);
+      expect(again.engine.browser.get(chat.id)).toMatchObject({ running: true, stopped: true });
+      // A resume of that resume too.
+      endRun(again, 'r_b');
+      liveRun(again, chat.id, 'r_c', 'r_b');
+      expect(again.engine.browser.stoppedFor(chat.id, 'r_c')).toBe(true);
+      // A new run: unlocked.
+      endRun(again, 'r_c');
+      liveRun(again, chat.id, 'r_d');
+      expect(again.engine.browser.stoppedFor(chat.id, 'r_d')).toBe(false);
+      expect(again.engine.browser.get(chat.id)).toMatchObject({ running: true, stopped: false });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('the pane places the view; back, forward, reload; closing the tab or deleting the chat removes it', async () => {
@@ -260,7 +305,7 @@ describe('the shared browser (#298 S6)', () => {
     expect(l.host.calls.at(-1)).toEqual(['close', task.id]);
   });
 
-  it('restart (rule 2): the tab comes back with its last address and owner, in a new view, through the new proxy', async () => {
+  it('restart (rule 2): the tab comes back with its last address, in a new view, through the new proxy', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'atlas-browser-'));
     try {
       const dbFile = join(dir, 'atlas.db');
@@ -268,18 +313,17 @@ describe('the shared browser (#298 S6)', () => {
       const chat = await first.chat();
       await first.call('POST', `/browser/tabs/${chat.id}/open`, { url: 'https://example.com/start' });
       first.host.emit({ type: 'navigated', id: chat.id, url: 'https://example.com/second' });
-      await first.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' });
       await first.engine.stop();
 
       const again = await withBrowser({ dbFile, dataDir: dir });
       expect(again.host.calls).toEqual([]); // nothing opens until the pane shows it
       const tab = (await again.call<BrowserTab>('GET', `/browser/tabs/${chat.id}`)).body;
-      expect(tab).toMatchObject({ url: 'https://example.com/second', owner: 'agent' });
+      expect(tab).toMatchObject({ url: 'https://example.com/second', running: false, stopped: false });
       await again.call('PUT', '/browser/view', { chatId: chat.id, bounds: { x: 0, y: 0, width: 400, height: 300 } });
       const t = again.host.tabs.get(chat.id)!;
       expect(t.url).toBe('https://example.com/second');
       expect(t.proxy!.server).toBe(`127.0.0.1:${again.engine.network.port}`);
-      expect(again.host.owners.get(chat.id)).toBe('agent');
+      expect(again.host.owners.get(chat.id)).toBe('master');
       expect(again.host.shown.id).toBe(chat.id);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -298,7 +342,7 @@ describe('the browser tab in the pane (#306)', () => {
       const chat = await l.chat();
       // « + › Open a page »: an empty tab, Master's, no driver.
       const empty = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/create`)).body;
-      expect(empty).toMatchObject({ url: null, owner: 'master', agentUsed: false, via: null, action: null, needs: null });
+      expect(empty).toMatchObject({ url: null, agentUsed: false, via: null, action: null, running: false, stopped: false });
       let tabs = (await l.call<PanelTab[]>('GET', `/chats/${chat.id}/panel`)).body;
       expect(browserTab(tabs)).toMatchObject({ active: true, tab: { url: null } });
       // An artifact opened after it becomes the active tab; focusing the browser brings it back.
@@ -311,7 +355,7 @@ describe('the browser tab in the pane (#306)', () => {
       // A link: the same tab moves, says it came from a link; a pane update was sent.
       const n = l.events.length;
       const r = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/open`, { url: 'https://github.com/csoylu/atlas/pull/107', via: 'link' })).body;
-      expect(r).toMatchObject({ url: 'https://github.com/csoylu/atlas/pull/107', via: 'link', owner: 'master' });
+      expect(r).toMatchObject({ url: 'https://github.com/csoylu/atlas/pull/107', via: 'link' });
       expect(l.events.slice(n)).toContainEqual(expect.objectContaining({ type: 'panel.updated', chatId: chat.id }));
       // Creating again only shows the existing tab.
       expect((await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/create`)).body.url).toBe('https://github.com/csoylu/atlas/pull/107');
@@ -331,7 +375,7 @@ describe('the browser tab in the pane (#306)', () => {
     const l = await withBrowser();
     const chat = await l.chat();
     l.engine.browser.open(chat.id, 'https://example.com', 'agent');
-    expect(l.engine.browser.get(chat.id)).toMatchObject({ owner: 'agent', agentUsed: true, via: null });
+    expect(l.engine.browser.get(chat.id)).toMatchObject({ agentUsed: true, via: null });
     const t = l.engine.browser.acted(chat.id, { verb: 'clicked', target: 'Search', point: { x: 120, y: 40 } });
     expect(t.action).toMatchObject({ verb: 'clicked', target: 'Search', point: { x: 120, y: 40 } });
     expect(isDriving(t)).toBe(true);
@@ -340,14 +384,12 @@ describe('the browser tab in the pane (#306)', () => {
     l.engine.browser.acted(chat.id, { verb: 'typed in', target: 'Password', point: { x: 10, y: 80 } });
     expect(l.host.signals.at(-1)![1].caption).toBe('atlas typed in « Password »');
     expect(actionCaption('paris', { verb: 'opened', target: 'localhost:5173/tenders' })).toBe('paris opened localhost:5173/tenders');
-    // Master takes control: no longer driving; the agent's next action is refused (« Master is using the browser »).
-    const taken = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'master' })).body;
-    expect(isDriving(taken)).toBe(false);
-    expect(taken.agentUsed).toBe(true);
-    // Handed back, the agent drives again only once it acts.
-    const back = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' })).body;
-    expect(back.action).toBeNull();
-    expect(isDriving(back)).toBe(false);
+    // Master stops it (#525): no longer driving, even with a recent action.
+    expect(isDriving({ ...t, stopped: true })).toBe(false);
+    l.engine.db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r_s', ?, 'atlas', 'running', ?)").run(chat.id, new Date().toISOString());
+    const stopped = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/stop`)).body;
+    expect(stopped).toMatchObject({ action: null, stopped: true, agentUsed: true });
+    expect(isDriving(stopped)).toBe(false);
   });
 
   it('#520: a dialog the host reports is kept live (not in the tab), answered once; remake makes the view again at the same address', async () => {
@@ -373,17 +415,6 @@ describe('the browser tab in the pane (#306)', () => {
     l.engine.browser.remake(chat.id);
     expect(l.host.calls.map((c) => c[0])).toEqual(['close', 'open']);
     expect(l.host.calls[1]![1]).toMatchObject({ id: chat.id, url: 'https://example.com' });
-  });
-
-  it('a login wall: the agent asks for Master, the pane says why; handing back clears it', async () => {
-    const l = await withBrowser();
-    const chat = await l.chat();
-    l.engine.browser.open(chat.id, 'https://github.com/login', 'agent');
-    expect(l.engine.browser.ask(chat.id, 'to sign in to github.com').needs).toBe('to sign in to github.com');
-    await l.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'master' });
-    expect(l.engine.browser.get(chat.id)!.needs).toBe('to sign in to github.com');
-    const back = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' })).body;
-    expect(back.needs).toBeNull();
   });
 
   it('comment mode: a picture of the page and what is at a point, read as Master whoever drives', async () => {

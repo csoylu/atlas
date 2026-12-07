@@ -51,7 +51,7 @@ class FrozenHost implements BrowserHost {
   history() {}
   close() {}
   show() {}
-  setOwner() {}
+  setDriver() {}
   send = () => new Promise<never>(() => {});
   capture = () => new Promise<never>(() => {});
   signal() {}

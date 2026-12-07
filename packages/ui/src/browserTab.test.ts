@@ -4,8 +4,8 @@ import { browserTitle, hostOf, recentPages, whenText } from './browserTab.ts';
 import { draftKey } from './comments.ts';
 
 const tab = (o: Partial<BrowserTab>): BrowserTab => ({
-  chatId: 'c1', projectId: 'p', agentId: 'paris', url: null, title: '', owner: 'agent', loading: false, error: null, crashed: false,
-  agentUsed: false, needs: null, via: null, action: null, updatedAt: '2026-11-20T10:00:00.000Z', ...o,
+  chatId: 'c1', projectId: 'p', agentId: 'paris', url: null, title: '', loading: false, error: null, crashed: false,
+  agentUsed: false, running: false, stopped: false, via: null, action: null, updatedAt: '2026-11-20T10:00:00.000Z', ...o,
 });
 
 describe('the browser tab (#306)', () => {

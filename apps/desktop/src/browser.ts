@@ -9,8 +9,10 @@ import { cssPath, DRIVING_MS, findPassage, type BrowserPill, type BrowserSelecti
  * on the proxy's 407); loopback stays direct (Chromium's default bypass), so the agent's dev server opens. The engine
  * drives a page over CDP (`webContents.debugger`, attached after the first load).
  *
- * Input owner: while the agent has the tab, Master's mouse and keys in the view are refused (before-input-event,
- * before-mouse-event), except the events the agent's own CDP Input.* commands dispatch.
+ * Input (#525): nobody owns the tab. Master's mouse and keys always reach the page; each press or key is reported
+ * (`input`: during the agent's live run the engine counts it as Stop). The driver (`setDriver`, the engine's word on
+ * who acts now) only decides where a page dialog goes, whether a page that asks to stay is left, and the overlay; a
+ * click on the overlay hands the page to Master at once and reaches the page under it.
  *
  * Pages are hostile (an agent opens any site): every permission is denied (microphone, camera, notifications,
  * location, devices…), WebRTC sends no UDP outside the proxy, and a page reaches the system only through
@@ -18,10 +20,10 @@ import { cssPath, DRIVING_MS, findPassage, type BrowserPill, type BrowserSelecti
  * Everything else (smb:, file:, custom app schemes, a page opening things by itself) is refused, and the tab says so.
  *
  * Dialogs (#520): a page's alert, confirm or prompt on a tab the agent has is never drawn (a native box nobody sees
- * blocked the renderer, and every CDP call of the agent hung); it waits for the agent's answer (`answer`). On Master's
- * tabs Electron's own box shows, as before; one still waiting when Master takes control is shown to them then. A page
- * that asks to stay (beforeunload) is left anyway when the agent has the tab (Electron cancelled the navigation
- * silently: X's composer with a draft), and asked to Master in a box when they have it.
+ * blocked the renderer, and every CDP call of the agent hung); it waits for the agent's answer (`answer`). When Master
+ * drives, Electron's own box shows, as before; one still waiting when Master starts driving is shown to them then. A
+ * page that asks to stay (beforeunload) is left anyway when the agent drives (Electron cancelled the navigation
+ * silently: X's composer with a draft), and asked to Master in a box when they do.
  */
 
 interface Tab {
@@ -29,17 +31,16 @@ interface Tab {
   view: WebContentsView;
   partition: string;
   proxyKey: string;
-  owner: 'agent' | 'master';
-  /** Input.* commands of the agent in flight: their events pass the input block. */
+  /** Who acts on the page now (#525, the engine's setDriver; Master's own input makes it Master at once). */
+  driver: 'agent' | 'master';
+  /** Input.* commands of the agent in flight: their events are not Master's. */
   agentInput: number;
   attached: boolean;
-  /** Last time Master's blocked input was reported (one event per burst). */
-  blockedAt: number;
   /** Last time Master's own input reached the page (a user gesture, used once to open something outside). */
   gestureAt: number;
   /**
    * The agent's action shown over the page (#306): a transparent view laid on the page while the agent drives, with
-   * the accent edge, the pulse and the caption. It takes Master's clicks then (they are refused anyway, and reported).
+   * the accent edge, the pulse and the caption. Master's click on it goes to the page and hides it (#525).
    */
   overlay: WebContentsView | null;
   /** Until when the overlay shows (DRIVING_MS after the agent's last action). */
@@ -64,8 +65,6 @@ interface RunDialog {
   defaultPromptText: string;
 }
 type RunDialogListener = (info: RunDialog, cb: (ok: boolean, text: string) => void) => void;
-
-const BLOCK_REPORT_MS = 1500;
 
 /**
  * The overlay's page (#306, mockup « workbench » Browser › Agent clicks): an accent edge around the page, a pulse on
@@ -293,22 +292,22 @@ export class ElectronBrowser implements BrowserHost {
     return view;
   }
 
-  setOwner(id: string, owner: 'agent' | 'master'): void {
+  setDriver(id: string, driver: 'agent' | 'master'): void {
     const tab = this.tabs.get(id);
     if (!tab) return;
-    tab.owner = owner;
-    // #519: while the agent has it, the page keeps drawing and running off screen (its timers, animations and frames
+    tab.driver = driver;
+    // #519: while the agent drives, the page keeps drawing and running off screen (its timers, animations and frames
     // are not throttled, and it reads as visible): a task's tab is seldom on screen, and a page that waits for an
     // animation frame (a popup closing) would never react to the agent's click there. Master's tab is throttled again.
-    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setBackgroundThrottling(owner !== 'agent');
-    // A dialog the agent left open: Master has the page now, they see it (Electron's own box) and answer it.
-    if (owner === 'master' && tab.dialog) {
+    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setBackgroundThrottling(driver !== 'agent');
+    // A dialog the agent left open: Master drives now, they see it (Electron's own box) and answer it.
+    if (driver === 'master' && tab.dialog) {
       const d = tab.dialog;
       tab.dialog = null;
       this.emit({ type: 'dialog', id, dialog: null });
       this.nativeDialog(tab, d.info, d.answer);
     }
-    if (owner === 'master' && tab.overlayUntil) {
+    if (driver === 'master' && tab.overlayUntil) {
       tab.overlayUntil = 0; // Master drives: nothing over the page
       this.place();
     }
@@ -377,7 +376,7 @@ export class ElectronBrowser implements BrowserHost {
     // WebRTC: no UDP that skips the proxy (STUN would reach the internet directly, past the workspace's level).
     view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     view.setVisible(false);
-    const tab: Tab = { id: t.id, view, partition: t.partition, proxyKey, owner: 'master', agentInput: 0, attached: false, blockedAt: 0, gestureAt: 0, overlay: null, overlayUntil: 0, overlayTimer: null, sel: null, typing: false, selRead: 0, dialog: null };
+    const tab: Tab = { id: t.id, view, partition: t.partition, proxyKey, driver: 'master', agentInput: 0, attached: false, gestureAt: 0, overlay: null, overlayUntil: 0, overlayTimer: null, sel: null, typing: false, selRead: 0, dialog: null };
     this.tabs.set(t.id, tab);
     this.wire(tab, view.webContents);
     this.window()?.contentView.addChildView(view);
@@ -392,16 +391,22 @@ export class ElectronBrowser implements BrowserHost {
     void overlay.webContents.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(OVERLAY_HTML));
     overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     overlay.webContents.on('will-navigate', (e) => e.preventDefault());
-    // Master's click or key while the agent acts lands here: refused like on the page, and reported (the strip).
-    const blocked = (e: Electron.Event) => {
-      e.preventDefault();
-      const now = Date.now();
-      if (now - tab.blockedAt > BLOCK_REPORT_MS) this.emit({ type: 'input-blocked', id: tab.id });
-      tab.blockedAt = now;
+    // Master's click or key while the agent acts lands here (#525): Master drives from now on (the overlay goes, the
+    // engine hears it as Stop), and the click reaches the page under it, which takes the focus for the keys that follow.
+    const toPage = () => {
+      this.byMaster(tab);
+      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.focus();
     };
-    overlay.webContents.on('before-input-event', (e) => blocked(e));
+    overlay.webContents.on('before-input-event', (e, i) => {
+      e.preventDefault();
+      if (i.type === 'keyDown') toPage();
+    });
     overlay.webContents.on('before-mouse-event', (e, m) => {
-      if (m.type === 'mouseDown' || m.type === 'mouseWheel') blocked(e);
+      if (m.type === 'mouseMove' || m.type === 'mouseEnter' || m.type === 'mouseLeave') return;
+      e.preventDefault();
+      if (m.type === 'mouseDown') toPage();
+      // The press, its release and the wheel go on to the page (scrolling to watch is not a Stop).
+      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.sendInputEvent(m);
     });
     tab.overlay = overlay;
     this.window()?.contentView.addChildView(overlay);
@@ -468,7 +473,7 @@ export class ElectronBrowser implements BrowserHost {
     } catch {
       /* not a URL: refused below */
     }
-    const gesture = tab.owner === 'master' && Date.now() - tab.gestureAt < GESTURE_MS;
+    const gesture = Date.now() - tab.gestureAt < GESTURE_MS;
     if (schemes.includes(scheme) && gesture) {
       tab.gestureAt = 0;
       this.openExternal(url);
@@ -479,6 +484,16 @@ export class ElectronBrowser implements BrowserHost {
       ? `The page tried to open ${shown} outside Atlas: refused (${what === 'download' ? 'only http and https downloads' : `only ${EXTERNAL_SCHEMES.join(' and ')} links`} leave the pane).`
       : `The page tried to open ${shown} outside Atlas without your click: refused.`;
     this.emit({ type: 'refused', id: tab.id, url, message });
+  }
+
+  /**
+   * Master's own press or key on the page (#525): it is a gesture (a mailto: may open), Master drives from now on, and
+   * the engine hears it (during the agent's live run it counts as Stop). Never refused.
+   */
+  private byMaster(tab: Tab): void {
+    tab.gestureAt = Date.now();
+    if (tab.driver === 'agent') this.setDriver(tab.id, 'master');
+    this.emit({ type: 'input', id: tab.id });
   }
 
   private emit(e: BrowserHostEvent): void {
@@ -506,7 +521,7 @@ export class ElectronBrowser implements BrowserHost {
     this.natives.set(wc, own);
     ev.removeAllListeners('-run-dialog');
     ev.on('-run-dialog', (info: RunDialog, cb: (ok: boolean, text: string) => void) => {
-      if (tab.owner !== 'agent') return this.nativeDialog(tab, info, cb);
+      if (tab.driver !== 'agent') return this.nativeDialog(tab, info, cb);
       if (tab.dialog) return cb(false, ''); // one at a time, as Chromium does
       let done = false;
       const answer = (ok: boolean, text: string) => {
@@ -526,7 +541,7 @@ export class ElectronBrowser implements BrowserHost {
     // beforeunload (#520): a page that asks to stay. Electron cancels the navigation silently unless this is
     // prevented: the agent's navigation leaves anyway (and the engine says so); Master is asked.
     wc.on('will-prevent-unload', (e) => {
-      if (tab.owner === 'agent') {
+      if (tab.driver === 'agent') {
         e.preventDefault();
         return emit({ type: 'left', id });
       }
@@ -574,18 +589,10 @@ export class ElectronBrowser implements BrowserHost {
       // A sub-frame's navigation to another scheme (an iframe pointed at smb:…): refused the same way.
       if (!e.isMainFrame && !/^(https?|about|data|blob):/i.test(e.url)) e.preventDefault();
     });
-    const block = (e: Electron.Event) => {
-      if (tab.agentInput > 0) return; // the agent's own CDP input
-      if (tab.owner !== 'agent') {
-        tab.gestureAt = Date.now();
-        return;
-      }
-      e.preventDefault();
-      const now = Date.now();
-      // Reported at most every BLOCK_REPORT_MS (the strip: « Take control to use it yourself »). It never takes
-      // control by itself (#520): Master's « Take control » does.
-      if (now - tab.blockedAt > BLOCK_REPORT_MS) emit({ type: 'input-blocked', id });
-      tab.blockedAt = now;
+    // Master's press or key (not the agent's own CDP input, not a key or button let go): it reaches the page, and is said.
+    const master = (press: boolean) => {
+      if (tab.agentInput > 0 || !press) return;
+      this.byMaster(tab);
     };
     wc.on('before-input-event', (e, i) => {
       // Q quotes Master's selection (#368): only with one, no field focused, no modifier; any other key is the page's.
@@ -594,16 +601,16 @@ export class ElectronBrowser implements BrowserHost {
         e.preventDefault();
         return emit({ type: 'quote', id, via: 'key' });
       }
-      block(e);
-      if (i.type === 'keyUp' && tab.agentInput === 0 && tab.owner === 'master') this.readSelection(tab);
+      master((i.type === 'keyDown' || i.type === 'rawKeyDown') && !i.isAutoRepeat);
+      if (i.type === 'keyUp' && tab.agentInput === 0) this.readSelection(tab);
     });
     wc.on('before-mouse-event', (e, m) => {
-      // Moving over the page shows nothing to the agent: only presses, the wheel and menus are blocked.
+      // Moving over the page or scrolling it is not acting on it: only presses are Master's input (#525).
       if (m.type === 'mouseMove' || m.type === 'mouseEnter' || m.type === 'mouseLeave') return;
       // The wheel scrolls the page from under the pill: it goes (#368).
       if (m.type === 'mouseWheel' && tab.agentInput === 0) this.forget(id);
-      block(e);
-      if (m.type === 'mouseUp' && tab.agentInput === 0 && tab.owner === 'master') this.readSelection(tab);
+      master(m.type === 'mouseDown');
+      if (m.type === 'mouseUp' && tab.agentInput === 0) this.readSelection(tab);
     });
   }
 
@@ -637,7 +644,7 @@ export class ElectronBrowser implements BrowserHost {
       tab.view.setVisible(on);
       const o = tab.overlay;
       if (o && !o.webContents.isDestroyed()) {
-        const over = !!bounds && tab.owner === 'agent' && Date.now() < tab.overlayUntil;
+        const over = !!bounds && tab.driver === 'agent' && Date.now() < tab.overlayUntil;
         if (over) {
           o.setBounds(bounds);
           win.contentView.addChildView(o); // on top of the page

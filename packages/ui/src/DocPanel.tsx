@@ -105,9 +105,6 @@ export function DocPanel(props: {
   const flashWant = usePaneFlash(() => true);
   const browserTab = tabs.find((t) => t.kind === 'browser')?.tab;
   const driving = useDriving(browserTab);
-  // Master's click refused while the agent acts (#298 §3.1): the pane's strip says so for a moment.
-  const [blockedAt, setBlockedAt] = useState(0);
-  useEffect(() => props.stream.listen('browser:' + chatId, (e) => e.type === 'browser' && e.blocked && setBlockedAt(Date.now())), [props.stream, chatId]);
   // The pane's width: under 520 px the browser's bar uses short labels (mockup).
   const [narrow, setNarrow] = useState(false);
   // Comment mode (#304): on for the open tab; a pick opens the box, Add puts the comment in the composer.
@@ -550,7 +547,6 @@ export function DocPanel(props: {
           status={browserStatus}
           phone={phone}
           tight={narrow}
-          blockedAt={blockedAt}
           comment={pageOn ? comment : undefined}
           commenting={commenting}
           quoting={quoting}

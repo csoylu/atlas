@@ -1,6 +1,6 @@
 // The chat's browser in the pane (#306, mockup « the right pane as a workbench » › Browser; behaviour #298 §3): the
-// bar (back, forward, reload or stop, the address, who drives), the strips (needs you, opened from a link, the agent
-// is acting), the states (empty, blocked by the workspace's internet setting, crashed, a load that failed) and the
+// bar (back, forward, reload or stop, the address, the agent driving with Stop: #525), the strip (opened from a link),
+// the states (empty, blocked by the workspace's internet setting, crashed, a load that failed) and the
 // page itself, which is not DOM: the desktop app lays a native view over `.wb-view` (PUT /api/browser/view). The
 // agent's pulse, caption and accent edge are drawn by the desktop over the page (apps/desktop/src/browser.ts).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -122,8 +122,6 @@ export function BrowserPane(props: {
   phone: boolean;
   /** The pane is narrower than 520 px: short labels (mockup). */
   tight: boolean;
-  /** Master's click was refused while the agent acts (a moment, then it goes). */
-  blockedAt: number;
   comment?: PaneComment;
   commenting: boolean;
   /** A quote's note box is open (#368): the page waits on its picture, as in comment mode, so the box shows over it. */
@@ -165,19 +163,11 @@ export function BrowserPane(props: {
     };
   }, [freeze, chatId, onError]);
   useViewBounds(chatId, view, available && state === 'page' && !freeze, onError);
-  // The blocked strip shows for a moment after Master's refused click.
-  const [blockedNow, setBlockedNow] = useState(false);
-  useEffect(() => {
-    if (!props.blockedAt) return;
-    setBlockedNow(true);
-    const t = setTimeout(() => setBlockedNow(false), 3000);
-    return () => clearTimeout(t);
-  }, [props.blockedAt]);
   // An empty tab: the address bar takes the focus (mockup: empty state).
   useEffect(() => {
     if (state === 'empty' && !props.phone) addr.current?.focus();
   }, [state, props.phone]);
-  const owner = (o: 'agent' | 'master') => void api.browserOwner(chatId, o).catch(onError);
+  const stop = () => void api.browserStop(chatId).catch(onError);
   const nav = (a: 'back' | 'forward' | 'reload' | 'stop') => void api.browserNav(chatId, a).catch(onError);
   const go = (text: string) => {
     const t = text.trim();
@@ -187,29 +177,23 @@ export function BrowserPane(props: {
     void api.browserOpen(chatId, normalizeAddress(t), 'typed').catch(onError);
   };
   const tight = props.tight;
-  const needs = tab.needs && tab.owner === 'agent';
-  // #520: Master has the agent's tab and the agent tried to act: it waits on Master, the strip says so.
-  const waiting = !!agent && tab.owner === 'master' && tab.agentUsed && !tab.needs && !!tab.action?.refused;
+  // #525: while the agent's run is live, one Stop: the browser is off for the rest of that run (a new run unlocks it).
+  // Master's own click or key in the page does the same. After it, a quiet « Stopped » until the run ends.
   let driver: ReactNode = null;
-  if (agent && tab.owner === 'agent' && tab.agentUsed)
+  if (agent && tab.running && tab.stopped)
     driver = (
-      <span className="wb-driver" title={`${agent} is driving`}>
-        <AgentFace id={agent} />
-        {!tight && <span>{agent} is driving</span>}
-        {!needs && (
-          <button type="button" className="btn small" title="Your clicks and keys go to the page; the agent waits" onClick={() => owner('master')}>
-            {tight ? 'Take over' : 'Take control'}
-          </button>
-        )}
+      <span className="wb-driver" title={`You stopped ${agent}’s browser work: it is off until ${agent}’s next run`}>
+        <span className="you">{tight ? 'Stopped' : `Stopped for this run`}</span>
       </span>
     );
-  else if (agent && tab.owner === 'master' && tab.agentUsed)
+  else if (agent && tab.running && tab.agentUsed)
     driver = (
       <span className="wb-driver">
-        <span className="you">{tight ? 'You' : 'You have the browser'}</span>
-        {!tab.needs && !waiting && <button type="button" className="btn small" title={`${agent} gets the page as it is now`} onClick={() => owner('agent')}>
-          {tight ? 'Hand back' : `Hand back to ${agent}`}
-        </button>}
+        {driving && <AgentFace id={agent} />}
+        {driving && !tight && <span>{agent} is driving</span>}
+        <button type="button" className="btn small" title={`Stop ${agent}’s browser work for the rest of this run`} onClick={stop}>
+          Stop
+        </button>
       </span>
     );
   const secure = tab.url?.startsWith('https://');
@@ -273,50 +257,7 @@ export function BrowserPane(props: {
         {props.more}
         {tab.loading && <span className="wb-progress" aria-hidden="true" />}
       </div>
-      {needs && agent && (
-        <div className="wb-strip warn" role="status">
-          <Icon.warn />
-          <span className="grow">
-            <b>{agent} needs you</b> {needsText(tab.needs!)} Take control, then hand it back. {agent} doesn’t see what you type.
-          </span>
-          <button type="button" className="btn small primary" onClick={() => owner('master')}>
-            Take control
-          </button>
-        </div>
-      )}
-      {tab.needs && tab.owner === 'master' && agent && (
-        // #519: browser_ask hands Master the page at once: the reason stays in view until Master hands it back.
-        <div className="wb-strip warn" role="status">
-          <Icon.warn />
-          <span className="grow">
-            <b>{agent} asked you</b> {needsText(tab.needs)} When you’re done, hand it back. {agent} doesn’t see what you type.
-          </span>
-          <button type="button" className="btn small primary" onClick={() => owner('agent')}>
-            Hand back to {agent}
-          </button>
-        </div>
-      )}
-      {blockedNow && agent && !needs && (
-        <div className="wb-strip" role="status">
-          <AgentFace id={agent} />
-          <span className="grow">{agent} has this browser: your clicks don’t reach the page. Take control to use it yourself.</span>
-          <button type="button" className="btn small" onClick={() => owner('master')}>
-            Take control
-          </button>
-        </div>
-      )}
-      {waiting && (
-        <div className="wb-strip warn" role="status">
-          <Icon.warn />
-          <span className="grow">
-            <b>{agent} is waiting for the browser.</b> You have it. Hand it back when you’re done.
-          </span>
-          <button type="button" className="btn small primary" onClick={() => owner('agent')}>
-            {tight ? 'Hand back' : `Hand back to ${agent}`}
-          </button>
-        </div>
-      )}
-      {tab.via === 'link' && state === 'page' && !needs && !blockedNow && !waiting && (
+      {tab.via === 'link' && state === 'page' && (
         <div className="wb-strip acc">
           <span className="grow">Opened from your link in the chat.</span>
           <a className="btn small ghost" href={tab.url ?? '#'} target="_blank" rel="noreferrer" data-external="1">
@@ -384,12 +325,6 @@ export function BrowserPane(props: {
   );
 }
 
-
-/** « to sign in to github.com. » from the agent's reason (browser_ask): ends with a full stop. */
-function needsText(why: string): string {
-  const t = why.trim().replace(/\s+/g, ' ');
-  return /[.!?]$/.test(t) ? t : t + '.';
-}
 
 /** No page yet: the address bar is focused; the pages this agent's browser opened lately, one click away. */
 function NoPage({ chatId, agent, onOpen, onError }: { chatId: string; agent: string | null; onOpen(url: string): void; onError(e: unknown): void }) {

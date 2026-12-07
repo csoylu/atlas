@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { actionCaption, type ContentBlock } from '@atlas/shared';
-import { launch } from '../test/kit/index.ts';
+import { launch, until } from '../test/kit/index.ts';
 import type { BrowserDialog, BrowserHost, HostEvent, HostTab } from './browser.ts';
 import type { ModelRequest } from './providers/types.ts';
 import type { SecretStore } from './secrets.ts';
-import { BUSY, HANDED_BACK, keyEvents, renderAxTree, runBrowserTool, timedOut } from './browserTools.ts';
+import { keyEvents, STOPPED, STOPPED_NOW, renderAxTree, runBrowserTool, timedOut } from './browserTools.ts';
 
 /** #298 S7: the agent's browser tools against a fake BrowserHost that answers CDP for a small page. */
 
@@ -88,9 +88,13 @@ class FakeHost implements BrowserHost {
   }
 
   show() {}
-  owner: 'agent' | 'master' = 'master';
-  setOwner(_id: string, o: 'agent' | 'master') {
-    this.owner = o;
+  driver: 'agent' | 'master' = 'master';
+  setDriver(_id: string, d: 'agent' | 'master') {
+    this.driver = d;
+  }
+  /** Master's own click or key in the page (#525). */
+  input(id: string) {
+    this.emit({ type: 'input', id });
   }
   /** Pictures taken by the host (#519: the agent's screenshot, drawn even for a tab not on screen). */
   captured = 0;
@@ -206,9 +210,13 @@ async function setup(withHost = true) {
   const host = new FakeHost();
   const l = await launch({ dispatch: false, env: {}, ...(withHost ? { browser: host } : {}) });
   const chat = await l.chat();
-  const ctx = () => ({ browser: l.engine.browser, chatId: chat.id, workdir: l.workdir, signal: new AbortController().signal });
-  const tool = (name: string, input: Record<string, unknown>) => runBrowserTool(name, input, ctx());
-  return { ...l, host, chat, tool };
+  const ctx = (runId = 'r_test') => ({ browser: l.engine.browser, chatId: chat.id, runId, workdir: l.workdir, signal: new AbortController().signal });
+  const tool = (name: string, input: Record<string, unknown>, runId?: string) => runBrowserTool(name, input, ctx(runId));
+  /** A run of the chat's agent going now (#525: what Master's Stop stops). */
+  const live = (id: string) =>
+    l.engine.db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES (?, ?, 'atlas', 'running', ?)").run(id, chat.id, new Date().toISOString());
+  const end = (id: string) => l.engine.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+  return { ...l, host, chat, tool, live, end };
 }
 
 describe('browser tools (#298 S7)', () => {
@@ -222,7 +230,8 @@ describe('browser tools (#298 S7)', () => {
       await l.engine.runner.settled(card.id);
       const names = l.fake.calls[0]!.tools.map((t) => t.name);
       const browserNames = names.filter((n) => n.startsWith('browser_'));
-      expect(browserNames).toEqual(withHost ? ['browser_open', 'browser_snapshot', 'browser_act', 'browser_ask'] : []);
+      expect(browserNames).toEqual(withHost ? ['browser_open', 'browser_snapshot', 'browser_act'] : []);
+      expect(names).not.toContain('browser_ask'); // #525: no hand-over; an agent asks Master with a normal question
       expect(names).toContain('screenshot'); // unchanged
       const r = lastResult(l.fake.calls[1]!);
       expect(r.content).toBe(withHost ? "No page is open in this chat's browser: browser_open a URL first." : 'unknown tool browser_snapshot');
@@ -246,8 +255,9 @@ describe('browser tools (#298 S7)', () => {
     expect(r.content).toContain('- textbox "Name" [ref=7] focused');
     expect(r.content).toContain('[secret TOK]');
     expect(r.content).not.toContain(SECRET);
-    // The agent opened it: the agent has the input.
-    expect(l.engine.browser.get(card.id)).toMatchObject({ owner: 'agent', url: 'http://127.0.0.1:5173/login' });
+    // The agent opened it: the agent drives (the host lets a dialog wait for it).
+    expect(l.engine.browser.get(card.id)).toMatchObject({ agentUsed: true, url: 'http://127.0.0.1:5173/login' });
+    expect(host.driver).toBe('agent');
   });
 
   it('act: click at the middle of the ref’s box, type, press, select, scroll, back; each returns the new snapshot', async () => {
@@ -310,36 +320,87 @@ describe('browser tools (#298 S7)', () => {
     expect(l.engine.browser.get(l.chat.id)!.action).toMatchObject({ verb: 'scrolled' });
   });
 
-  it('browser_ask: the pane says why, Master gets the input at once; handing back clears it and the agent reads the page', async () => {
+  it('#525 Stop mid-action: the call returns at once, the browser is off for the rest of the run; a new run browses again', async () => {
     const l = await setup();
-    await l.tool('browser_open', { url: 'https://github.com/login' });
-    const r = await l.tool('browser_ask', { why: 'sign in to github.com' });
+    await l.tool('browser_open', { url: 'http://localhost:3000/a' }, 'r_1');
+    l.live('r_1');
+    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ running: true, stopped: false });
+    // A call that hangs (the page never answers): Master's Stop ends it at once, with the reason.
+    l.host.silent.add('Accessibility.getFullAXTree');
+    const p = l.tool('browser_snapshot', {}, 'r_1');
+    await until(() => l.host.sent.some((s) => s.method === 'Accessibility.getFullAXTree'), 'the snapshot to be sent');
+    expect((await l.call('POST', `/browser/tabs/${l.chat.id}/stop`)).status).toBe(200);
+    expect(await p).toEqual({ output: STOPPED_NOW, isError: true });
+    expect(STOPPED_NOW).toMatch(/^Master stopped your browser work: .*the browser is off for the rest of this run\. Carry on without it, or ask Master\.$/);
+    l.host.silent.clear();
+    // Every later call of the run: refused at once, nothing sent to the page.
+    l.host.sent = [];
+    for (const [name, input] of [
+      ['browser_snapshot', {}],
+      ['browser_act', { action: 'click', ref: 5 }],
+      ['browser_open', { url: 'http://localhost:3000/z' }],
+    ] as const)
+      expect(await l.tool(name, input, 'r_1')).toEqual({ output: STOPPED, isError: true });
+    expect(l.host.sent).toEqual([]);
+    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ url: 'http://localhost:3000/a', stopped: true });
+    // Nothing else unlocks it while the run lasts: no hand back, no timer.
+    expect((await fetch(`${l.api}/browser/tabs/${l.chat.id}/owner`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"owner":"agent"}' })).status).toBe(404);
+    expect(await l.tool('browser_snapshot', {}, 'r_1')).toEqual({ output: STOPPED, isError: true });
+    // A new run (Master wrote, the task resumed): it browses again.
+    l.end('r_1');
+    l.live('r_2');
+    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ running: true, stopped: false });
+    const r = await l.tool('browser_act', { action: 'click', ref: 5 }, 'r_2');
     expect(r.isError).toBe(false);
-    expect(r.output).toContain('Stop here and wait');
-    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ owner: 'master', needs: 'sign in to github.com' });
-    expect(l.host.owner).toBe('master');
-    expect(await l.tool('browser_snapshot', {})).toEqual({ output: BUSY, isError: true });
-    await l.call('POST', `/browser/tabs/${l.chat.id}/owner`, { owner: 'agent' });
-    expect(l.engine.browser.get(l.chat.id)!.needs).toBeNull();
-    expect((await l.tool('browser_snapshot', {})).output.startsWith(HANDED_BACK)).toBe(true);
+    expect(l.host.sent.some((s) => s.method === 'Input.dispatchMouseEvent')).toBe(true);
   });
 
-  it('#519 browser_ask in a task: the task’s own tab says why and is Master’s; Master hands it back through the API, the agent reads the page', async () => {
+  it('#525 Master’s click or key in the page during a live run counts as Stop; with no live run it just works', async () => {
     const l = await setup();
-    const card = l.engine.kanban.create({ title: 'post on X', assignee: 'atlas' }, 'user');
-    const tool = (name: string, input: Record<string, unknown>) => runBrowserTool(name, input, { browser: l.engine.browser, chatId: card.id, workdir: l.workdir, signal: new AbortController().signal });
-    await tool('browser_open', { url: 'https://x.com/compose/post' });
-    expect((await tool('browser_ask', { why: 'close the popup over the composer' })).isError).toBe(false);
-    // What the task view reads (GET /browser/tabs/:card): the reason, Master has it.
-    const got = await l.call('GET', `/browser/tabs/${card.id}`);
-    expect(got.body).toMatchObject({ chatId: card.id, agentId: 'atlas', owner: 'master', needs: 'close the popup over the composer', url: 'https://x.com/compose/post' });
-    expect(await tool('browser_act', { action: 'click', ref: 5 })).toEqual({ output: BUSY, isError: true });
-    // Hand back from the task view.
-    expect((await l.call('POST', `/browser/tabs/${card.id}/owner`, { owner: 'agent' })).status).toBe(200);
-    expect(l.engine.browser.get(card.id)).toMatchObject({ owner: 'agent', needs: null });
-    expect((await tool('browser_snapshot', {})).output.startsWith(HANDED_BACK)).toBe(true);
-    // The chat's tab is apart: untouched.
-    expect(l.engine.browser.get(l.chat.id)).toBeNull();
+    await l.tool('browser_open', { url: 'http://localhost:3000/a' }, 'r_1');
+    // No live run: Master's input reaches the page, nothing is stopped, the agent's next run browses.
+    l.host.input(l.chat.id);
+    expect(l.host.driver).toBe('master');
+    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ running: false, stopped: false });
+    l.live('r_2');
+    expect((await l.tool('browser_snapshot', {}, 'r_2')).isError).toBe(false);
+    expect(l.host.driver).toBe('agent');
+    // During the run, mid-action: Master's click cancels the call and stops the run's browser.
+    l.host.silent.add('Input.dispatchMouseEvent');
+    const p = l.tool('browser_act', { action: 'click', ref: 5 }, 'r_2');
+    await until(() => l.host.sent.some((s) => s.method === 'Input.dispatchMouseEvent'), 'the click to be sent');
+    l.host.input(l.chat.id);
+    expect(await p).toEqual({ output: STOPPED_NOW, isError: true });
+    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ running: true, stopped: true, action: null });
+    expect(await l.tool('browser_snapshot', {}, 'r_2')).toEqual({ output: STOPPED, isError: true });
+  });
+
+  it('#525 in a run: Stop during a call (a hung scroll), the run goes on to its next turn, every later browser call refused', async () => {
+    const host = new FakeHost();
+    const l = await launch({
+      dispatch: false,
+      env: {},
+      browser: host,
+      script: [
+        use('t1', 'browser_open', { url: 'http://localhost:5173/' }),
+        use('t2', 'browser_act', { action: 'scroll', text: 'down' }),
+        use('t3', 'browser_open', { url: 'http://localhost:5173/other' }),
+        [{ type: 'text', text: 'carried on without it' }],
+      ],
+    });
+    const card = l.engine.kanban.create({ title: 'b', assignee: 'atlas' }, 'user');
+    l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
+    // browser_open's page answers; the scroll hangs (the page never answers) until Master stops it.
+    host.silent.add('Input.dispatchMouseEvent');
+    l.engine.runner.wake(card.id);
+    await until(() => host.sent.some((x) => x.method === 'Input.dispatchMouseEvent'), 'the scroll to hang');
+    expect((await l.call<{ running: boolean }>('POST', `/browser/tabs/${card.id}/stop`)).body).toMatchObject({ running: true, stopped: true });
+    await l.engine.runner.settled(card.id);
+    expect(l.fake.calls).toHaveLength(4);
+    expect(lastResult(l.fake.calls[2]!)).toMatchObject({ content: STOPPED_NOW, is_error: true });
+    expect(lastResult(l.fake.calls[3]!)).toMatchObject({ content: STOPPED, is_error: true });
+    expect(host.url).toBe('http://localhost:5173/'); // the refused open did nothing
+    expect(l.engine.browser.get(card.id)).toMatchObject({ running: false, stopped: false });
   });
 
   it('snapshot with image: a screenshot saved in the workspace and returned as a picture', async () => {
@@ -352,45 +413,6 @@ describe('browser tools (#298 S7)', () => {
     // Taken by the host (capturePage draws a hidden view), never CDP's Page.captureScreenshot (#519).
     expect(l.host.captured).toBe(1);
     expect(l.host.sent.map((s) => s.method)).not.toContain('Page.captureScreenshot');
-  });
-
-  it('while Master drives: « Master is using the browser » at once, nothing sent; after hand back: that line and a fresh snapshot, the action not done', async () => {
-    const l = await setup();
-    await l.tool('browser_open', { url: 'http://localhost:3000/a' });
-    await l.call('POST', `/browser/tabs/${l.chat.id}/owner`, { owner: 'master' });
-    l.host.sent = [];
-    l.host.signals = [];
-    const events: { type: string; tab?: { action: { verb: string; target: string; refused?: boolean } | null } }[] = [];
-    l.engine.bus.on((e) => void events.push(e as (typeof events)[number]));
-    for (const [name, input] of [
-      ['browser_snapshot', {}],
-      ['browser_act', { action: 'click', ref: 5 }],
-      ['browser_open', { url: 'http://localhost:3000/z' }],
-    ] as const) {
-      const r = await l.tool(name, input);
-      expect(r).toEqual({ output: BUSY, isError: true });
-    }
-    // Only a read of the element's name, for the pane's caption: no input reached the page.
-    expect(l.host.sent.map((s) => s.method)).toEqual(['Accessibility.getPartialAXTree']);
-    expect(events.some((e) => e.type === 'browser.updated' && e.tab?.action?.refused && e.tab.action.verb === 'clicked' && e.tab.action.target === 'Click me')).toBe(true);
-    expect(l.engine.browser.get(l.chat.id)!.url).toBe('http://localhost:3000/a');
-    expect(l.engine.browser.get(l.chat.id)!.action).toMatchObject({ verb: 'opened', target: 'localhost:3000/z', refused: true });
-    expect(actionCaption('atlas', l.engine.browser.get(l.chat.id)!.action!)).toBe('atlas tried to open localhost:3000/z: you have control');
-    expect(l.host.signals).toEqual([]); // the overlay shows only while the agent drives
-
-    // Master types in the page, then hands back.
-    l.host.value = 'typed by Master';
-    await l.call('POST', `/browser/tabs/${l.chat.id}/owner`, { owner: 'agent' });
-    const r = await l.tool('browser_act', { action: 'click', ref: 5 });
-    expect(r.isError).toBe(false);
-    expect(r.output.startsWith(HANDED_BACK + '\nPage: Title of /a')).toBe(true);
-    expect(r.output).toContain('value="typed by Master"');
-    expect(r.output).toContain('Your action was not done');
-    expect(l.host.sent.some((s) => s.method === 'Input.dispatchMouseEvent')).toBe(false);
-    // Once only: the next call acts.
-    const again = await l.tool('browser_act', { action: 'click', ref: 5 });
-    expect(again.output).not.toContain(HANDED_BACK);
-    expect(l.host.sent.some((s) => s.method === 'Input.dispatchMouseEvent')).toBe(true);
   });
 });
 
@@ -447,16 +469,6 @@ describe('upload a workspace file to a file input (#511)', () => {
     expect((await l.tool('browser_act', { action: 'upload', path: 'a.png' })).output).toBe('upload needs a ref from the snapshot');
     expect(l.host.files).toEqual([]);
   });
-
-  it('refused while Master has the browser; the pane says what was tried', async () => {
-    const l = await setup();
-    writeFileSync(join(l.workdir, 'a.png'), 'png');
-    await l.tool('browser_open', { url: 'http://localhost:3000/compose' });
-    await l.call('POST', `/browser/tabs/${l.chat.id}/owner`, { owner: 'master' });
-    expect(await l.tool('browser_act', { action: 'upload', ref: 11, path: 'a.png' })).toEqual({ output: BUSY, isError: true });
-    expect(l.host.files).toEqual([]);
-    expect(actionCaption('atlas', l.engine.browser.get(l.chat.id)!.action!)).toBe('atlas tried to attach « a.png »: you have control');
-  });
 });
 
 describe('a page that never answers (#452)', () => {
@@ -504,7 +516,7 @@ describe('a page that never answers (#452)', () => {
     await l.tool('browser_open', { url: 'http://localhost:5173/' });
     l.host.silent.add('Input.dispatchMouseEvent');
     const stop = new AbortController();
-    const p = runBrowserTool('browser_act', { action: 'scroll', text: 'down' }, { browser: l.engine.browser, chatId: l.chat.id, workdir: l.workdir, signal: stop.signal });
+    const p = runBrowserTool('browser_act', { action: 'scroll', text: 'down' }, { browser: l.engine.browser, chatId: l.chat.id, runId: 'r_test', workdir: l.workdir, signal: stop.signal });
     setTimeout(() => stop.abort(new Error('stopped')), 20);
     await expect(p).rejects.toThrow('stopped');
   });
@@ -590,7 +602,8 @@ describe('dialogs, beforeunload and stuck pages (#520)', () => {
     expect(msg).toContain('within 60 s (waiting for Page.captureScreenshot)');
     expect(msg).toContain('A dialog is open on the page (confirm: « Delete this post? »)');
     expect(msg).toContain('browser_act dialog');
-    expect(timedOut(1_000, null)).toMatch(/browser_act press Escape .*browser_act reload .*browser_ask Master only for what needs them: a sign-in, a captcha, a payment/);
+    expect(timedOut(1_000, null)).toMatch(/browser_act press Escape .*browser_act reload .*Ask Master \(a question, or task_block in a task\) only for what needs them: a sign-in, a captcha, a payment/);
+    expect(timedOut(1_000, null)).not.toContain('browser_ask');
     // In a call: a dialog the host reported while no page call was waiting (the race the abort cannot see).
     const l = await setup();
     await l.tool('browser_open', { url: 'http://localhost:5173/x' });
@@ -621,21 +634,10 @@ describe('dialogs, beforeunload and stuck pages (#520)', () => {
     expect(again.output).toContain('its view was made again at the same address, with the same profile');
     expect(again.output).toContain('URL: http://localhost:5173/app');
     expect(l.host.closed).toBe(1);
-    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ url: 'http://localhost:5173/app', owner: 'agent' });
+    expect(l.engine.browser.get(l.chat.id)).toMatchObject({ url: 'http://localhost:5173/app' });
     // With a dialog open: dismissed first.
     l.host.openDialog(l.chat.id, ALERT);
     expect((await l.tool('browser_act', { action: 'reload' })).output).toMatch(/^Dismissed the page's dialog \(alert: « Saved! »\) to reload\.\nReloaded\./);
-  });
-
-  it('refused while Master has it: the result says where Master clicks to hand it back', async () => {
-    const l = await setup();
-    await l.tool('browser_open', { url: 'http://localhost:5173/' });
-    l.engine.browser.setOwner(l.chat.id, 'master');
-    const r = await l.tool('browser_snapshot', {});
-    expect(r).toEqual({ output: BUSY, isError: true });
-    expect(BUSY).toContain('click Hand back at the top of its browser tab');
-    // The pane knows the agent waits on Master (the « waiting for the browser » strip).
-    expect(actionCaption('atlas', l.engine.browser.get(l.chat.id)!.action!)).toBe('atlas tried to read the page: you have control');
   });
 });
 

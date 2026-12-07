@@ -46,8 +46,8 @@ import type { ShellEnv } from './shellEnv.ts';
 import type { Sandbox } from './sandbox.ts';
 import type { Network } from './network.ts';
 import { FaviconRefused, type Favicons } from './favicons.ts';
-import { BrowserBusyError, type Browser } from './browser.ts';
-import { BrowserInspect, BrowserNav, BrowserFlash, BrowserOpen, BrowserPill, BrowserSetOwner, BrowserView } from '@atlas/shared';
+import type { Browser } from './browser.ts';
+import { BrowserInspect, BrowserNav, BrowserFlash, BrowserOpen, BrowserPill, BrowserView } from '@atlas/shared';
 import { DEFAULT_CONTEXT_WINDOW, MEMORY_BUDGET, MEMORY_BUDGET_GLOBAL, type About, type MemoryBudget, type Timeline } from '@atlas/shared';
 
 /** Who the UI acts as. One user (design §1). */
@@ -102,7 +102,7 @@ export function createApi(deps: {
   network: Network;
   /** Site icons of web results (#361). */
   favicons: Favicons;
-  /** The shared browser (#298 §3, S6): tabs per chat, the pane's view, input owner. */
+  /** The shared browser (#298 §3, S6): tabs per chat, the pane's view, Master's Stop. */
   browser: Browser;
   bus: Bus;
   dataDir: string;
@@ -240,9 +240,9 @@ export function createApi(deps: {
   app.post('/api/browser/tabs/:chatId/nav', (req, res) => {
     res.json(deps.browser.nav(req.params.chatId, BrowserNav.parse(req.body).action));
   });
-  /** Take control ('master') or hand back ('agent'). */
-  app.post('/api/browser/tabs/:chatId/owner', (req, res) => {
-    res.json(deps.browser.setOwner(req.params.chatId, BrowserSetOwner.parse(req.body).owner));
+  /** Master's Stop (#525): the agent's browser call is cancelled and the browser is off for the rest of its run. */
+  app.post('/api/browser/tabs/:chatId/stop', (req, res) => {
+    res.json(deps.browser.stop(req.params.chatId));
   });
   app.delete('/api/browser/tabs/:chatId', (req, res) => {
     deps.browser.close(req.params.chatId);
@@ -1343,7 +1343,7 @@ export function createApi(deps: {
     if (err instanceof ZodError) res.status(400).json({ error: 'invalid request', issues: err.issues });
     else if (err instanceof NotFoundError) res.status(404).json({ error: err.message });
     else if (err instanceof SecretsPasswordError) res.status(403).json({ error: err.message });
-    else if (err instanceof ConflictError || err instanceof BrowserBusyError) res.status(409).json({ error: err.message });
+    else if (err instanceof ConflictError) res.status(409).json({ error: err.message });
     else if (err instanceof InvalidError) res.status(400).json({ error: err.message });
     else if ((err as { type?: string }).type === 'entity.too.large')
       res.status(413).json({ error: `the request is over ${((err as { limit: number }).limit / 1024 / 1024).toFixed(1)} MB` });

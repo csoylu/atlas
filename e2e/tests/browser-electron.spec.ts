@@ -11,7 +11,8 @@ import { createRequire } from 'node:module';
  * #298 S6: the shared browser in a real Electron (the desktop's ElectronBrowser + the engine in-process, as in the
  * app). A chat's tab opens in a WebContentsView of its workspace's profile, through the allow-list proxy; a restart
  * brings the same address back; agent A's profile holds no cookie of agent B; a host outside the allow-list is
- * refused in the pane; Master's input is blocked while the agent has the tab. The pane UI (#306) is not part of S6.
+ * refused in the pane; Master's input always reaches the page and, during the agent's live run, counts as Stop (#525).
+ * The pane UI (#306) is not part of S6.
  */
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -89,7 +90,7 @@ async function launch(dataDir: string) {
   return { app, call, view };
 }
 
-type Tab = { chatId: string; url: string | null; title: string; owner: string; loading: boolean; error: string | null };
+type Tab = { chatId: string; url: string | null; title: string; loading: boolean; error: string | null; running: boolean; stopped: boolean };
 
 let dataDir: string;
 let atlas: Awaited<ReturnType<typeof launch>>;
@@ -161,7 +162,7 @@ test('a host outside the workspace’s allow-list is refused in the pane, with t
   await expect.poll(async () => (await atlas.call<Tab>('GET', `/browser/tabs/${chat.id}`)).body).toMatchObject({ title: 'Site /dev', error: null });
 });
 
-test('Master’s input is blocked while the agent has the tab (#520: even idle, a click never takes control); the agent’s CDP input passes', async () => {
+test('#525: Master’s input always reaches the page; during the agent’s live run it counts as Stop; the agent’s CDP input is not Master’s', async () => {
   const chat = (await atlas.call<{ id: string }>('POST', '/agents/atlas/chats')).body;
   await atlas.call('POST', `/browser/tabs/${chat.id}/open`, { url: web.url + '/input' });
   await atlas.call('PUT', '/browser/view', { chatId: chat.id, bounds: { x: 600, y: 80, width: 600, height: 700 } });
@@ -175,54 +176,43 @@ test('Master’s input is blocked while the agent has the tab (#520: even idle, 
       await new Promise((ok) => setTimeout(ok, 300));
     }, chat.id);
   const count = async () => (await atlas.view(chat.id))?.text?.match(/^\d+/)?.[0];
-  const owner = async () => (await atlas.call<Tab>('GET', `/browser/tabs/${chat.id}`)).body.owner;
+  const tab = async () => (await atlas.call<Tab>('GET', `/browser/tabs/${chat.id}`)).body;
   const agentClick = () =>
     app.evaluate(async (_e, id) => {
       const b = (globalThis as any).__atlas.engine.browser;
       for (const type of ['mousePressed', 'mouseReleased']) await b.cdp(id, 'Input.dispatchMouseEvent', { type, x: 100, y: 100, button: 'left', clickCount: 1 }, 'agent');
       b.acted(id, { verb: 'clicked', target: 'Count', point: { x: 100, y: 100 } });
     }, chat.id);
+  /** A run of the chat's agent going now (what Stop stops). */
+  const liveRun = (runId: string) =>
+    app.evaluate(
+      (_e, [id, r]) =>
+        void (globalThis as any).__atlas.engine.db
+          .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES (?, ?, 'atlas', 'running', ?)")
+          .run(r, id, new Date().toISOString()),
+      [chat.id, runId] as const,
+    );
 
+  // No live run: Master's click reaches the page, nothing is stopped.
   await masterClick();
   await expect.poll(count).toBe('1');
+  expect(await tab()).toMatchObject({ running: false, stopped: false });
 
-  // The agent has the tab and is acting: its CDP click goes through, Master's clicks are refused (and reported).
-  await atlas.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' });
+  // The agent's run is live and acting: its CDP click is not Master's input (no Stop).
+  await liveRun('r_e2e');
   await agentClick();
   await expect.poll(count).toBe('2');
-  // The agent's input window closes a moment after its CDP call (desktop browser.ts: send).
   await expect.poll(() => app.evaluate((_e, id) => (globalThis as any).__atlas.host.tabs.get(id).agentInput, chat.id)).toBe(0);
-  await masterClick();
-  await masterClick();
-  expect(await count()).toBe('2');
-  expect(await owner()).toBe('agent');
-  const blocked = await app.evaluate(() => (globalThis as any).__atlas.events.filter((e: any) => e.type === 'browser.updated' && e.blocked).length);
-  expect(blocked).toBeGreaterThanOrEqual(1);
-
-  // Take control: Master's clicks count again, the agent's calls are refused at once.
-  await atlas.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'master' });
+  expect(await tab()).toMatchObject({ running: true, stopped: false });
+  // Master's click: it reaches the page, and stops the agent's browser for this run.
   await masterClick();
   await expect.poll(count).toBe('3');
-  const refused = await app.evaluate(async (_e, id) => {
-    try {
-      await (globalThis as any).__atlas.engine.browser.cdp(id, 'Page.reload', {}, 'agent');
-      return 'not refused';
-    } catch (e) {
-      return (e as Error).message;
-    }
-  }, chat.id);
-  expect(refused).toBe('Master is using the browser');
-
-  // Handed back but idle (no recent action): Master's click is refused and said (the strip), the agent keeps the tab
-  // (#520: before, it took control silently and the agent waited on Master without them knowing).
-  await atlas.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' });
-  const before = await app.evaluate(() => (globalThis as any).__atlas.events.filter((e: any) => e.type === 'browser.updated' && e.blocked).length);
-  await app.evaluate((_e, id) => void ((globalThis as any).__atlas.host.tabs.get(id).blockedAt = 0), chat.id);
+  await expect.poll(async () => (await tab()).stopped).toBe(true);
+  const stopped = await app.evaluate((_e, id) => (globalThis as any).__atlas.engine.browser.stoppedFor(id, 'r_e2e'), chat.id);
+  expect(stopped).toBe(true);
+  // Master keeps using it.
   await masterClick();
-  await masterClick();
-  expect(await owner()).toBe('agent');
-  expect(await count()).toBe('3');
-  await expect.poll(() => app.evaluate(() => (globalThis as any).__atlas.events.filter((e: any) => e.type === 'browser.updated' && e.blocked).length)).toBeGreaterThan(before);
+  await expect.poll(count).toBe('4');
 });
 
 test('#520: alert, confirm, prompt on an agent tab never hang its calls; the snapshot shows each, dialog answers it; browser_open leaves a page that asks to stay', async () => {
@@ -301,7 +291,6 @@ test('a page cannot hand smb:, file: or app schemes to the system; mailto: and d
   expect(await opened()).toEqual([]);
 
   // Master's own click: the mailto: link, then the download, go to the system (each click once).
-  await atlas.call('POST', `/browser/tabs/${id}/owner`, { owner: 'master' });
   const clickTo = async (target: string) => {
     await inPage(id, `document.getElementById('b').onclick = () => { location.href = ${JSON.stringify(target)} }; 0`);
     await app.evaluate(async (_e, tid) => {
@@ -364,10 +353,20 @@ test('WebRTC sends no UDP past the proxy: no host or srflx UDP candidate on Allo
   }
 });
 
-test('agent tools (S7): snapshot → click → type → Master takes control → hand back → fresh snapshot with Master’s edit', async () => {
+test('agent tools (S7): snapshot → click → type → Master stops it (#525) → refused for the run → a new run sees Master’s edit', async () => {
   const chat = (await atlas.call<{ id: string }>('POST', '/agents/atlas/chats')).body;
-  const tool = (name: string, input: unknown) =>
-    app.evaluate((_e, [n, i, id]) => (globalThis as any).__atlas.tool(n, i, id), [name, input, chat.id] as const) as Promise<{ output: string; isError: boolean }>;
+  const tool = (name: string, input: unknown, runId = 'r_e2e') =>
+    app.evaluate((_e, [n, i, id, r]) => (globalThis as any).__atlas.tool(n, i, id, r), [name, input, chat.id, runId] as const) as Promise<{ output: string; isError: boolean }>;
+  const liveRun = (runId: string) =>
+    app.evaluate(
+      (_e, [id, r]) => {
+        const db = (globalThis as any).__atlas.engine.db;
+        db.prepare("UPDATE runs SET status = 'done' WHERE card_id = ?").run(id);
+        db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES (?, ?, 'atlas', 'running', ?)").run(r, id, new Date().toISOString());
+      },
+      [chat.id, runId] as const,
+    );
+  await liveRun('r_e2e');
   const ref = (snap: string, role: string) => Number(snap.match(new RegExp(`- ${role}[^\\n]*\\[ref=(\\d+)\\]`))?.[1]);
 
   const opened = await tool('browser_open', { url: web.url + '/tools' });
@@ -386,9 +385,9 @@ test('agent tools (S7): snapshot → click → type → Master takes control →
   const typed = await tool('browser_act', { action: 'type', ref: box, text: 'munih' });
   expect(typed.output).toMatch(/- textbox \[ref=\d+\] value="munih" focused/);
 
-  // Master takes control: the agent's calls are refused at once; Master types in the box (real key events).
-  await atlas.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'master' });
-  expect(await tool('browser_act', { action: 'click', ref: button })).toEqual({ output: expect.stringMatching(/^Master is using the browser/), isError: true });
+  // Master's Stop: the agent's calls are refused for the rest of the run; Master types in the box (real key events).
+  expect((await atlas.call<Tab>('POST', `/browser/tabs/${chat.id}/stop`)).body).toMatchObject({ running: true, stopped: true });
+  expect(await tool('browser_act', { action: 'click', ref: button })).toEqual({ output: expect.stringMatching(/^Master stopped your browser work/), isError: true });
   await app.evaluate(async (_e, id) => {
     const wc = (globalThis as any).__atlas.host.tabs.get(id).view.webContents;
     for (const c of ' and Master') wc.sendInputEvent({ type: 'char', keyCode: c });
@@ -396,13 +395,12 @@ test('agent tools (S7): snapshot → click → type → Master takes control →
   }, chat.id);
   await expect.poll(async () => app.evaluate((_e, id) => (globalThis as any).__atlas.host.tabs.get(id).view.webContents.executeJavaScript('document.getElementById("i").value'), chat.id)).toBe('munih and Master');
 
-  // Hand back: the next call starts with it and the page as Master left it.
-  await atlas.call('POST', `/browser/tabs/${chat.id}/owner`, { owner: 'agent' });
-  const back = await tool('browser_snapshot', {});
+  // A new run browses again and reads the page as Master left it.
+  await liveRun('r_e2e_2');
+  const back = await tool('browser_snapshot', {}, 'r_e2e_2');
   expect(back.isError).toBe(false);
-  expect(back.output.startsWith('Master handed back the browser; the page is now:\nPage: Site /tools')).toBe(true);
+  expect(back.output.startsWith('Page: Site /tools')).toBe(true);
   expect(back.output).toContain('value="munih and Master"');
-  expect((await tool('browser_snapshot', {})).output.startsWith('Page: ')).toBe(true);
 });
 
 test('#511: upload puts a workspace file in the hidden file input next to the button; the page reads it', async () => {

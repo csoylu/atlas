@@ -32,9 +32,9 @@ app.whenReady().then(async () => {
   engine.bus.on((e) => events.push(e));
   win = new BrowserWindow({ width: 1200, height: 800, show: process.env.E2E_SHOW === '1', webPreferences: { contextIsolation: true, sandbox: true } });
   await win.loadURL('data:text/html,<title>Atlas (e2e)</title><body>Atlas window</body>');
-  // The agent's browser tools (S7) on a chat's tab, as a run calls them.
-  const tool = (name: string, input: unknown, chatId: string) =>
-    runBrowserTool(name, input, { browser: engine.browser, chatId, workdir: join(dataDir, 'workspaces', 'atlas'), signal: new AbortController().signal });
+  // The agent's browser tools (S7) on a chat's tab, as a run calls them (`runId`: the run, for Master's Stop: #525).
+  const tool = (name: string, input: unknown, chatId: string, runId = 'r_e2e') =>
+    runBrowserTool(name, input, { browser: engine.browser, chatId, runId, workdir: join(dataDir, 'workspaces', 'atlas'), signal: new AbortController().signal });
   (globalThis as Record<string, unknown>).__atlas = { url: engine.url, host, engine, events, win, opened, tool };
   app.on('before-quit', () => void engine.stop());
 });

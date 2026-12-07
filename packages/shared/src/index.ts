@@ -1310,8 +1310,8 @@ export type ServerEvent =
   | { type: 'secrets.status'; status: SecretStoreStatus }
   /** A project was created, edited, archived or restored, or a member joined or left (#213). */
   | { type: 'project.updated'; project: Project }
-  /** A chat's browser tab changed (#298 S6): address, title, loading, error, owner; `blocked`: Master's input was refused (the agent has it). */
-  | { type: 'browser.updated'; tab: BrowserTab; blocked?: boolean }
+  /** A chat's browser tab changed (#298 S6): address, title, loading, error, the agent's run and its Stop (#525). */
+  | { type: 'browser.updated'; tab: BrowserTab }
   /** A chat's browser tab was closed. */
   | { type: 'browser.closed'; chatId: string }
   /** #368: the page's text selection changed (null: gone), or Master quoted it (Q on the page, or the pill). */
