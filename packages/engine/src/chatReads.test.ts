@@ -129,6 +129,47 @@ describe('unread replies in chats (#338)', () => {
     expect((await second.call<Settings>('GET', '/settings')).body).toMatchObject({ notifyReplies: false, countBadge: false });
   });
 
+  it('an answer to another agent is not a reply to Master; a turn Master wrote in still is (#527)', async () => {
+    // One script per agent: the dispatcher wakes the sender with the answer while the test goes on.
+    const say: Record<string, string[]> = { atlas: ['Port 4317.', 'Yes: 4317, and hi Master.', 'Here you go.'], munih: ['Thanks, noted.', 'Good.'] };
+    const step = (req: { system: string }) => text(say[/You are "([^"]+)"/.exec(req.system)![1]!]!.shift()!);
+    const l = await launch({ script: Array.from({ length: 5 }, () => step) });
+    const seen = replies(l);
+    l.engine.agents.create({ id: 'munih', modelId: 'sonnet' });
+    const atlas = l.engine.kanban.mainChat('atlas');
+    const munih = l.engine.kanban.mainChat('munih');
+    const last = (chatId: string) => l.engine.kanban.messages(chatId).at(-1)!;
+    const answered = (chatId: string, author: string, words: string) =>
+      eventually(() => expect(last(chatId)).toMatchObject({ author, content: text(words) }), { what: `@${author}: ${words}` });
+
+    // munih asks atlas (agent_message): atlas's answer goes back to munih, never unread nor notified in atlas's chat.
+    l.engine.kanban.sendAgentMessage('munih', munih.id, 'atlas', 'Which port does the API use?');
+    await answered(atlas.id, 'atlas', 'Port 4317.');
+    // The sender's side: the answer's note in munih's chat wakes munih; what it says then is not for Master either.
+    await answered(munih.id, 'munih', 'Thanks, noted.');
+    await l.idle(atlas.id);
+    await l.idle(munih.id);
+    expect(l.engine.kanban.messages(munih.id).map((m) => m.author)).toEqual(['system', 'munih']);
+    expect([l.engine.kanban.get(atlas.id).unread, l.engine.kanban.get(munih.id).unread]).toEqual([false, false]);
+    expect(seen).toEqual([]);
+
+    // A mixed turn: an agent's message and Master's in the same turn. Master's wins.
+    l.engine.kanban.appendMessage(atlas.id, 'user', 'user', text('and tell me too'));
+    l.engine.kanban.sendAgentMessage('munih', munih.id, 'atlas', 'Still 4317?');
+    await answered(atlas.id, 'atlas', 'Yes: 4317, and hi Master.');
+    await answered(munih.id, 'munih', 'Good.');
+    expect(l.engine.kanban.get(atlas.id).unread).toBe(true);
+    expect(seen.map((e) => [e.chatId, e.text])).toEqual([[atlas.id, 'Yes: 4317, and hi Master.']]);
+
+    // Master alone: a reply, as always.
+    await l.call('POST', `/chats/${atlas.id}/read`);
+    await l.say(atlas.id, 'thanks');
+    await answered(atlas.id, 'atlas', 'Here you go.');
+    await l.idle(atlas.id);
+    expect(l.engine.kanban.get(atlas.id).unread).toBe(true);
+    expect(seen.map((e) => e.text)).toEqual(['Yes: 4317, and hi Master.', 'Here you go.']);
+  });
+
   it('the notification text is the first lines, cut with an ellipsis', () => {
     expect(preview('Line one.\n\nLine two.')).toBe('Line one. Line two.');
     const long = preview('word '.repeat(100));
