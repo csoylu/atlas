@@ -58,6 +58,7 @@ class FrozenHost implements BrowserHost {
   pill() {}
   flash = async () => false;
   clearData = async () => {};
+  answer() {}
   on(l: (e: HostEvent) => void) {
     this.listeners.add(l);
     return () => this.listeners.delete(l);

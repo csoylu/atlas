@@ -188,6 +188,8 @@ export function BrowserPane(props: {
   };
   const tight = props.tight;
   const needs = tab.needs && tab.owner === 'agent';
+  // #520: Master has the agent's tab and the agent tried to act: it waits on Master, the strip says so.
+  const waiting = !!agent && tab.owner === 'master' && tab.agentUsed && !tab.needs && !!tab.action?.refused;
   let driver: ReactNode = null;
   if (agent && tab.owner === 'agent' && tab.agentUsed)
     driver = (
@@ -204,8 +206,8 @@ export function BrowserPane(props: {
   else if (agent && tab.owner === 'master' && tab.agentUsed)
     driver = (
       <span className="wb-driver">
-        <span className="you">{tight ? 'You' : 'You’re driving'}</span>
-        {!tab.needs && <button type="button" className="btn small" title={`${agent} gets the page as it is now`} onClick={() => owner('agent')}>
+        <span className="you">{tight ? 'You' : 'You have the browser'}</span>
+        {!tab.needs && !waiting && <button type="button" className="btn small" title={`${agent} gets the page as it is now`} onClick={() => owner('agent')}>
           {tight ? 'Hand back' : `Hand back to ${agent}`}
         </button>}
       </span>
@@ -297,10 +299,24 @@ export function BrowserPane(props: {
       {blockedNow && agent && !needs && (
         <div className="wb-strip" role="status">
           <AgentFace id={agent} />
-          <span className="grow">{agent} is using the browser. Take control to use it yourself.</span>
+          <span className="grow">{agent} has this browser: your clicks don’t reach the page. Take control to use it yourself.</span>
+          <button type="button" className="btn small" onClick={() => owner('master')}>
+            Take control
+          </button>
         </div>
       )}
-      {tab.via === 'link' && state === 'page' && !needs && !blockedNow && (
+      {waiting && (
+        <div className="wb-strip warn" role="status">
+          <Icon.warn />
+          <span className="grow">
+            <b>{agent} is waiting for the browser.</b> You have it. Hand it back when you’re done.
+          </span>
+          <button type="button" className="btn small primary" onClick={() => owner('agent')}>
+            {tight ? 'Hand back' : `Hand back to ${agent}`}
+          </button>
+        </div>
+      )}
+      {tab.via === 'link' && state === 'page' && !needs && !blockedNow && !waiting && (
         <div className="wb-strip acc">
           <span className="grow">Opened from your link in the chat.</span>
           <a className="btn small ghost" href={tab.url ?? '#'} target="_blank" rel="noreferrer" data-external="1">

@@ -1,4 +1,4 @@
-import { actionCaption, isDriving, MASTER_PANE, normalizeAddress, paneUrlProblem, type BrowserAction, type BrowserBounds, type BrowserInspected, type BrowserOwner, type BrowserPill, type BrowserSelection, type BrowserShot, type BrowserStatus, type BrowserTab } from '@atlas/shared';
+import { actionCaption, MASTER_PANE, normalizeAddress, paneUrlProblem, type BrowserAction, type BrowserBounds, type BrowserInspected, type BrowserOwner, type BrowserPill, type BrowserSelection, type BrowserShot, type BrowserStatus, type BrowserTab } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { InvalidError, NotFoundError, type Kanban } from './kanban.ts';
@@ -48,7 +48,22 @@ export type HostEvent =
   | { type: 'input-blocked'; id: string }
   /** #368: Master's text selection on the page (null: it went: collapsed, scrolled, navigated), or Q / the pill on it. */
   | { type: 'selection'; id: string; sel: BrowserSelection | null }
-  | { type: 'quote'; id: string; via: 'key' | 'pill' };
+  | { type: 'quote'; id: string; via: 'key' | 'pill' }
+  /**
+   * #520: a JavaScript dialog (alert, confirm, prompt) opened on an agent's tab and waits for `answer` (it is never
+   * drawn: the agent answers it); null: it went (answered, or the page navigated or closed).
+   */
+  | { type: 'dialog'; id: string; dialog: BrowserDialog | null }
+  /** #520: the page asked to stay (beforeunload) while the agent left it: left anyway, its unsaved input discarded. */
+  | { type: 'left'; id: string };
+
+/** A JavaScript dialog waiting on a page (#520). */
+export interface BrowserDialog {
+  type: 'alert' | 'confirm' | 'prompt';
+  message: string;
+  /** A prompt's default answer. */
+  defaultText: string;
+}
 
 /** What a browser backend does. Every method acts on one tab (`id` = the chat id). */
 export interface BrowserHost {
@@ -74,6 +89,8 @@ export interface BrowserHost {
   pill(id: string, p: BrowserPill): void;
   /** Light a quoted passage on the page again (#368: a jump back), near `selector`; false when it is not there. */
   flash(id: string, passage: string, selector: string | null): Promise<boolean>;
+  /** Answer the tab's open JavaScript dialog (#520): OK or Cancel, a prompt's text; throws when none is open. */
+  answer(id: string, accept: boolean, text?: string): void;
   /** Delete a browser profile's data (cookies, logins, storage, cache): « Clear browser data » (#308). */
   clearData(partition: string): Promise<void>;
   on(listener: (e: HostEvent) => void): () => void;
@@ -106,9 +123,13 @@ interface Live {
   needs: string | null;
   via: 'link' | 'typed' | null;
   action: BrowserAction | null;
+  /** #520: the JavaScript dialog open on the page (the agent's to answer), or none. */
+  dialog: BrowserDialog | null;
+  /** #520: the agent left a page that asked to stay, not yet said in a tool result. */
+  left: boolean;
 }
 
-const LIVE = (): Live => ({ loading: false, error: null, crashed: false, needs: null, via: null, action: null });
+const LIVE = (): Live => ({ loading: false, error: null, crashed: false, needs: null, via: null, action: null, dialog: null, left: false });
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '_');
 
@@ -183,7 +204,7 @@ export class Browser {
       )
       .run(chatId, ws.projectId, ws.agentId, url, by, now, now, now, by === 'agent' ? 1 : 0);
     const prevLive = this.liveOf(chatId);
-    this.live.set(chatId, { ...LIVE(), loading: true, via: by === 'master' ? via : null, action: by === 'agent' ? prevLive.action : null });
+    this.live.set(chatId, { ...LIVE(), loading: true, via: by === 'master' ? via : null, action: by === 'agent' ? prevLive.action : null, dialog: prevLive.dialog });
     host.open(this.hostTab(this.row(chatId)!, true));
     this.opened.add(chatId);
     host.setOwner(chatId, by);
@@ -334,10 +355,57 @@ export class Browser {
     } else if (owner === 'master') {
       this.handedBack.delete(chatId);
       // Master drives now: the agent's last action is over (no live dot, no edge; after a hand back it drives again
-      // only once it acts, so Master's click in an idle tab takes control).
+      // only once it acts).
       if (this.live.get(chatId)?.action && !this.live.get(chatId)!.action!.refused) this.liveOf(chatId).action = null;
     }
     if (this.opened.has(chatId)) host.setOwner(chatId, owner);
+    return this.changed(chatId);
+  }
+
+  /** The JavaScript dialog open on the chat's page (#520), or null. */
+  dialogOf(chatId: string): BrowserDialog | null {
+    return this.live.get(chatId)?.dialog ?? null;
+  }
+
+  /** Answer the page's dialog (#520, the agent's browser_act dialog); throws when none is open. */
+  answer(chatId: string, accept: boolean, text?: string): void {
+    const host = this.need();
+    this.mustRow(chatId);
+    const live = this.liveOf(chatId);
+    if (!live.dialog) throw new InvalidError('No dialog is open on the page.');
+    host.answer(chatId, accept, text);
+    live.dialog = null;
+    this.changed(chatId);
+  }
+
+  /** `cb` when a dialog opens on the chat's page (#520: an agent call waiting on the page stops at once). */
+  whenDialog(chatId: string, cb: (d: BrowserDialog) => void): () => void {
+    return this.bus.on((e) => {
+      if (e.type === 'browser.updated' && e.tab.chatId === chatId) {
+        const d = this.dialogOf(chatId);
+        if (d) cb(d);
+      }
+    });
+  }
+
+  /** True once after the agent left a page that asked to stay (#520): its next result says so. */
+  takeLeft(chatId: string): boolean {
+    const l = this.live.get(chatId);
+    if (!l?.left) return false;
+    l.left = false;
+    return true;
+  }
+
+  /**
+   * The tab's view made again at the same address, with the same profile (#520: a page that no longer answers, even
+   * to a reload). Cookies and sign-ins stay (they are the profile's); the page's unsaved state goes.
+   */
+  remake(chatId: string): BrowserTab {
+    const host = this.need();
+    const r = this.mustRow(chatId);
+    if (this.opened.delete(chatId)) host.close(chatId);
+    this.live.set(chatId, { ...LIVE(), action: this.liveOf(chatId).action });
+    this.ensure(r);
     return this.changed(chatId);
   }
 
@@ -438,14 +506,19 @@ export class Browser {
       case 'crashed':
         live.loading = false;
         live.crashed = true;
+        live.dialog = null;
         live.error = `The page stopped (${e.reason}). Reload to open it again.`;
         break;
-      case 'input-blocked': {
-        // #298 §3.1: Master's click in the pane takes control, except while the agent is acting (the strip says so).
-        const tab = this.toTab(r);
-        if (!isDriving(tab)) return void this.setOwner(e.id, 'master');
-        return void this.bus.emit({ type: 'browser.updated', tab, blocked: true });
-      }
+      case 'input-blocked':
+        // #520: Master's click in an agent's tab never takes control by itself (before, a click in an idle tab did,
+        // and Master had the agent's browser without knowing). The strip says so; Take control is the only way.
+        return void this.bus.emit({ type: 'browser.updated', tab: this.toTab(r), blocked: true });
+      case 'dialog':
+        live.dialog = e.dialog;
+        break;
+      case 'left':
+        live.left = true;
+        break;
     }
     this.changed(e.id);
   }
@@ -517,7 +590,7 @@ export class Browser {
   }
 
   private toTab(r: Row): BrowserTab {
-    const l = this.live.get(r.chat_id) ?? LIVE();
+    const { dialog: _d, left: _l, ...l } = this.live.get(r.chat_id) ?? LIVE();
     return { chatId: r.chat_id, projectId: r.project_id, agentId: r.agent_id, url: r.url, title: r.title, owner: r.owner, ...l, agentUsed: !!r.agent_used, updatedAt: r.updated_at };
   }
 

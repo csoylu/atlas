@@ -584,6 +584,8 @@ const FILE_MSGS = [
 const browserTab = (state) => {
   const base = { chatId: chat.id, projectId: 'atlas', agentId: 'atlas', url: 'http://localhost:5173/tenders?q=road+maintenance', title: 'Tenders', owner: 'agent', loading: false, error: null, crashed: false, agentUsed: true, needs: null, via: null, action: { verb: 'clicked', target: 'Search', point: { x: 120, y: 80 }, at: new Date().toISOString() }, updatedAt: now };
   if (state === 'you') return { ...base, owner: 'master', action: null };
+  // #520: Master has the agent's tab and the agent tried to act: « atlas is waiting for the browser » with Hand back.
+  if (state === 'waiting') return { ...base, owner: 'master', action: { verb: 'read', target: '', point: null, at: new Date().toISOString(), refused: true } };
   if (state === 'login') return { ...base, url: 'https://github.com/login', title: 'Sign in to GitHub', owner: 'agent', action: null, needs: 'to sign in to github.com' };
   if (state === 'empty') return { ...base, url: null, title: '', owner: 'master', agentUsed: false, action: null };
   if (state === 'loading') return { ...base, loading: true, action: null, owner: 'master', via: 'typed' };
@@ -692,6 +694,7 @@ const SCREENS = [
   // The chat's browser (#306), one screen per state of the mockup.
   { name: 'panel-browser', hash: `#/chat/${chat.id}`, ready: '.wb-browser .wb-driver', browser: 'agent', keys: ['.sd-tab', '.wb-driver span', '.wb-driver .btn'] },
   { name: 'panel-browser-you', hash: `#/chat/${chat.id}`, ready: '.wb-browser .wb-driver .you', browser: 'you', keys: ['.wb-driver .you', '.wb-driver .btn'] },
+  { name: 'panel-browser-waiting', hash: `#/chat/${chat.id}`, ready: '.wb-browser .wb-strip.warn', browser: 'waiting', keys: ['.wb-driver .you', '.wb-strip.warn b', '.wb-strip.warn .btn'] },
   { name: 'panel-browser-login', hash: `#/chat/${chat.id}`, ready: '.wb-browser .wb-strip.warn', browser: 'login', keys: ['.wb-strip.warn b', '.wb-strip.warn .btn'] },
   { name: 'panel-browser-empty', hash: `#/chat/${chat.id}`, ready: '.wb-browser .wb-recent button', browser: 'empty', keys: ['.wb-empty b', '.wb-recent .t'] },
   { name: 'panel-browser-loading', hash: `#/chat/${chat.id}`, ready: '.wb-browser .wb-progress', browser: 'loading', keys: ['.sd-tab'] },
