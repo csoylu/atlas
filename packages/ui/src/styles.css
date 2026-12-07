@@ -1829,6 +1829,13 @@ button.msg-quote:hover { color: var(--text); }
 .cm-doc-title { font-weight: var(--fw-medium); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-doc-meta { font-size: var(--fs-small); color: var(--faint); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .cm-doc-open { margin-left: auto; flex: none; font-size: var(--fs-small); color: var(--faint); white-space: nowrap; }
+/* A task's browser (#519): the row under « Now », its state; the page opens over the task (.cm-page). */
+.cm-browser { width: 100%; margin-bottom: 12px; }
+.cm-browser-state { font-size: var(--fs-small); color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-browser.warn { border-color: var(--warn-ink); background: var(--warn-bg); }
+.cm-browser.warn .cm-browser-state, .cm-browser.warn .cm-doc-open, .cm-browser.warn .cm-doc-icon { color: var(--warn-ink); }
+.cm-browser.acc .cm-browser-state { color: var(--text); }
+.thread-panel.side, .sd-taskview { position: relative; }
 /* The sidebar folded to its icons (#397: the footer's toggle or ⌘\, kept in localStorage), and the same strip on its
    own with the panel side by side on a laptop (901–1280px, App's .strip). Names, Running and History go; every icon
    keeps its title tooltip. */

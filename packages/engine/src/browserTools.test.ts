@@ -12,6 +12,8 @@ import { BUSY, HANDED_BACK, keyEvents, renderAxTree, runBrowserTool, timedOut } 
 /** #298 S7: the agent's browser tools against a fake BrowserHost that answers CDP for a small page. */
 
 const SECRET = 'tok-very-secret-123456';
+/** A 1×1 png. */
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 /** One page: a button (ref 5), a text box (ref 7, its value), a select (ref 9). */
 class FakeHost implements BrowserHost {
@@ -46,8 +48,11 @@ class FakeHost implements BrowserHost {
   setOwner(_id: string, o: 'agent' | 'master') {
     this.owner = o;
   }
+  /** Pictures taken by the host (#519: the agent's screenshot, drawn even for a tab not on screen). */
+  captured = 0;
   async capture() {
-    return { image: 'data:image/png;base64,AAAA', width: 800, height: 600, scroll: { x: 0, y: 0 } };
+    this.captured++;
+    return { image: 'data:image/png;base64,' + PNG, width: 800, height: 600, scroll: { x: 0, y: 0 } };
   }
   /** What the pane showed over the page (#306): the caption and the pulse's spot. */
   signals: { caption: string; point: { x: number; y: number } | null }[] = [];
@@ -110,8 +115,8 @@ class FakeHost implements BrowserHost {
         return {};
       }
       case 'Page.captureScreenshot':
-        // A 1×1 png.
-        return { data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
+        // Never answers for a view that is not on screen (#514): the agent's picture must not come from here.
+        return new Promise(() => {});
       default:
         return {};
     }
@@ -268,6 +273,24 @@ describe('browser tools (#298 S7)', () => {
     expect((await l.tool('browser_snapshot', {})).output.startsWith(HANDED_BACK)).toBe(true);
   });
 
+  it('#519 browser_ask in a task: the task’s own tab says why and is Master’s; Master hands it back through the API, the agent reads the page', async () => {
+    const l = await setup();
+    const card = l.engine.kanban.create({ title: 'post on X', assignee: 'atlas' }, 'user');
+    const tool = (name: string, input: Record<string, unknown>) => runBrowserTool(name, input, { browser: l.engine.browser, chatId: card.id, workdir: l.workdir, signal: new AbortController().signal });
+    await tool('browser_open', { url: 'https://x.com/compose/post' });
+    expect((await tool('browser_ask', { why: 'close the popup over the composer' })).isError).toBe(false);
+    // What the task view reads (GET /browser/tabs/:card): the reason, Master has it.
+    const got = await l.call('GET', `/browser/tabs/${card.id}`);
+    expect(got.body).toMatchObject({ chatId: card.id, agentId: 'atlas', owner: 'master', needs: 'close the popup over the composer', url: 'https://x.com/compose/post' });
+    expect(await tool('browser_act', { action: 'click', ref: 5 })).toEqual({ output: BUSY, isError: true });
+    // Hand back from the task view.
+    expect((await l.call('POST', `/browser/tabs/${card.id}/owner`, { owner: 'agent' })).status).toBe(200);
+    expect(l.engine.browser.get(card.id)).toMatchObject({ owner: 'agent', needs: null });
+    expect((await tool('browser_snapshot', {})).output.startsWith(HANDED_BACK)).toBe(true);
+    // The chat's tab is apart: untouched.
+    expect(l.engine.browser.get(l.chat.id)).toBeNull();
+  });
+
   it('snapshot with image: a screenshot saved in the workspace and returned as a picture', async () => {
     const l = await setup();
     await l.tool('browser_open', { url: 'http://localhost:3000/' });
@@ -275,6 +298,9 @@ describe('browser tools (#298 S7)', () => {
     expect(r.isError).toBe(false);
     expect(r.output).toMatch(/Screenshot saved: screenshots\/browser-.*\.png/);
     expect(r.images).toHaveLength(1);
+    // Taken by the host (capturePage draws a hidden view), never CDP's Page.captureScreenshot (#519).
+    expect(l.host.captured).toBe(1);
+    expect(l.host.sent.map((s) => s.method)).not.toContain('Page.captureScreenshot');
   });
 
   it('while Master drives: « Master is using the browser » at once, nothing sent; after hand back: that line and a fresh snapshot, the action not done', async () => {

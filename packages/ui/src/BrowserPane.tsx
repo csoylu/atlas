@@ -128,6 +128,8 @@ export function BrowserPane(props: {
   commenting: boolean;
   /** A quote's note box is open (#368): the page waits on its picture, as in comment mode, so the box shows over it. */
   quoting?: boolean;
+  /** The start of the address bar (#519: « ‹ Task » when the page is open over its task). */
+  lead?: ReactNode;
   /** The end of the address bar (#505: the tab's ⋯, in row 2). */
   more?: ReactNode;
   onError(e: unknown): void;
@@ -203,15 +205,16 @@ export function BrowserPane(props: {
     driver = (
       <span className="wb-driver">
         <span className="you">{tight ? 'You' : 'You’re driving'}</span>
-        <button type="button" className="btn small" title={`${agent} gets the page as it is now`} onClick={() => owner('agent')}>
+        {!tab.needs && <button type="button" className="btn small" title={`${agent} gets the page as it is now`} onClick={() => owner('agent')}>
           {tight ? 'Hand back' : `Hand back to ${agent}`}
-        </button>
+        </button>}
       </span>
     );
   const secure = tab.url?.startsWith('https://');
   return (
     <div className="wb-browser" data-browser-chat={chatId}>
       <div className="wb-bar">
+        {props.lead}
         <button type="button" className="sd-btn icon-only" title="Back" aria-label="Back" disabled={!available || !tab.url} onClick={() => nav('back')}>
           <Icon.back />
         </button>
@@ -276,6 +279,18 @@ export function BrowserPane(props: {
           </span>
           <button type="button" className="btn small primary" onClick={() => owner('master')}>
             Take control
+          </button>
+        </div>
+      )}
+      {tab.needs && tab.owner === 'master' && agent && (
+        // #519: browser_ask hands Master the page at once: the reason stays in view until Master hands it back.
+        <div className="wb-strip warn" role="status">
+          <Icon.warn />
+          <span className="grow">
+            <b>{agent} asked you</b> {needsText(tab.needs)} When you’re done, hand it back. {agent} doesn’t see what you type.
+          </span>
+          <button type="button" className="btn small primary" onClick={() => owner('agent')}>
+            Hand back to {agent}
           </button>
         </div>
       )}

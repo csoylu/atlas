@@ -252,6 +252,19 @@ export class Browser {
     return shot;
   }
 
+  /**
+   * The agent's picture of its page (browser_snapshot image, #519): taken by the host (Electron's capturePage), which
+   * draws a frame even for a view that is not on screen. CDP Page.captureScreenshot waits for a frame a hidden view
+   * never draws (#514: a task's tab, which no screen showed, timed out « not drawing »). Refused while Master drives.
+   */
+  async picture(chatId: string, as: BrowserOwner): Promise<BrowserShot> {
+    const host = this.need();
+    const r = this.mustRow(chatId);
+    if (as === 'agent' && r.owner === 'master') throw new BrowserBusyError();
+    this.ensure(r);
+    return host.capture(chatId);
+  }
+
   /** The page Master commented on, as a png (#306): the picture comment mode showed, else a fresh one if the tab is still there. */
   async pageFor(chatId: string, url: string): Promise<Buffer | null> {
     const kept = this.shots.get(chatId);

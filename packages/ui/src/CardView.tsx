@@ -21,6 +21,7 @@ import { StatusIcon, STATUS_LABEL } from './StatusIcon.tsx';
 import { EmptyState, PriorityMark } from './Kit.tsx';
 import { ProjTag } from './projects.tsx';
 import { TaskWorkflows } from './WorkflowRunParts.tsx';
+import { asksMaster, TaskBrowserRow, TaskBrowserView, useTaskBrowser } from './TaskBrowser.tsx';
 
 export interface CardViewProps {
   card: Card;
@@ -69,6 +70,14 @@ export const CardView = forwardRef<HTMLTextAreaElement, CardViewProps & { lead?:
     // The description can be quoted in the thread's composer (#368).
     const descArea = useRef<HTMLDivElement>(null);
     const [reading, setReading] = useState<DocToRead | null>(null);
+    // The task's own browser tab (#519): a row under « Now »; its page opens over the task. When the agent asked
+    // Master on the page (browser_ask), the task opens on it, once per ask.
+    const page = useTaskBrowser(card.id, stream, onError);
+    const [browsing, setBrowsing] = useState(false);
+    const ask = asksMaster(page) ? page!.needs : null;
+    useEffect(() => {
+      if (ask) setBrowsing(true);
+    }, [ask]);
     const openRef =
       props.onOpenRef ?? ((r: MessageRef) => setReading({ docId: r.docId, version: r.version, section: r.section, key: String(Date.now()) }));
     const showDoc = props.onOpenRef ? props.onOpenDoc : (d: Doc) => setReading({ docId: d.id, version: null, section: null, key: String(Date.now()) });
@@ -230,6 +239,7 @@ export const CardView = forwardRef<HTMLTextAreaElement, CardViewProps & { lead?:
           <TaskNow ref={nowRef} card={card} run={convo.run} onStop={() => void rw.stopTurn()} onError={onError}>
             <TaskWorkflows cardId={card.id} cards={props.cards} stream={stream} onOpenCard={props.onOpen} onError={onError} />
           </TaskNow>
+          {page && <TaskBrowserRow tab={page} onOpen={() => setBrowsing(true)} />}
           <div ref={descArea} className={'cm-desc-area drop-zone' + (drop.dragging ? ' dropping' : '')} {...drop.props} onPaste={onPaste}>
           {editing || !body.trim() ? (
             <textarea
@@ -322,6 +332,7 @@ export const CardView = forwardRef<HTMLTextAreaElement, CardViewProps & { lead?:
         <CardComposer ref={composer} card={card} agents={props.agents} models={props.models} plan={props.plan} stream={stream} onError={onError} rewind={rw} comments={quotes} />
         <RewindConfirm rw={rw} />
         <QuoteLayer root={descArea} resolve={taskResolve} comments={quotes} chips={false} />
+        {browsing && page && <TaskBrowserView cardId={card.id} tab={page} agentId={card.assignee} stream={stream} onBack={() => setBrowsing(false)} onError={onError} />}
         {reading && <TaskDocReader read={reading} stream={stream} onOpenInPanel={props.onOpenDoc} onBack={() => setReading(null)} onError={onError} />}
       </>
     );
