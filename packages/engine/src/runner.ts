@@ -883,7 +883,7 @@ export class Runner {
             else if (isPrTool(u.name))
               r = await runPrTool(u.name, u.input, { db: this.db, kanban: this.kanban, agentId: agent.id, cardId, env: () => this.shellEnvFor(agent.id, card.projectId, ''), ...this.opts.prTool });
             else if (isBrowserTool(u.name) && this.browserOn())
-              r = await runBrowserTool(u.name, u.input, { browser: this.opts.browser!, chatId: cardId, workdir, signal, ...(redactor ? { redact: (t: string) => redactor.redact(t).text } : {}) });
+              r = await runBrowserTool(u.name, u.input, { browser: this.opts.browser!, chatId: cardId, runId, workdir, signal, ...(redactor ? { redact: (t: string) => redactor.redact(t).text } : {}) });
             else if (cleanup && isCleanupTool(u.name)) r = runCleanupTool(u.name, u.input, { cleanup, kanban: this.kanban, agents: this.agents, agentId: agent.id, cardId });
             else if (isTeamTool(u.name)) {
               const changeBefore = this.memories.lastChange();

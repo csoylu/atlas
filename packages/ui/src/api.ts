@@ -117,7 +117,8 @@ export const api = {
   browserCreate: (chatId: string) => call<BrowserTab>('POST', `/browser/tabs/${chatId}/create`, {}),
   browserFocus: (chatId: string) => call<BrowserTab>('POST', `/browser/tabs/${chatId}/focus`, {}),
   browserNav: (chatId: string, action: 'back' | 'forward' | 'reload' | 'stop') => call<BrowserTab>('POST', `/browser/tabs/${chatId}/nav`, { action }),
-  browserOwner: (chatId: string, owner: 'agent' | 'master') => call<BrowserTab>('POST', `/browser/tabs/${chatId}/owner`, { owner }),
+  /** Master's Stop (#525): the agent's browser is off for the rest of its run. */
+  browserStop: (chatId: string) => call<BrowserTab>('POST', `/browser/tabs/${chatId}/stop`),
   browserClose: (chatId: string) => call<void>('DELETE', `/browser/tabs/${chatId}`),
   browserShot: (chatId: string) => call<BrowserShot>('GET', `/browser/tabs/${chatId}/shot`),
   browserInspect: (chatId: string, box: { x: number; y: number; w: number; h: number }) => call<BrowserInspected>('POST', `/browser/tabs/${chatId}/inspect`, box),

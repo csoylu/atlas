@@ -1,4 +1,4 @@
-import { actionCaption, MASTER_PANE, normalizeAddress, paneUrlProblem, type BrowserAction, type BrowserBounds, type BrowserInspected, type BrowserOwner, type BrowserPill, type BrowserSelection, type BrowserShot, type BrowserStatus, type BrowserTab } from '@atlas/shared';
+import { actionCaption, MASTER_PANE, normalizeAddress, paneUrlProblem, type BrowserAction, type BrowserBounds, type BrowserInspected, type BrowserPill, type BrowserSelection, type BrowserShot, type BrowserStatus, type BrowserTab } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { InvalidError, NotFoundError, type Kanban } from './kanban.ts';
@@ -12,9 +12,13 @@ import { hostAllowed, notAllowed, OFFLINE, type Network } from './network.ts';
  * - Profile: one per workspace (project × agent), `persist:ws-<project>-<agent>`; Master's own pane: `persist:master`.
  * - Internet: an agent's tab goes through the workspace's allow-list proxy (network.ts), which applies its level at
  *   every request; loopback stays direct (the agent's dev server). Master's own pane goes direct.
- * - Input: one owner at a time. While the agent has it, Master's input in the view is blocked; while Master has it,
- *   the agent's calls are refused with « Master is using the browser ».
+ * - Input (#525): no owner. Master's clicks and keys always reach the page. Master's Stop, or Master's input while the
+ *   agent's run is live, cancels the agent's browser call in progress and turns the browser off for the rest of that
+ *   run (`stopped_run_id`, kept across a restart through runs.resumes); only a new run can browse again.
  */
+
+/** Who acts on the page: the agent (its tool calls) or Master (the pane). */
+export type BrowserActor = 'agent' | 'master';
 
 export interface HostProxy {
   /** host:port of the proxy. */
@@ -44,8 +48,8 @@ export type HostEvent =
   | { type: 'crashed'; id: string; reason: string }
   /** The page tried to open something outside Atlas (another scheme, a download) and the host refused it. */
   | { type: 'refused'; id: string; url: string; message: string }
-  /** Master's mouse or keyboard reached the view while the agent has it: refused. */
-  | { type: 'input-blocked'; id: string }
+  /** Master's own mouse press or key reached the page (#525: in an agent's tab during its live run, it counts as Stop). */
+  | { type: 'input'; id: string }
   /** #368: Master's text selection on the page (null: it went: collapsed, scrolled, navigated), or Q / the pill on it. */
   | { type: 'selection'; id: string; sel: BrowserSelection | null }
   | { type: 'quote'; id: string; via: 'key' | 'pill' }
@@ -77,8 +81,11 @@ export interface BrowserHost {
   close(id: string): void;
   /** Show this tab's view at `bounds` (CSS px of the Atlas page), every other one hidden; null: none on screen. */
   show(id: string | null, bounds: BrowserBounds | null): void;
-  /** Who has the input: 'agent' blocks Master's input in the view. */
-  setOwner(id: string, owner: BrowserOwner): void;
+  /**
+   * Who acts on the page now (#525; never blocks anyone's input): with 'agent', a page dialog waits for the agent's
+   * answer, a page that asks to stay is left, the agent's overlay shows and the page is not throttled off screen.
+   */
+  setDriver(id: string, driver: BrowserActor): void;
   /** A CDP command on the tab's page (the debugger attaches after the first load). */
   send(id: string, method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** A picture of the page as shown (png data: URL) and its size in CSS px; the view must exist. */
@@ -96,40 +103,34 @@ export interface BrowserHost {
   on(listener: (e: HostEvent) => void): () => void;
 }
 
-/** The agent's call while Master has the browser. */
-export class BrowserBusyError extends Error {
-  constructor() {
-    super('Master is using the browser');
-  }
-}
-
 interface Row {
   chat_id: string;
   project_id: string | null;
   agent_id: string | null;
   url: string | null;
   title: string;
-  owner: BrowserOwner;
   updated_at: string;
   opened_at: string | null;
   focused_at: string | null;
   agent_used: number;
+  stopped_run_id: string | null;
 }
 
 interface Live {
   loading: boolean;
   error: string | null;
   crashed: boolean;
-  needs: string | null;
   via: 'link' | 'typed' | null;
   action: BrowserAction | null;
   /** #520: the JavaScript dialog open on the page (the agent's to answer), or none. */
   dialog: BrowserDialog | null;
   /** #520: the agent left a page that asked to stay, not yet said in a tool result. */
   left: boolean;
+  /** Who acts on the page now (the host's setDriver). */
+  driver: BrowserActor;
 }
 
-const LIVE = (): Live => ({ loading: false, error: null, crashed: false, needs: null, via: null, action: null, dialog: null, left: false });
+const LIVE = (): Live => ({ loading: false, error: null, crashed: false, via: null, action: null, dialog: null, left: false, driver: 'master' });
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '_');
 
@@ -153,8 +154,6 @@ export class Browser {
   private opened = new Set<string>();
   private shots = new Map<string, { url: string; shot: BrowserShot }>();
   private onScreen: string | null = null;
-  /** Tabs Master handed back since the agent's last call (S7 starts that call with « Master handed back the browser »). */
-  private handedBack = new Set<string>();
 
   constructor(
     private db: Db,
@@ -167,6 +166,8 @@ export class Browser {
     host?.on((e) => this.onHost(e));
     bus.on((e) => {
       if (e.type === 'card.deleted' && this.row(e.id)) this.close(e.id);
+      // A run started or ended in a chat with a tab: its Stop button comes or goes (#525).
+      else if (e.type === 'run.updated' && this.row(e.run.cardId)) this.changed(e.run.cardId);
     });
   }
 
@@ -184,36 +185,35 @@ export class Browser {
   }
 
   /**
-   * Open `url` in the chat's tab (made if new), as Master (a click on a link: Master gets the input) or as the agent
-   * (refused while Master has it).
+   * Open `url` in the chat's tab (made if new), as Master (a link, the address bar: during the agent's live run it
+   * counts as Stop, #525) or as the agent (its tool checks the run's Stop first).
    */
-  open(chatId: string, typed: string, by: BrowserOwner, via: 'link' | 'typed' = 'typed'): BrowserTab {
+  open(chatId: string, typed: string, by: BrowserActor, via: 'link' | 'typed' = 'typed'): BrowserTab {
     const host = this.need();
     const url = normalizeAddress(typed);
     const bad = paneUrlProblem(url);
     if (bad) throw new InvalidError(bad);
     const ws = this.workspace(chatId);
-    const prev = this.row(chatId);
-    if (by === 'agent' && prev?.owner === 'master') throw new BrowserBusyError();
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO browser_tabs (chat_id, project_id, agent_id, url, title, owner, updated_at, opened_at, focused_at, agent_used) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?)
-         ON CONFLICT (chat_id) DO UPDATE SET project_id = excluded.project_id, agent_id = excluded.agent_id, url = excluded.url, owner = excluded.owner,
+        `INSERT INTO browser_tabs (chat_id, project_id, agent_id, url, title, updated_at, opened_at, focused_at, agent_used) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)
+         ON CONFLICT (chat_id) DO UPDATE SET project_id = excluded.project_id, agent_id = excluded.agent_id, url = excluded.url,
            updated_at = excluded.updated_at, agent_used = MAX(agent_used, excluded.agent_used)`,
       )
-      .run(chatId, ws.projectId, ws.agentId, url, by, now, now, now, by === 'agent' ? 1 : 0);
+      .run(chatId, ws.projectId, ws.agentId, url, now, now, now, by === 'agent' ? 1 : 0);
+    if (by === 'master') this.stopLive(chatId);
     const prevLive = this.liveOf(chatId);
-    this.live.set(chatId, { ...LIVE(), loading: true, via: by === 'master' ? via : null, action: by === 'agent' ? prevLive.action : null, dialog: prevLive.dialog });
+    this.live.set(chatId, { ...LIVE(), loading: true, via: by === 'master' ? via : null, action: by === 'agent' ? prevLive.action : null, dialog: prevLive.dialog, driver: by });
     host.open(this.hostTab(this.row(chatId)!, true));
     this.opened.add(chatId);
-    host.setOwner(chatId, by);
+    host.setDriver(chatId, by);
     this.onPane(chatId, true); // the pane shows the browser (an agent's open shows the pane again)
     return this.changed(chatId);
   }
 
   /**
-   * The browser tab of a chat with no page yet (#306, « + › Open a page »): the address bar waits. Master has it.
+   * The browser tab of a chat with no page yet (#306, « + › Open a page »): the address bar waits.
    * An existing tab is only focused.
    */
   create(chatId: string): BrowserTab {
@@ -222,7 +222,7 @@ export class Browser {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO browser_tabs (chat_id, project_id, agent_id, url, title, owner, updated_at, opened_at, focused_at) VALUES (?, ?, ?, NULL, '', 'master', ?, ?, ?)
+        `INSERT INTO browser_tabs (chat_id, project_id, agent_id, url, title, updated_at, opened_at, focused_at) VALUES (?, ?, ?, NULL, '', ?, ?, ?)
          ON CONFLICT (chat_id) DO NOTHING`,
       )
       .run(chatId, ws.projectId, ws.agentId, now, now, now);
@@ -242,22 +242,10 @@ export class Browser {
    */
   acted(chatId: string, a: Omit<BrowserAction, 'at'>): BrowserTab {
     const r = this.mustRow(chatId);
-    const action: BrowserAction = { verb: a.verb, target: a.target.slice(0, 200), point: a.point, at: new Date().toISOString(), ...(a.refused ? { refused: true } : {}) };
+    const action: BrowserAction = { verb: a.verb, target: a.target.slice(0, 200), point: a.point, at: new Date().toISOString() };
     this.liveOf(chatId).action = action;
-    if (a.refused) return this.changed(chatId); // Master drives: only the pane's caption says it
     if (!r.agent_used) this.db.prepare('UPDATE browser_tabs SET agent_used = 1 WHERE chat_id = ?').run(chatId);
     if (this.opened.has(chatId)) this.host?.signal(chatId, { caption: actionCaption(r.agent_id ?? 'the agent', action), point: action.point });
-    return this.changed(chatId);
-  }
-
-  /**
-   * The agent needs Master on the page (#306: a login wall): the pane says why, with Take control. Cleared when
-   * Master hands it back.
-   */
-  ask(chatId: string, why: string): BrowserTab {
-    this.mustRow(chatId);
-    this.liveOf(chatId).needs = why.replace(/\s+/g, ' ').trim().slice(0, 300) || 'to act on the page';
-    this.onPane(chatId, true);
     return this.changed(chatId);
   }
 
@@ -276,13 +264,13 @@ export class Browser {
   /**
    * The agent's picture of its page (browser_snapshot image, #519): taken by the host (Electron's capturePage), which
    * draws a frame even for a view that is not on screen. CDP Page.captureScreenshot waits for a frame a hidden view
-   * never draws (#514: a task's tab, which no screen showed, timed out « not drawing »). Refused while Master drives.
+   * never draws (#514: a task's tab, which no screen showed, timed out « not drawing »).
    */
-  async picture(chatId: string, as: BrowserOwner): Promise<BrowserShot> {
+  async picture(chatId: string): Promise<BrowserShot> {
     const host = this.need();
     const r = this.mustRow(chatId);
-    if (as === 'agent' && r.owner === 'master') throw new BrowserBusyError();
     this.ensure(r);
+    this.drive(chatId, 'agent');
     return host.capture(chatId);
   }
 
@@ -335,31 +323,71 @@ export class Browser {
     return host.flash(chatId, passage, selector);
   }
 
-  nav(chatId: string, action: 'back' | 'forward' | 'reload' | 'stop'): BrowserTab {
+  /** Back, forward, reload, stop loading: Master's bar (during the agent's live run it counts as Stop) or the agent's reload. */
+  nav(chatId: string, action: 'back' | 'forward' | 'reload' | 'stop', by: BrowserActor = 'master'): BrowserTab {
     const host = this.need();
     const r = this.mustRow(chatId);
     this.ensure(r);
+    if (by === 'master') this.stopLive(chatId);
+    this.drive(chatId, by);
     host.history(chatId, action);
-    return this.toTab(r);
+    return this.toTab(this.mustRow(chatId));
   }
 
-  /** Take control (Master) or hand back (the agent). Master's own pane has no agent: always Master's. */
-  setOwner(chatId: string, owner: BrowserOwner): BrowserTab {
-    const host = this.need();
+  /**
+   * Master's Stop (#525): the agent's browser call in progress is cancelled (its tool listens, `stoppedFor`) and every
+   * later one of the same run is refused; the run itself goes on. Only a new run browses again.
+   */
+  stop(chatId: string): BrowserTab {
     const r = this.mustRow(chatId);
-    if (owner === 'agent' && !r.agent_id) throw new InvalidError('Master’s own pane has no agent to hand it to');
-    this.db.prepare('UPDATE browser_tabs SET owner = ?, updated_at = ? WHERE chat_id = ?').run(owner, new Date().toISOString(), chatId);
-    if (owner === 'agent' && r.owner === 'master') {
-      this.handedBack.add(chatId);
-      this.liveOf(chatId).needs = null; // signed in: the agent carries on
-    } else if (owner === 'master') {
-      this.handedBack.delete(chatId);
-      // Master drives now: the agent's last action is over (no live dot, no edge; after a hand back it drives again
-      // only once it acts).
-      if (this.live.get(chatId)?.action && !this.live.get(chatId)!.action!.refused) this.liveOf(chatId).action = null;
-    }
-    if (this.opened.has(chatId)) host.setOwner(chatId, owner);
-    return this.changed(chatId);
+    if (!r.agent_id) throw new InvalidError('Master’s own pane has no agent to stop');
+    if (!this.liveRun(chatId)) throw new InvalidError(`${r.agent_id} has no run going in this chat: nothing to stop`);
+    this.stopLive(chatId);
+    return this.toTab(this.mustRow(chatId));
+  }
+
+  /**
+   * Whether Master stopped the browser for this run (#525): the stopped run itself, or a run that resumes it after a
+   * restart (runs.resumes, followed back). A new run is never stopped.
+   */
+  stoppedFor(chatId: string, runId: string): boolean {
+    const stopped = this.row(chatId)?.stopped_run_id;
+    if (!stopped) return false;
+    return !!this.db
+      .prepare(
+        `WITH RECURSIVE chain(id, resumes) AS (SELECT id, resumes FROM runs WHERE id = ? UNION SELECT r.id, r.resumes FROM runs r JOIN chain c ON r.id = c.resumes)
+         SELECT 1 FROM chain WHERE id = ?`,
+      )
+      .get(runId, stopped) || runId === stopped;
+  }
+
+  /** The agent's run going now in the chat or task, if any. */
+  private liveRun(chatId: string): string | null {
+    return (this.db.prepare("SELECT id FROM runs WHERE card_id = ? AND status = 'running' ORDER BY started_at DESC, rowid DESC LIMIT 1").pluck().get(chatId) as string | undefined) ?? null;
+  }
+
+  /**
+   * Master acted on an agent's tab: during the agent's live run (not stopped yet) it counts as Stop. Stored before it is
+   * said (rule 2); the agent's last action is over (no live dot, no edge), Master drives. Returns whether it stopped.
+   */
+  private stopLive(chatId: string): boolean {
+    const r = this.row(chatId);
+    if (!r?.agent_id) return false;
+    const run = this.liveRun(chatId);
+    this.drive(chatId, 'master');
+    if (!run || this.stoppedFor(chatId, run)) return false;
+    this.db.prepare('UPDATE browser_tabs SET stopped_run_id = ? WHERE chat_id = ?').run(run, chatId);
+    this.liveOf(chatId).action = null;
+    this.changed(chatId);
+    return true;
+  }
+
+  /** Tell the host who acts on the page (only when it changes and the view exists). */
+  private drive(chatId: string, by: BrowserActor): void {
+    const live = this.liveOf(chatId);
+    if (live.driver === by) return;
+    live.driver = by;
+    if (this.opened.has(chatId)) this.host?.setDriver(chatId, by);
   }
 
   /** The JavaScript dialog open on the chat's page (#520), or null. */
@@ -388,6 +416,13 @@ export class Browser {
     });
   }
 
+  /** `cb` once Master stops the browser for this run (#525: the agent's call in progress returns at once). */
+  whenStopped(chatId: string, runId: string, cb: () => void): () => void {
+    return this.bus.on((e) => {
+      if (e.type === 'browser.updated' && e.tab.chatId === chatId && e.tab.stopped && this.stoppedFor(chatId, runId)) cb();
+    });
+  }
+
   /** True once after the agent left a page that asked to stay (#520): its next result says so. */
   takeLeft(chatId: string): boolean {
     const l = this.live.get(chatId);
@@ -407,11 +442,6 @@ export class Browser {
     this.live.set(chatId, { ...LIVE(), action: this.liveOf(chatId).action });
     this.ensure(r);
     return this.changed(chatId);
-  }
-
-  /** True once after Master handed the tab back: the agent's next call says so (S7). */
-  takeHandBack(chatId: string): boolean {
-    return this.handedBack.delete(chatId);
   }
 
   /**
@@ -436,14 +466,14 @@ export class Browser {
   onPane: (chatId: string, focus: boolean) => void = () => {};
 
   /**
-   * A CDP command on the chat's page. An agent's call is refused while Master has the browser (S7's tools come
-   * through here); the tab's view is made and its page loaded first if needed.
+   * A CDP command on the chat's page (S7's tools come through here, after checking the run's Stop; Master's comment
+   * mode reads with `master`); the tab's view is made and its page loaded first if needed.
    */
-  async cdp(chatId: string, method: string, params: Record<string, unknown> | undefined, as: BrowserOwner): Promise<unknown> {
+  async cdp(chatId: string, method: string, params: Record<string, unknown> | undefined, as: BrowserActor): Promise<unknown> {
     const host = this.need();
     const r = this.mustRow(chatId);
-    if (as === 'agent' && r.owner === 'master') throw new BrowserBusyError();
     this.ensure(r);
+    if (as === 'agent') this.drive(chatId, 'agent');
     return host.send(chatId, method, params);
   }
 
@@ -509,10 +539,10 @@ export class Browser {
         live.dialog = null;
         live.error = `The page stopped (${e.reason}). Reload to open it again.`;
         break;
-      case 'input-blocked':
-        // #520: Master's click in an agent's tab never takes control by itself (before, a click in an idle tab did,
-        // and Master had the agent's browser without knowing). The strip says so; Take control is the only way.
-        return void this.bus.emit({ type: 'browser.updated', tab: this.toTab(r), blocked: true });
+      case 'input':
+        // #525: Master's input reached the page; during the agent's live run it counts as Stop.
+        if (!this.stopLive(e.id)) this.drive(e.id, 'master');
+        return;
       case 'dialog':
         live.dialog = e.dialog;
         break;
@@ -545,7 +575,7 @@ export class Browser {
     host.open(this.hostTab(r, false));
     if (!this.opened.has(r.chat_id) && r.url) this.liveOf(r.chat_id).loading = true;
     this.opened.add(r.chat_id);
-    host.setOwner(r.chat_id, r.owner);
+    host.setDriver(r.chat_id, this.liveOf(r.chat_id).driver);
   }
 
   private hostTab(r: Row, load: boolean): HostTab {
@@ -590,8 +620,20 @@ export class Browser {
   }
 
   private toTab(r: Row): BrowserTab {
-    const { dialog: _d, left: _l, ...l } = this.live.get(r.chat_id) ?? LIVE();
-    return { chatId: r.chat_id, projectId: r.project_id, agentId: r.agent_id, url: r.url, title: r.title, owner: r.owner, ...l, agentUsed: !!r.agent_used, updatedAt: r.updated_at };
+    const { dialog: _d, left: _l, driver: _v, ...l } = this.live.get(r.chat_id) ?? LIVE();
+    const run = r.agent_id ? this.liveRun(r.chat_id) : null;
+    return {
+      chatId: r.chat_id,
+      projectId: r.project_id,
+      agentId: r.agent_id,
+      url: r.url,
+      title: r.title,
+      ...l,
+      agentUsed: !!r.agent_used,
+      running: !!run,
+      stopped: !!run && this.stoppedFor(r.chat_id, run),
+      updatedAt: r.updated_at,
+    };
   }
 
   /** The chat's browser as a pane tab (Documents.tabs): its tab and its place in the pane's order. */

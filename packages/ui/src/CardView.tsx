@@ -21,7 +21,7 @@ import { StatusIcon, STATUS_LABEL } from './StatusIcon.tsx';
 import { EmptyState, PriorityMark } from './Kit.tsx';
 import { ProjTag } from './projects.tsx';
 import { TaskWorkflows } from './WorkflowRunParts.tsx';
-import { asksMaster, TaskBrowserRow, TaskBrowserView, useTaskBrowser } from './TaskBrowser.tsx';
+import { TaskBrowserRow, TaskBrowserView, useTaskBrowser } from './TaskBrowser.tsx';
 
 export interface CardViewProps {
   card: Card;
@@ -70,14 +70,9 @@ export const CardView = forwardRef<HTMLTextAreaElement, CardViewProps & { lead?:
     // The description can be quoted in the thread's composer (#368).
     const descArea = useRef<HTMLDivElement>(null);
     const [reading, setReading] = useState<DocToRead | null>(null);
-    // The task's own browser tab (#519): a row under « Now »; its page opens over the task. When the agent asked
-    // Master on the page (browser_ask), the task opens on it, once per ask.
+    // The task's own browser tab (#519): a row under « Now »; its page opens over the task.
     const page = useTaskBrowser(card.id, stream, onError);
     const [browsing, setBrowsing] = useState(false);
-    const ask = asksMaster(page) ? page!.needs : null;
-    useEffect(() => {
-      if (ask) setBrowsing(true);
-    }, [ask]);
     const openRef =
       props.onOpenRef ?? ((r: MessageRef) => setReading({ docId: r.docId, version: r.version, section: r.section, key: String(Date.now()) }));
     const showDoc = props.onOpenRef ? props.onOpenDoc : (d: Doc) => setReading({ docId: d.id, version: null, section: null, key: String(Date.now()) });

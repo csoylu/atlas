@@ -9,9 +9,6 @@ import { z } from 'zod';
 /** The chat id of Master's own pane (links clicked in the Library, Settings, the Inbox). */
 export const MASTER_PANE = 'master';
 
-/** Who has the browser: the agent (Master's input is blocked) or Master (the agent's calls are refused). */
-export type BrowserOwner = 'agent' | 'master';
-
 export interface BrowserTab {
   chatId: string;
   /** The workspace whose profile and internet level the tab uses; null for Master's own pane. */
@@ -20,15 +17,16 @@ export interface BrowserTab {
   /** Last address (null = nothing opened yet). */
   url: string | null;
   title: string;
-  owner: BrowserOwner;
   /** Live state of the view (not stored): a page is loading, the last load failed (why), the page crashed. */
   loading: boolean;
   error: string | null;
   crashed: boolean;
-  /** The agent has opened or driven this tab (#306): once Master takes it, the bar offers Hand back. */
+  /** The agent has opened or driven this tab (#306). */
   agentUsed: boolean;
-  /** The agent asked Master to act on the page (a login wall), with why; cleared when Master hands it back (#306). */
-  needs: string | null;
+  /** The tab's agent has a run going in this chat or task (#525): the bar offers Stop. */
+  running: boolean;
+  /** Master stopped the browser for that run (#525): the agent's browser calls are refused until its next run. */
+  stopped: boolean;
   /** How Master opened the page (live, #306): from a link in Atlas or typed; null when the agent opened it. */
   via: 'link' | 'typed' | null;
   /** The agent's last action on the page (live): the tab shows it is driving for a while after. */
@@ -42,47 +40,27 @@ export interface BrowserTab {
  * value.
  */
 export interface BrowserAction {
-  verb: 'opened' | 'clicked' | 'typed in' | 'pressed' | 'selected' | 'scrolled' | 'went back' | 'attached' | 'reloaded' | 'accepted' | 'dismissed' | 'read';
+  verb: 'opened' | 'clicked' | 'typed in' | 'pressed' | 'selected' | 'scrolled' | 'went back' | 'attached' | 'reloaded' | 'accepted' | 'dismissed';
   target: string;
   /** The spot, in CSS px of the page's viewport (a click, the field typed in); null for actions without one. */
   point: { x: number; y: number } | null;
   at: string;
-  /** Master had the input: the action was not done (« paris tried to click « Search »: you have control »). */
-  refused?: boolean;
 }
 
 /** The caption under the page: « paris clicked « Search » », « paris opened localhost:5173 ». */
-export function actionCaption(agent: string, a: Pick<BrowserAction, 'verb' | 'target' | 'refused'>): string {
+export function actionCaption(agent: string, a: Pick<BrowserAction, 'verb' | 'target'>): string {
   const t = a.target.replace(/\s+/g, ' ').trim();
   const shown = t.length > 60 ? t.slice(0, 59).trimEnd() + '…' : t;
-  if (a.refused) {
-    const what = a.verb === 'opened' ? (shown ? `open ${shown}` : 'open a page') : `${TRIED[a.verb]}${shown ? ` « ${shown} »` : ''}`;
-    return `${agent} tried to ${what}: you have control`;
-  }
   if (!shown) return `${agent} ${a.verb}`;
   return a.verb === 'opened' ? `${agent} opened ${shown}` : `${agent} ${a.verb} « ${shown} »`;
 }
-const TRIED: Record<BrowserAction['verb'], string> = {
-  opened: 'open',
-  clicked: 'click',
-  'typed in': 'type in',
-  pressed: 'press',
-  selected: 'select',
-  scrolled: 'scroll',
-  'went back': 'go back',
-  attached: 'attach',
-  reloaded: 'reload',
-  accepted: 'accept',
-  dismissed: 'dismiss',
-  read: 'read the page',
-};
 
 /** How long after its last action the agent still counts as driving (live dot, accent edge, pane-button dot). */
 export const DRIVING_MS = 20_000;
 
-/** The agent is driving the tab now: it has the input and acted in the last DRIVING_MS. */
-export const isDriving = (t: Pick<BrowserTab, 'owner' | 'action'>, now = Date.now()): boolean =>
-  t.owner === 'agent' && !!t.action && !t.action.refused && now - Date.parse(t.action.at) < DRIVING_MS;
+/** The agent is driving the tab now: it acted in the last DRIVING_MS and Master did not stop it (#525). */
+export const isDriving = (t: Pick<BrowserTab, 'stopped' | 'action'>, now = Date.now()): boolean =>
+  !t.stopped && !!t.action && now - Date.parse(t.action.at) < DRIVING_MS;
 
 /** Where the view sits in the window, in CSS px of the Atlas page (the pane's page area). */
 export const BrowserBounds = z.object({
@@ -156,7 +134,6 @@ export interface BrowserShot {
   scroll: { x: number; y: number };
 }
 export const BrowserNav = z.object({ action: z.enum(['back', 'forward', 'reload', 'stop']) });
-export const BrowserSetOwner = z.object({ owner: z.enum(['agent', 'master']) });
 
 /** GET /api/browser: whether this engine has a browser (the desktop app) and, if not, why. */
 export interface BrowserStatus {

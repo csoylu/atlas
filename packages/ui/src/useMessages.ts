@@ -24,7 +24,7 @@ export type LiveEvent =
   | { type: 'docDeleted'; id: string }
   | { type: 'panel'; tabs: PanelTab[] }
   /** The chat's browser tab changed (key 'browser:<chat id>'); `blocked`: Master's input was refused, the agent acts. */
-  | { type: 'browser'; tab: BrowserTab; blocked: boolean }
+  | { type: 'browser'; tab: BrowserTab }
   | { type: 'browserClosed' }
   /** #368: Master's text selection on the page (null: gone), or Q / the pill quoting it. */
   | { type: 'browserSel'; sel: BrowserSelection | null; quote?: 'key' | 'pill' }
