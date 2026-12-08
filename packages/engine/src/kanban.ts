@@ -676,13 +676,15 @@ export class Kanban {
   }
 
   /**
-   * pr_link (#544): a sub-agent chat links its pull requests, the proof on its result card. Read from GitHub like a
-   * task's (prs.ts), with no review flow and no PR events: Master accepts (merges) once QA passed. Linking again (after
-   * a push) reads it afresh. `tests`: the chat's own line on its tests, shown as such.
+   * pr_link (#544): a sub-agent chat links its pull requests, the proof on its result card, read from GitHub like a
+   * task's (prs.ts). Since #549 it is the chat's review request: in the same transaction, `review_requested` (the
+   * project's Review workflow starts on it, the chat's agent standing as the task's assignee) and the PRs' « opened ».
+   * Linking again (after a push) reads it afresh and starts a new round. `tests`: the chat's own line on its tests.
    */
   linkChatPrs(id: string, urls: string[], tests: string | null): Card {
     const before = this.get(id);
     if (before.board !== 'direct' || !before.parentChat) throw new InvalidError('pr_link works only in a sub-agent chat (one started by agent_run)');
+    if (this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NOT NULL').get(id)) throw new InvalidError('pr_link works only in a sub-agent chat: a review chat gives its verdict with pr_validate');
     if (before.status === 'archived') throw new ConflictError('this chat is archived');
     const prs = urls.map(parsePrUrl);
     const project = projectRow(this.db, before.projectId);
@@ -701,6 +703,8 @@ export class Kanban {
           )
           .run(id, pr.repo, pr.number, pr.url, now, tests);
       this.event(id, 'prs_linked', { by: before.assignee, prs: prs.map((p) => p.url) });
+      this.event(id, 'review_requested', { by: before.assignee, summary: tests, prs: prs.map((p) => p.url) });
+      for (const pr of prs) recordPrEvent(this.db, id, 'opened', { url: pr.url, repo: pr.repo, number: pr.number, branch: null, base: null, head: null, state: 'open', ci: null }, { by: before.assignee });
     });
     return this.emit(id);
   }

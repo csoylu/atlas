@@ -261,6 +261,7 @@ export function App() {
         else if (e.type === 'workflow.run') {
           stream.push('workflow-runs:' + e.run.workflowId, { type: 'workflowRun', run: e.run });
           stream.push('workflow-runs', { type: 'workflowRun', run: e.run }); // every run: the task view's « Workflows on this task » (#259)
+          reloadInbox(); // a merge step waiting for your Accept (#549) comes and goes with its run
         }
         else if (e.type === 'local.updated') stream.push('local', { type: 'local', status: e.status });
         else if (e.type === 'local.pull') stream.push('local', { type: 'pull', pull: e.pull });

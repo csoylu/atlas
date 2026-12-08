@@ -8,7 +8,7 @@ import { effectiveFilter, inFilter, ProjectFilterButton, ProjTag, projectForNew,
 import type { MessageStream } from './useMessages.ts';
 import { WorkflowCanvas } from './WorkflowCanvas.tsx';
 import { EventFields, RunGets, TriggerIcon, TriggerPick } from './WorkflowStepPanel.tsx';
-import { BROWSER_TZ, RUN_LABEL, blankTrigger, chainOf, describeTrigger, listGroup, loopGuardHit, nodeTitle, refOf, relative, runStrip, runTask, STATE_LABEL, TEMPLATES, type ListGroup, type Template, when } from './workflowView.ts';
+import { BROWSER_TZ, RUN_LABEL, blankTrigger, chainOf, describeTrigger, listGroup, loopGuardHit, nodeTitle, refOf, relative, runStrip, runTask, TEMPLATES, waitChip, waitLabel, type ListGroup, type Template, when } from './workflowView.ts';
 import { EmptyState, Skeleton } from './Kit.tsx';
 import { useMedia } from './Inbox.tsx';
 
@@ -310,7 +310,7 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
           <span title={run ? new Date(run.startedAt).toLocaleString() : undefined}>
             {t ? (t.kind === 'manual' ? 'By hand' : describeTrigger(t)) : 'no trigger'}
             {' · '}
-            {!run ? 'No runs yet' : open && currentNode ? `${current?.state === 'waiting' ? STATE_LABEL.waiting : RUN_LABEL[run.state]}: ${nodeTitle(currentNode, w.nodes)}` : `${RUN_LABEL[run.state]} ${relative(run.startedAt)}`}
+            {!run ? 'No runs yet' : open && currentNode ? `${current?.state === 'waiting' ? waitLabel(current) : RUN_LABEL[run.state]}: ${nodeTitle(currentNode, w.nodes)}` : `${RUN_LABEL[run.state]} ${relative(run.startedAt)}`}
           </span>
           {task && <span className="tag mono">{refOf(task, props.cards)}</span>}
           <ProjTag id={w.projectId} global />
@@ -365,7 +365,7 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
         )}
         {run ? (
           <div className="wfl-last">
-            <span className={'st ' + run.state}>{open && current?.state === 'waiting' ? STATE_LABEL.waiting : RUN_LABEL[run.state]}</span>
+            <span className={'st ' + (open && current?.state === 'waiting' && waitChip(current) === 'working' ? 'running' : run.state)}>{open && current?.state === 'waiting' ? waitLabel(current) : RUN_LABEL[run.state]}</span>
             {open && current && currentNode && run.steps && run.steps.length > 0 ? (
               <span title={nodeTitle(currentNode, w.nodes)}>{nodeTitle(currentNode, w.nodes)}</span>
             ) : (

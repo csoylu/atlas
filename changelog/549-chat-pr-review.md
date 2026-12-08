@@ -1,0 +1,1 @@
+## Added · #549 · A sub-agent chat's pull request now goes through its project's Review workflow (reviewed in its own « Review · PR N » chat), and each Review workflow's merge step can merge by itself or wait for your Accept in the Inbox; a wait for CI no longer says « Waiting for you ».

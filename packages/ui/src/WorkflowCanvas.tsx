@@ -19,7 +19,12 @@ import {
   kindLine,
   NODE_W,
   RUN_LABEL,
+  runLabel,
+  runChip,
+  waitChip,
   STATE_LABEL,
+  waitLabel,
+  waitSay,
   chipClass,
   draftPath,
   duration,
@@ -778,7 +783,7 @@ function NodeCard(props: {
   const { n, g, run, phone } = props;
   const st = run ? nodeRunState(run, n.id) : null;
   const last = st?.steps.at(-1);
-  const cls = ['wf-node', 'k-' + n.kind, st ? nodeClass(st.state) : '', props.selected ? 'sel' : '', props.target ? 'target' : ''].filter(Boolean).join(' ');
+  const cls = ['wf-node', 'k-' + n.kind, st ? (st.state === 'waiting' && waitChip(last) === 'working' ? 'now' : nodeClass(st.state)) : '', props.selected ? 'sel' : '', props.target ? 'target' : ''].filter(Boolean).join(' ');
   return (
     <div
       className={cls}
@@ -837,7 +842,7 @@ function NodeCard(props: {
             {st.state === 'couldnt' && last?.couldntRun ? (
               <span className="wf-couldnt">Couldn't run · {last.couldntRun.autoRetry ? 'retrying' : 'waiting for you'}</span>
             ) : (
-              <span className={'st-chip ' + chipClass(st.state)}>{STATE_LABEL[st.state]}</span>
+              <span className={'st-chip ' + (st.state === 'waiting' ? waitChip(last) : chipClass(st.state))}>{st.state === 'waiting' ? waitLabel(last) : STATE_LABEL[st.state]}</span>
             )}
             {last && st.state === 'working' && <span className="muted">{duration(last.startedAt, new Date().toISOString())}</span>}
             {last?.cardId && (
@@ -896,7 +901,7 @@ function RunsPanel(props: { w: Workflow; g: Graph; runs: WorkflowRun[] | null; r
         {!listed.length && <EmptyState inline title="No failed or refused run" />}
         {listed.map((r) => (
           <button key={r.id} className={r.id === run?.id ? 'on' : ''} aria-current={r.id === run?.id || undefined} onClick={() => props.pick(r.id)}>
-            <span className={'st-chip ' + chipClass(r.state)}>{RUN_LABEL[r.state]}</span>
+            <span className={'st-chip ' + runChip(r)}>{runLabel(r)}</span>
             <span className="nm">Run {r.number}</span>
             {r.subject && <span className="sj">{r.subject.prUrl ? prLabel(r.subject.prUrl) : refOf(r.subject.cardId, props.cards)}</span>}
             <span className="when">{r.state === 'running' || r.state === 'waiting' ? relative(r.startedAt).replace(' ago', '') : when(r.startedAt)}</span>
@@ -937,7 +942,7 @@ function RunsPanel(props: { w: Workflow; g: Graph; runs: WorkflowRun[] | null; r
 function StepLine({ s, g, cards, onOpenCard }: { s: WorkflowRunStep; g: Graph; cards: Card[]; onOpenCard(id: string): void }) {
   const n = g.nodes.find((x) => x.id === s.nodeId);
   const st = stepState(s);
-  const dot = st === 'couldnt' ? 'bad' : st === 'working' ? 'wk' : st === 'waiting' ? 'bk' : st === 'failed' || st === 'rejected' ? 'bad' : st === 'stopped' ? 'off' : 'ok';
+  const dot = st === 'couldnt' ? 'bad' : st === 'working' ? 'wk' : st === 'waiting' ? (waitChip(s) === 'blocked' ? 'bk' : 'wk') : st === 'failed' || st === 'rejected' ? 'bad' : st === 'stopped' ? 'off' : 'ok';
   const who = n?.kind === 'agent' && n.config.agentId ? ` · @${n.config.agentId}` : '';
   const exit = s.exit && s.kind !== 'trigger' ? ` · ${s.exit}` : '';
   const round = s.round > 1 ? ` · ${ordinal(s.round)} round` : '';
@@ -948,7 +953,7 @@ function StepLine({ s, g, cards, onOpenCard }: { s: WorkflowRunStep; g: Graph; c
       : s.state === 'running'
         ? `Working for ${duration(s.startedAt, new Date().toISOString())}`
         : s.state === 'waiting'
-          ? 'Waiting for you'
+          ? waitSay(s)
           : s.summary;
   return (
     <li>

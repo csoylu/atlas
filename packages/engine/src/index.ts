@@ -278,7 +278,12 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const effects = new SideEffects(db, kanban, memories, workflows);
   const runner = new Runner(db, bus, kanban, agents, models, memories, workflows, { fileLog, effects, sandbox, dataDir: opts.dataDir, leaseMs: opts.leaseMs, letGoMs: opts.letGoMs, maxTurns: opts.maxTurns, usage, user: () => settings.user(), documents, cleanup, review, isVoiceChat: voiceChat ? (id) => voiceChat.isVoiceChat(id) : undefined, engine: () => ({ url, cookie: () => (auth.enabled ? auth.issue().token : null), answer: (method, path) => screenshotAnswer(kanban, method, path) }), shellEnv, secrets, prTool: opts.prs?.validate, browser, reads });
   // Agent steps in the task thread (#273): the agent starts on the run's task, the prompt posted as its kick (#221).
-  workflows.threads = { wake: (cardId, agentId, prompt) => runner.wake(cardId, { agentId, kind: 'work', kick: prompt, kickAlways: true }) };
+  // #549: a review chat's step runs as a chat run; « Back to the builder » and the merge note wake the builder chat (pump).
+  workflows.threads = {
+    wake: (cardId, agentId, prompt, kind = 'work') => runner.wake(cardId, { agentId, kind, kick: prompt, kickAlways: true }),
+    stop: (cardId, why) => void runner.stop(cardId, why),
+    pump: () => children.pump(),
+  };
   const rewinds = new Rewinds(db, bus, kanban, agents, runner, opts.dataDir, fileLog, effects);
   const dispatcher = new Dispatcher(bus, kanban, agents, models, settings, runner);
   // The chat tree (#542): agent_run, message_parent, child results, the project limit and tree stops.
@@ -296,6 +301,9 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const reviewFlow = new ReviewFlow(db, bus, kanban, workflows, { gh: ghFor });
   reviewFlow.poll = () => void prs.poll();
   prs.reviewNow = (id) => workflows.reviewNow(id);
+  prs.acceptWait = (id, n) => !!workflows.acceptWait(id, n);
+  notifications.acceptWaits = () => workflows.acceptWaits();
+  prs.accepted = (id, n, summary) => workflows.accepted(id, n, summary);
   dispatcher.reviewReason = (c) => prs.reason(c);
   dispatcher.recheck = (id) => reviewFlow.retry(id);
   // Triage is each project's Triage workflow (#423): triageFlow.ts seeds it and shows « nothing triages it ».

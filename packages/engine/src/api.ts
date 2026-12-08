@@ -534,6 +534,19 @@ export function createApi(deps: {
     projects.assertActive(kanban.get(id).projectId, 'its chats');
     res.json(await deps.prs.accept(id, number as number, sha));
   });
+  /**
+   * « Send back… » on a PR waiting for Master's Accept (#549, Master only: no agent tool reaches it): its merge step ends
+   * « refused » with `text`, which the workflow's « Back to the builder » sends to the task or the chat.
+   */
+  app.post('/api/cards/:id/send-back', (req, res) => {
+    const number = req.body?.number;
+    if (!Number.isInteger(number) || number < 1) throw new InvalidError('number: the pull request to send back');
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const id = kanban.resolve(req.params.id);
+    projects.assertActive(kanban.get(id).projectId, 'its tasks');
+    deps.workflows.sendBack(id, number as number, text);
+    res.json(kanban.get(id));
+  });
   app.post('/api/cards/:id/retry', async (req, res) => {
     projects.assertActive(kanban.get(req.params.id).projectId, 'its tasks');
     await dispatcher.retry(req.params.id);

@@ -538,6 +538,8 @@ export interface ChildChat {
   ask: ChildAsk | null;
   /** The pull requests it linked (pr_link, #544), read from GitHub like a task's: the proof on its result card. */
   prs: CardPr[];
+  /** A review chat (#549): the number of the PR it reviews for its Review workflow; null for a sub-agent. */
+  reviews?: number | null;
 }
 /** A /clear in effect (#99): the agent forgets every message with seq ≤ uptoSeq; the chat folds them behind the row. */
 export interface ClearEvent {
@@ -1065,7 +1067,11 @@ export const ACTION_STATUSES = ['triage', 'todo', 'ready', 'done', 'closed'] as 
 export const ActionConfig = z.discriminatedUnion('do', [
   z.object({ do: z.literal('setStatus'), title: z.string().trim().max(200).default(''), status: z.enum(ACTION_STATUSES), note: z.string().max(5_000).default('') }),
   z.object({ do: z.literal('setAssignee'), title: z.string().trim().max(200).default(''), assignee: z.string().min(1).nullable(), note: z.string().max(5_000).default('') }),
-  z.object({ do: z.literal('mergePr'), title: z.string().trim().max(200).default('') }),
+  /**
+   * `when` (#549): « by itself » merges right after the review's ok; « accept » waits for Master's Accept (Inbox → Needs
+   * you, the PR with its proof), then merges at the head Master saw; « Send back… » takes « refused » with Master's words.
+   */
+  z.object({ do: z.literal('mergePr'), title: z.string().trim().max(200).default(''), when: z.enum(['self', 'accept']).default('self') }),
   z.object({ do: z.literal('notify'), title: z.string().trim().max(200).default(''), text: z.string().trim().min(1).max(5_000) }),
   /**
    * Run a command (#273, design §10b): `bash -c command` in a clean checkout of the project repo's default branch, with
@@ -1154,6 +1160,12 @@ export interface WorkflowRunStep {
    */
   /** autoRetry false (#273): a command cut off by a stop, or a review without verdict: only Retry now or Follow move it on. */
   couldntRun: { reason: string; since: string; nextTryAt: string; tries: number; notified: boolean; negativeExit: string | null; autoRetry: boolean } | null;
+  /**
+   * What a waiting step waits for (#549): 'accept', a merge waiting for Master's Accept; 'you', any other step only
+   * Master moves on (an approval, a task blocked on Master); else what Atlas waits for in words, a Wait step's title
+   * (« CI finished on the PR »). null while not waiting.
+   */
+  waitsFor?: string | null;
 }
 export interface WorkflowRun {
   id: string;
@@ -1172,6 +1184,8 @@ export interface WorkflowRun {
   endedAt: string | null;
   /** In GET /api/workflow-runs/:id, the workflow.run event and a workflow's lastRun. */
   steps?: WorkflowRunStep[];
+  /** A waiting run's open step: what it waits for (#549, WorkflowRunStep.waitsFor); in the runs list too. */
+  waitsFor?: string | null;
 }
 
 export type WorkflowRunTrigger = 'time' | 'manual' | 'task' | 'pr' | 'webhook';
@@ -1216,7 +1230,7 @@ export interface TaskWorkflow {
   state: WorkflowRunState;
   /** The step it is at, or null. */
   /** couldntRun: why the step couldn't run (#262), null when it runs: the task points to the run, where Retry now lives. */
-  step: { nodeId: string; title: string; state: WorkflowStepState; cardId: string | null; couldntRun: string | null } | null;
+  step: { nodeId: string; title: string; state: WorkflowStepState; cardId: string | null; couldntRun: string | null; waitsFor?: string | null } | null;
 }
 /** POST /api/workflows/:id/run: a manual run, optionally on a task (#12 or id) or a linked PR (its url). */
 export const RunWorkflow = z.object({ task: z.string().trim().min(1).optional(), pr: z.string().trim().min(1).optional() }).refine((x) => !(x.task && x.pr), 'give a task or a PR, not both');
@@ -1571,6 +1585,22 @@ export interface InboxNeed {
   summary: string | null;
   /** A sub-agent chat's open question (#544): `card` is the chat, the options answer it in one tap. */
   ask?: ChildAsk | null;
+  /**
+   * A reviewed PR waiting for Master's Accept (#549): its Review workflow merges « after Master's Accept ». `card` is the
+   * task or the sub-agent chat; Accept merges `pr` at its head, « Send back… » returns it to the builder with Master's words.
+   */
+  accept?: AcceptWait | null;
+}
+/** A merge step waiting for Master's Accept (#549), with its proof. */
+export interface AcceptWait {
+  pr: CardPr;
+  workflowId: string;
+  runId: string;
+  runNumber: number;
+  /** The reviewer's verdict (its step's summary), if any. */
+  review: string | null;
+  /** The builder's own words: a task's handoff, a chat's last result. */
+  summary: string | null;
 }
 
 /** The Inbox (design §16): « Needs you » on top, then « Updates » (not archived, newest first). */

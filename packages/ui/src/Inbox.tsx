@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentFace } from './AgentFace.tsx';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { cardRef, type Agent, type Card, type Inbox as InboxData, type InboxNeed, type Notification } from '@atlas/shared';
+import { acceptRefusal, cardRef, type AcceptWait, type Agent, type Card, type Inbox as InboxData, type InboxNeed, type Notification } from '@atlas/shared';
+import { proofPill, prSize, readAgo } from './prView.ts';
 import { api } from './api.ts';
 import { Icon } from './ScreenHeader.tsx';
 import { StatusIcon } from './StatusIcon.tsx';
@@ -290,7 +291,7 @@ function Detail(props: {
           {titleOf(item)}
         </h1>
         <div className="head-actions">
-          {cardId && item.need?.ask ? (
+          {cardId && (item.need?.ask || item.need?.card.board === 'direct') ? (
             <a className="btn" href={`#/chat/${cardId}`}>
               Open the chat
             </a>
@@ -370,6 +371,8 @@ function NeedBody(props: Parameters<typeof Detail>[0] & { need: InboxNeed }) {
     </form>
   );
 
+  if (need.accept) return <AcceptBody {...props} accept={need.accept} />;
+
   if (card.status === 'review' && !need.ask)
     return (
       <>
@@ -439,6 +442,93 @@ function NeedBody(props: Parameters<typeof Detail>[0] & { need: InboxNeed }) {
         {reply(b.options.length ? 'Or reply in your own words…' : `Reply to ${agent}…`)}
       </div>
       <p className="ibx-note">{need.ask ? 'Your answer goes to the sub-agent chat and it carries on.' : `Answering unblocks the task and ${agent} carries on.`} The item leaves the inbox by itself.</p>
+    </>
+  );
+}
+
+/**
+ * A PR its Review workflow holds for your Accept (#549): the proof (the PR with CI and QA, the review's verdict, the
+ * builder's handoff), Accept (merges it at the head shown) and « Send back… » (your words go to the builder).
+ */
+function AcceptBody(props: Parameters<typeof NeedBody>[0] & { accept: AcceptWait }) {
+  const { need, accept, onError } = props;
+  const { card } = need;
+  const { pr } = accept;
+  const [back, setBack] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const pill = proofPill(pr);
+  const refusal = acceptRefusal(pr);
+  const builder = card.board === 'direct' ? 'the chat' : (card.assignee ?? 'the builder');
+  const act = (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    fn().then(
+      () => setBusy(false),
+      (e: unknown) => {
+        setBusy(false);
+        onError(e);
+      },
+    );
+  };
+  return (
+    <>
+      <div className="ibx-q review">
+        <div className="ibx-k">
+          <StatusIcon status="review" /> Reviewed, waits for your Accept
+        </div>
+        <ul className="k-proof">
+          <li>
+            <span className="k-pk">PR</span>
+            <a className={'pr-pill ' + pill.tone} href={pr.url} target="_blank" rel="noreferrer" title={`${pr.repo} · ${readAgo(pr)}`}>
+              {pill.text}
+            </a>
+            {prSize(pr) && <span className="k-pt">{prSize(pr)}</span>}
+          </li>
+          {accept.review && (
+            <li>
+              <span className="k-pk">Review</span>
+              <span className="k-pt">{accept.review}</span>
+            </li>
+          )}
+        </ul>
+        {need.summary && (
+          <div className="md">
+            <Markdown remarkPlugins={[remarkGfm]}>{need.summary}</Markdown>
+          </div>
+        )}
+        {back === null ? (
+          <div className="ibx-actions">
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!!refusal || busy}
+              title={refusal ? `${refusal}: Accept merges once CI and QA passed` : `Merge PR #${pr.number} into ${pr.base ?? 'main'} at ${pr.headSha?.slice(0, 7) ?? 'its head'}`}
+              onClick={() => act(() => api.accept(card.id, pr.number, pr.headSha!))}
+            >
+              {busy ? 'Merging…' : 'Accept'}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setBack('')}>
+              Send back…
+            </button>
+          </div>
+        ) : (
+          <form
+            className="ibx-reply"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (back.trim()) act(() => api.sendBack(card.id, pr.number, back.trim()));
+            }}
+          >
+            <textarea autoFocus rows={back.includes('\n') ? 4 : 1} value={back} placeholder={`What ${builder} should change…`} aria-label={`What ${builder} should change`} onChange={(e) => setBack(e.target.value)} onKeyDown={submitOnEnter} />
+            <button type="submit" className="btn primary" disabled={busy || !back.trim()}>
+              Send back
+            </button>
+            <button type="button" className="btn" onClick={() => setBack(null)}>
+              Cancel
+            </button>
+          </form>
+        )}
+      </div>
+      <p className="ibx-note">Accept merges the PR at the head shown. « Send back » returns it to {builder} with your words. Either way the item leaves the inbox by itself.</p>
     </>
   );
 }
@@ -530,6 +620,7 @@ function verbOf(item: InboxItem): string {
   if (item.need) {
     const { card, failed } = item.need;
     if (item.need.ask) return 'asks';
+    if (item.need.accept) return 'waits for your Accept';
     if (card.status === 'review') return 'asks for your review';
     if (failed) return 'could not finish';
     if (card.block?.reason.startsWith('Stopped by you')) return 'was stopped';
@@ -541,6 +632,7 @@ function verbOf(item: InboxItem): string {
 function metaOf(item: InboxItem): string {
   if (item.need) {
     if (item.need.ask) return 'waits for you';
+    if (item.need.accept) return `reviewed by run ${item.need.accept.runNumber}`;
     if (item.need.card.status === 'review') return 'sent for review';
     if (item.need.failed) return 'failed';
     return 'blocked';

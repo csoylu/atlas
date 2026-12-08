@@ -174,7 +174,7 @@ describe('pr_link and Accept → merge (#544)', () => {
     return { t, g, chat, kidId: kid.chatId, kids: () => t.children(chat.id) };
   }
 
-  it('a child links its PR: read from GitHub like a task’s, on ChildChat, no PR events, no review', async () => {
+  it('a child links its PR: read from GitHub like a task’s, on ChildChat; with no workflow listening, no PR events and no review', async () => {
     const { t, kidId, kids } = await withPr();
     const pr = (await kids())[0]!.prs[0]!;
     expect(pr).toMatchObject({ number: 195, url: URL1, headSha: SHA, ci: 'success', qa: null, additions: 94, deletions: 9, files: 5, tests: '22 passed · browserTools.test.ts', checkedAt: expect.any(String) });

@@ -48,7 +48,7 @@ import { Background, exitNote, type BgProcess } from './background.ts';
 import type { ShellEnv } from './shellEnv.ts';
 import { REDACT_OVERLAP, type Secrets } from './secrets.ts';
 import { isSecretTool, redactSecretCalls, runSecretTool, secretToolSpecs } from './secretTools.ts';
-import { isPrTool, prToolSpecs, runPrTool, type PrToolContext } from './prTools.ts';
+import { isPrTool, prToolSpecs, reviewOf, runPrTool, type PrToolContext } from './prTools.ts';
 import type { Browser } from './browser.ts';
 import { browserToolSpecs, isBrowserTool, runBrowserTool } from './browserTools.ts';
 import { filesRoot, isMember, projectRow, workspaceOf } from './projects.ts';
@@ -1048,9 +1048,10 @@ export class Runner {
       ...(this.opts.documents ? docToolSpecs() : []),
       ...(this.opts.cleanup && isCleanupCard(card) ? cleanupToolSpecs() : []),
       ...(this.opts.secrets ? secretToolSpecs() : []),
-      ...prToolSpecs(card, agentId),
+      ...prToolSpecs(card, agentId, reviewOf(this.db, card.id)),
       ...(this.browserOn() ? browserToolSpecs() : []),
-      ...(this.tree ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id) }) : []),
+      // A review chat (#549) starts no sub-agent and has no parent to write to: no tree tool.
+      ...(this.tree && !this.tree.isReview(card.id) ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id) }) : []),
     ];
   }
 

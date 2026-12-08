@@ -63,7 +63,8 @@ function insert(db: Db, source: EventSource, name: string, cardId: string, proje
 /**
  * A card event (card_events kind and payload, as Kanban writes it) as the task events it means: `status` →
  * status_changed (and done, blocked); `blocked` → blocked and status_changed when it was not blocked already; `edited`
- * of the assignee → assignee_changed; `created`; `review_requested`. Direct chats have none.
+ * of the assignee → assignee_changed; `created`; `review_requested`. Direct chats have none, except a sub-agent chat's
+ * `review_requested` (#549: its pr_link), so its project's Review workflow runs on its PR as on a task's.
  */
 export function recordTaskEvent(db: Db, cardId: string, kind: string, payload: unknown): void {
   const p = (payload ?? {}) as { by?: string; from?: string; to?: string; fields?: string[]; reason?: string; summary?: string };
@@ -81,10 +82,16 @@ export function recordTaskEvent(db: Db, cardId: string, kind: string, payload: u
   else if (kind === 'review_requested') names.push('review_requested');
   if (!names.length || !listening(db, 'task')) return;
   const c = cardState(db, cardId);
-  if (!c || c.board !== 'main') return;
+  if (!c) return;
+  if (c.board !== 'main' && !(kind === 'review_requested' && isSubAgentChat(db, cardId))) return;
   const text = kind === 'blocked' ? (p.reason ?? null) : kind === 'review_requested' ? (p.summary ?? null) : null;
   for (const name of names)
     insert(db, 'task', name, cardId, c.project_id, null, { by: p.by ?? null, from: p.from ?? null, to, status: c.status, assignee: c.assignee, text });
+}
+
+/** A chat started by agent_run (#542), not a review chat (#549): the only chat whose PR a Review workflow takes. */
+export function isSubAgentChat(db: Db, cardId: string): boolean {
+  return !!db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NULL').get(cardId);
 }
 
 /** A PR event of a task's linked PR (inside the transaction that stored what GitHub said). */

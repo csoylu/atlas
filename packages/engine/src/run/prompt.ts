@@ -27,8 +27,17 @@ export class Prompts {
   ) {}
 
   /** A sub-agent chat's job (#542): who started it, its depth, how it reports. */
-  private childLines(name: string, card: Card, link: { parent_id: string; depth: number; branch: string | null }): string[] {
+  private childLines(name: string, card: Card, link: { parent_id: string; depth: number; branch: string | null; review_pr: string | null }): string[] {
     const parent = this.kanban.get(link.parent_id);
+    if (link.review_pr !== null)
+      // A review chat (#549): its Review workflow's step, with no earlier context.
+      return [
+        `A review chat: the project's Review workflow opened it to review ${link.review_pr}, the pull request of the chat « ${parent.title} » (${parent.id}).`,
+        'Its first message is your job, from that workflow step. You have no earlier context: read the PR, its diff and CI on GitHub.',
+        '- Give your verdict with pr_validate on that PR (ok with the head sha you checked and merge: false, or fail with the',
+        '  reason for the builder), then end your turn with one short line. The workflow merges it or sends it back to the builder.',
+        "- You start no sub-agent and don't write to the builder chat: your verdict reaches it through the workflow.",
+      ];
     return [
       `A sub-agent chat: the chat « ${parent.title} » (${parent.id}) started you with agent_run, at depth ${link.depth} of ${MAX_DEPTH} below ${name}'s chat.`,
       `Its first message is your job, from the parent chat's agent. ${name} may also write here: answer them too.`,
@@ -37,7 +46,7 @@ export class Prompts {
       "  output), what is left open. That final message goes up to the parent chat and wakes it: don't call a tool for it.",
       '- A question or a report mid-way: message_parent; its answer comes back here as a new message.',
       "- A decision only the user can make: ask_user (options, recommended first), then end your turn; the answer wakes you.",
-      '- Your pull request(s): pr_link once pushed. The user accepts (merges) from your result card once CI and QA passed.',
+      "- Your pull request(s): pr_link once pushed: the project's Review workflow reviews it, then merges it (by itself, or once the user accepts it); a fix asked comes back here, then push and pr_link again.",
       ...(link.depth < MAX_DEPTH ? ['- agent_run starts a sub-agent of your own (one more level at most).'] : ['- You are at the depth limit: you start no sub-agent.']),
     ];
   }

@@ -265,11 +265,10 @@ export class Prs {
           got.ci === 'failure' ? (got.ciFailed?.name ?? null) : null, got.ci === 'failure' ? (got.ciFailed?.url ?? null) : null,
           got.qa, got.qaDescription, at, got.additions ?? null, got.deletions ?? null, got.files ?? null, cardId, pr.repo, pr.number,
         );
-      // What changed since the last read, as PR events for workflows (#258), in this same transaction. A chat's PR
-      // (#544) has none: workflows act on tasks.
-      const chat = (this.db.prepare('SELECT board FROM cards WHERE id = ?').pluck().get(cardId) as string) === 'direct';
+      // What changed since the last read, as PR events for workflows (#258), in this same transaction: a sub-agent
+      // chat's PR too (#549, its Review workflow waits on them like a task's).
       const snap: PrSnapshot = { url: pr.url, repo: pr.repo, number: pr.number, branch: got.branch, base: got.base, head: got.headSha, state: got.state, ci: got.ci };
-      if (!chat) for (const e of prEvents(pr, got)) recordPrEvent(this.db, cardId, e.name, snap, { result: e.result ?? null });
+      for (const e of prEvents(pr, got)) recordPrEvent(this.db, cardId, e.name, snap, { result: e.result ?? null });
       // GitHub reads again: its « can't read » item leaves the Inbox.
       const { changes } = this.db
         .prepare("UPDATE notifications SET archived_at = ?, read_at = COALESCE(read_at, ?) WHERE kind = 'github.unreadable' AND card_id = ? AND archived_at IS NULL")
@@ -338,14 +337,16 @@ export class Prs {
   }
 
   /**
-   * Accept on a sub-agent chat's result card (#544): merge its PR, Master's action only (the HTTP route calls it, no agent
+   * Accept on a sub-agent chat's result card (#544), or on a PR whose Review workflow waits for Master's Accept (#549, a
+   * task's or a chat's: its merge step ends « merged »): merge it, Master's action only (the HTTP route calls it, no agent
    * tool does). Only once QA passed: Atlas's last read says CI green and qa/validated success on `sha` (the head Master
    * saw), then GitHub is read again (the same gate as pr_validate: open, base = default branch, no conflict, the head
    * still `sha`, CI green, and qa/validated success on it) and the merge is pinned to that sha.
    */
   async accept(cardId: string, number: number, sha: string): Promise<{ merged: string; card: Card }> {
     const card = this.kanban.get(cardId);
-    if (card.board !== 'direct' || !card.parentChat) throw new InvalidError('Accept merges a sub-agent chat\'s pull request; a task merges through its Review workflow');
+    const waits = this.acceptWait(cardId, number);
+    if (!waits && (card.board !== 'direct' || !card.parentChat)) throw new InvalidError("Accept merges a sub-agent chat's pull request, or one its Review workflow holds for your Accept; this task's merges through its Review workflow");
     const pr = card.prs.find((p) => p.number === number);
     if (!pr) throw new NotFoundError(`PR #${number} is not linked to this chat`);
     const gate = acceptRefusal(pr);
@@ -369,8 +370,14 @@ export class Prs {
       this.kanban.event(cardId, 'pr_merged', { by: 'user', pr: number, sha, merge: merged.sha ?? null });
     })();
     await this.read(cardId, pr); // its state is merged now
+    // Its Review run's merge step (#549): merged. A kill before this: the step sees the PR merged on its next tick.
+    this.accepted(cardId, number, text);
     return { merged: text, card: this.kanban.get(cardId) };
   }
+
+  /** Set by the engine (#549): whether a Review run waits for Master's Accept of this PR, and its end once merged. */
+  acceptWait: (cardId: string, number: number) => boolean = () => false;
+  accepted: (cardId: string, number: number, summary: string) => void = () => {};
 
   /** A GitHub call of Accept: its refusal (HTTP 405/409/422) and any failure as a 409 with GitHub's words. */
   private async ghNow<T>(fn: () => Promise<T>): Promise<T> {

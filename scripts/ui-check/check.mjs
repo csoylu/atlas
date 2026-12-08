@@ -109,6 +109,9 @@ const amsgIn = cards.find((c) => c.title.startsWith('Review the pull request for
 const treeParent = chats.find((c) => c.title === 'Release checks for v0.42');
 const treeKid = chats.find((c) => c.title === 'Kill/restart test');
 const treeAsk = chats.find((c) => c.title === 'Mockup: release notes page');
+// #549: the done child's PR waits for Master's Accept in Atlas's Review workflow (engine.ts seeds the run and the review chat).
+const treeDone = chats.find((c) => c.title === 'Screenshots at 390 px');
+const reviewWf = (await get('/workflows')).find((w) => w.origin === 'review' && w.projectId === 'atlas');
 const docs = await get('/documents');
 const doc = docs.find((d) => d.kind === 'markdown') ?? docs[0];
 const now = new Date().toISOString();
@@ -458,7 +461,7 @@ const WF_RUN = {
     WF_STEP(3, 'fix', 'agent', 1, 'done', 'done', wfCard(1), 'fixed the two tests, pushed', 30),
     WF_STEP(4, 'again', 'condition', 1, 'done', 'yes', null, 'step validate ran 1 time: fewer than 3', 20),
     WF_STEP(5, 'validate', 'agent', 2, 'done', 'done', wfCard(2), 'validated: tests green, screenshots match', 19),
-    WF_STEP(6, 'ok', 'approval', 1, 'waiting', null, wfCard(3), null, 5),
+    { ...WF_STEP(6, 'ok', 'approval', 1, 'waiting', null, wfCard(3), null, 5), waitsFor: 'you' }, // an approval waits for Master (#549)
   ],
 };
 const WF_RUN1 = { ...WF_RUN, id: 'wr_uicheck1', number: 1, state: 'failed', reason: '« Validate the PR » failed: the branch is gone (nothing is linked to « failed »)', startedAt: wfAgo(1500), endedAt: wfAgo(1490), steps: [WF_STEP(1, 'trigger', 'trigger', 1, 'done', 'start', null, 'run by hand', 1500), WF_STEP(2, 'validate', 'agent', 1, 'failed', 'failed', wfCard(0), 'the branch is gone', 1499)] };
@@ -659,6 +662,16 @@ const SCREENS = [
         // The same question in Inbox → Needs you (the engine's own inbox, not the fixture): asked, its options, one tap.
         ...(treeAsk ? [{ name: 'chat-tree-inbox', hash: `#/inbox/${treeAsk.id}`, ready: '.ibx-q.ask .ibx-opt', then: { js: `if (!/asks/.test(document.querySelector('.ibx-meta')?.textContent ?? '')) throw new Error('the item does not say « asks »'); document.body.dataset.ibxOk = '1';`, ready: 'body[data-ibx-ok]' }, keys: ['.ibx-dh .ibx-title', '.ibx-optt', '.ibx-meta b'] }] : []),
         // A child: the lineage in the breadcrumb, « Started by » first.
+        ...(treeDone && reviewWf
+          ? [
+              { name: 'chat-review-tree', hash: `#/chat/${treeParent.id}`, ready: '.k-sub', then: { js: `const l = [...document.querySelectorAll('.k-sub')].find((x) => x.textContent.includes('Review · PR 195')); if (!l) throw new Error('the review chat is not a line on the card it reviews'); if (innerWidth > 900 && ![...document.querySelectorAll('.sidebar .ct-t')].some((x) => x.textContent.includes('Review · PR 195'))) throw new Error('sidebar: no review chat row'); l.scrollIntoView({ block: 'center' }); document.body.dataset.rvOk = '1';`, ready: 'body[data-rv-ok]' }, keys: ['.k-sub-t', '.ct-t'] },
+              { name: 'chat-review-inbox', hash: `#/inbox/${treeDone.id}:pr195`, ready: '.ibx-q.review .k-proof', then: { js: `const b = [...document.querySelectorAll('.ibx-actions button')].map((x) => x.textContent); if (!b.includes('Accept') || !b.includes('Send back…')) throw new Error('no Accept / Send back… (' + b + ')'); if (!/waits for your Accept/.test(document.querySelector('.ibx-k')?.textContent ?? '')) throw new Error('the item does not say it waits for your Accept'); document.body.dataset.accOk = '1';`, ready: 'body[data-acc-ok]' }, keys: ['.ibx-dh .ibx-title', '.ibx-k', '.k-proof .k-pt', '.ibx-actions button'] },
+              { name: 'chat-review-sendback', hash: `#/inbox/${treeDone.id}:pr195`, ready: '.ibx-q.review .k-proof', then: { js: `[...document.querySelectorAll('.ibx-actions button')].find((x) => x.textContent === 'Send back…').click(); await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('.ibx-reply textarea')) throw new Error('Send back… opens no text box'); document.body.dataset.sbOk = '1';`, ready: 'body[data-sb-ok]' }, keys: ['.ibx-reply button'] },
+              { name: 'workflow-merge-when', hash: `#/workflows/${reviewWf.id}/step/merge`, ready: '.wf-side [aria-label=Merge], .wf-phone', then: { js: `if (document.querySelector('.wf-side') && !/After Master's Accept/.test(document.querySelector('.wf-side [aria-label=Merge] .wf-tk.on')?.textContent ?? '')) throw new Error('the merge step does not show « After Master\\'s Accept » chosen'); document.body.dataset.mwOk = '1';`, ready: 'body[data-mw-ok]' }, keys: ['.wf-side .sd-head b', '.wf-tk .tkt b'] },
+              { name: 'workflow-wait-accept', hash: `#/workflows/${reviewWf.id}/runs/wr_fixture_acc`, ready: '.wf-run, .wf-phone', then: { js: `if (document.querySelector('.wf-run') && !document.body.textContent.includes('Waiting for your Accept')) throw new Error('the run does not say « Waiting for your Accept »'); document.body.dataset.waOk = '1';`, ready: 'body[data-wa-ok]' }, keys: ['.wf-title', '.wf-runs button'] },
+              { name: 'workflow-wait-ci', hash: `#/workflows/${reviewWf.id}/runs/wr_fixture_ci`, ready: '.wf-run, .wf-phone', then: { js: `if (document.querySelector('.wf-run')) { if (!document.body.textContent.includes('Waiting until: CI finished on the PR')) throw new Error('the wait step does not say what it waits for'); if ([...document.querySelectorAll('.wf-run .st-chip')].some((x) => x.textContent === 'Waiting for you')) throw new Error('a Wait step says « Waiting for you »'); } document.body.dataset.wcOk = '1';`, ready: 'body[data-wc-ok]' }, keys: ['.wf-title', '.wf-runs button'] },
+            ]
+          : []),
         { name: 'chat-tree-kid', hash: `#/chat/${treeKid.id}`, ready: '.k-started', then: { js: `if (!document.querySelector('.crumb .crumb-link')) throw new Error('no parent in the breadcrumb'); document.body.dataset.kidOk = '1';`, ready: 'body[data-kid-ok]' }, keys: ['.k-started .chat-row-verb', '.k-started .k-parent', '.crumb-link'] },
       ]
     : []),
@@ -1351,9 +1364,10 @@ const ocr = new Map(
 // is read again with other margins. « Unread » is a label whose text is not in what Vision read in its box (`labelRead`),
 // not a box with no line in it (#343: at 1100 px Vision dropped the text of a row and read only its chevron or its
 // time, so the box was not empty and the label was never retried). Text that is truly unreadable stays unread after
-// every margin and still fails.
+// every margin and still fails. 16 px (#549): a workflow's long name at 1440 px came back empty from the page and from
+// the 24, 8, 0 and 60 px crops of the same PNG, and whole from 12, 16, 20 and 40 px.
 const sharp = (await import('sharp')).default;
-const MARGINS = [24, 8, 0, 60];
+const MARGINS = [24, 8, 0, 60, 16];
 let cropN = 0;
 for (const margin of MARGINS) {
   const missed = [];

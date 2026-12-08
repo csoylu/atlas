@@ -39,6 +39,8 @@ interface LinkRow {
   workspace_state: 'pending' | 'ready' | 'failed';
   workspace_error: string | null;
   created_at: string;
+  /** A review chat (#549): the url of the PR it reviews for its Review workflow; null for a sub-agent. */
+  review_pr: string | null;
 }
 /** What ask_user answers (and a replay of it after a kill). */
 export const ASKED = 'asked the user: your question is in their Inbox and on your card in the parent chat. End your turn now; their answer comes here as a new message and wakes you';
@@ -62,7 +64,8 @@ export function runSpace(db: Db, dataDir: string, agentId: string, card: { id: s
   const root = workspaceOf(db, dataDir, agentId, card.projectId);
   const served = filesRoot(db, agentId, card.projectId);
   const link = childLink(db, card.id);
-  if (!link) return { dir: root, root, filesRoot: served, prefix: '' };
+  // A review chat (#549) works in its agent's own workspace, like a task's reviewer.
+  if (!link || link.review_pr !== null) return { dir: root, root, filesRoot: served, prefix: '' };
   if (link.workspace_state !== 'ready' || !link.workspace)
     throw new ConflictError(link.workspace_state === 'failed' ? `this sub-agent chat has no workspace: ${link.workspace_error ?? 'it could not be made'}` : 'this sub-agent chat has no workspace yet: it is being made');
   return { dir: link.workspace, root, filesRoot: served, prefix: relative(root, link.workspace).split(sep).join('/') + '/' };
@@ -268,6 +271,11 @@ export class Children {
     return !!childLink(this.db, chatId);
   }
 
+  /** A review chat (#549): made by a Review workflow's step, not by agent_run. */
+  isReview(chatId: string): boolean {
+    return (childLink(this.db, chatId)?.review_pr ?? null) !== null;
+  }
+
   /**
    * A run ended, inside its end's transaction (Runner.routeEnd): a child's final turn goes up as a result note in its
    * parent with the parent's wake, a failure as a failure note. One per run (chat_wakes.run_id): a kill before this
@@ -277,6 +285,8 @@ export class Children {
   afterRun(run: Run): void {
     const link = childLink(this.db, run.cardId);
     if (!link || run.kind !== 'chat' || (run.status !== 'done' && run.status !== 'failed')) return;
+    // A review chat (#549): its verdict moves its Review workflow, which tells the builder chat; no result goes up.
+    if (link.review_pr !== null) return;
     const parent = this.db.prepare("SELECT id FROM cards WHERE id = ? AND status != 'archived'").get(link.parent_id);
     if (!parent) return;
     if (this.db.prepare('SELECT 1 FROM chat_wakes WHERE run_id = ?').get(run.id)) return;
@@ -437,7 +447,8 @@ export class Children {
 
   private running(projectId: string): number {
     return this.db
-      .prepare("SELECT COUNT(*) FROM runs r JOIN chat_children k ON k.chat_id = r.card_id JOIN cards c ON c.id = r.card_id WHERE r.status = 'running' AND c.project_id = ?")
+      // A review chat (#549) is the Review workflow's, outside the sub-agent limit.
+      .prepare("SELECT COUNT(*) FROM runs r JOIN chat_children k ON k.chat_id = r.card_id JOIN cards c ON c.id = r.card_id WHERE r.status = 'running' AND c.project_id = ? AND k.review_pr IS NULL")
       .pluck()
       .get(projectId) as number;
   }
@@ -492,6 +503,7 @@ export class Children {
         children: this.db.prepare('SELECT COUNT(*) FROM chat_children WHERE parent_id = ?').pluck().get(l.chat_id) as number,
         ask: lastAsk(this.db, l.chat_id),
         prs: card.prs,
+        reviews: l.review_pr === null ? null : Number(l.review_pr.split('/').pop()) || null,
       };
     });
   }
