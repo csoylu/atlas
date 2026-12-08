@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Agent, ChatGptModel, ChatGptStatus, ClaudePlanModel, ClaudePlanStatus, LocalModel, LocalStatus, Model, ModelTest } from '@atlas/shared';
+import type { Settings, Agent, ChatGptModel, ChatGptStatus, ClaudePlanModel, ClaudePlanStatus, LocalModel, LocalStatus, Model, ModelTest } from '@atlas/shared';
 import { api } from './api.ts';
 import { chatgptSource, claudeSource, localSource, type AvailableRow, type AvailableSource } from './availableModels.ts';
 import type { MessageStream } from './useMessages.ts';
+import { SetRow, SetRows } from './SettingsKit.tsx';
+import { friendlyModel } from './modelNames.ts';
 
 /**
  * Settings → Model list: the models agents can pick (Claude, ChatGPT plan models, OpenAI-compatible servers, local
  * models given to agents), each with its test, edit and key.
  */
-export function ModelListSection(props: { stream: MessageStream; chatgpt: ChatGptStatus | null; onChanged(): void; onError(e: unknown): void }) {
+export function ModelListSection(props: {
+  stream: MessageStream;
+  chatgpt: ChatGptStatus | null;
+  settings: Settings | null;
+  onSettings(s: Settings): void;
+  onChanged(): void;
+  onError(e: unknown): void;
+}) {
   const { onError } = props;
   const [agents, setAgents] = useState<Agent[]>([]);
   const [models, setModels] = useState<Model[]>([]);
@@ -26,9 +35,34 @@ export function ModelListSection(props: { stream: MessageStream; chatgpt: ChatGp
     props.onChanged();
   };
 
+  const def = props.settings?.defaultModel ?? null;
+  const missing = def && models.length > 0 && !models.some((m) => m.id === def);
   return (
     <>
-    <section className="set-sec first">
+    {props.settings && (
+      // The app's default model (#560): a chat without a named agent runs on it when neither it nor its project picked one.
+      <section className="set-sec first">
+        <SetRows>
+          <SetRow label="Default model" help="New chats start on it when their project has no default model; a chat can switch.">
+            <select
+              aria-label="Default model"
+              className={def ? 'mono' : 'pp-unset'}
+              value={def ?? ''}
+              onChange={(e) => api.updateSettings({ defaultModel: e.target.value || null }).then(props.onSettings, onError)}
+            >
+              <option value="">Not set: chats need a model picked</option>
+              {missing && <option value={def}>{def} (missing)</option>}
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {friendlyModel(m.name)} · {m.id}
+                </option>
+              ))}
+            </select>
+          </SetRow>
+        </SetRows>
+      </section>
+    )}
+    <section className={'set-sec' + (props.settings ? '' : ' first')}>
       <header className="section-head">
         <h2>Available to agents</h2>
         <p>

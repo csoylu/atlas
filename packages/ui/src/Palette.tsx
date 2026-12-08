@@ -44,6 +44,8 @@ export function Palette(props: {
   go(hash: string): void;
   onOpenCard(id: string): void;
   onNewCard(): void;
+  /** A chat without a named agent (#560): in a project, or free (null). */
+  onNewChat(projectId: string | null): void;
   onTogglePanel(): void;
   /** Fold / unfold the sidebar (#397); absent on a narrow window (no sidebar). */
   onToggleSidebar?: () => void;
@@ -138,7 +140,8 @@ export function Palette(props: {
     const action = (id: string, title: string, icon: ReactNode, run: () => void, kbd?: string, keywords?: string) =>
       out.push({ id, section: 'Actions', title, icon, kbd, keywords, run: act(run) });
     action('new-card', 'New task', <Icon.plus />, props.onNewCard, 'C', 'create ticket issue');
-    action('new-chat', 'Main chat', <Icon.edit />, () => props.go('#/chat/new'), '⌘N');
+    action('new-chat', 'New free chat', <Icon.edit />, () => props.onNewChat(null), '⌘N', 'main chat');
+    for (const p of pinfo.active) action('new-chat:in:' + p.id, `New chat in ${p.name}`, <ProjDot hue={p.colour} />, () => props.onNewChat(p.id), undefined, 'chat project');
     for (const a of props.agents) action('new-chat:' + a.id, `Chat with @${a.id}`, <Avatar id={a.id} />, () => props.go('#/chat/' + (a.mainChat ?? a.id)));
     if (ctx.view === 'chat' && ctx.chatId) action('panel', 'Show / hide documents panel', <Icon.doc />, props.onTogglePanel, '⌘⇧\\', 'side panel toggle');
     if (props.onToggleSidebar) action('sidebar', 'Fold / unfold the sidebar', <Icon.side />, props.onToggleSidebar, '⌘\\', 'collapse expand icons navigation');
@@ -304,7 +307,7 @@ export function ShortcutsSheet({ onClose }: { onClose(): void }) {
             </section>
           ))}
         </div>
-        <p className="keys-note">Letter keys are ignored while you type in a field. In a browser, ⌘N may open a new window instead: use ⌘K → Main chat.</p>
+        <p className="keys-note">Letter keys are ignored while you type in a field. In a browser, ⌘N may open a new window instead: use ⌘K → New free chat.</p>
       </div>
     </div>
   );

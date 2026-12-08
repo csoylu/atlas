@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { currentToolName, MEMORY_BUDGET, MEMORY_BUDGET_GLOBAL, MEMORY_TEXT_MAX, MemoryKind, TODO_LIMIT, TodoItem, type Memory } from '@atlas/shared';
+import { CHAT_AGENT, currentToolName, FREE_PROJECT, MEMORY_BUDGET, MEMORY_BUDGET_GLOBAL, MEMORY_TEXT_MAX, MemoryKind, TODO_LIMIT, TodoItem, type Memory } from '@atlas/shared';
 import { renderTodos } from './context.ts';
 import type { Kanban } from './kanban.ts';
 import { agentScope, GLOBAL, inView, kindTag, memoryRef, parseMemoryRef, SHARED, type Memories, type Source, type View } from './memory.ts';
@@ -42,7 +42,19 @@ function ownMemory(ctx: TeamToolContext, ref: string | number): Memory {
   return m;
 }
 /** self / shared / global → the stored scope. */
-const scopeOf = (s: 'self' | 'shared' | 'global', agentId: string) => (s === 'shared' ? SHARED : s === 'global' ? GLOBAL : agentScope(agentId));
+const scopeOf = (s: 'self' | 'shared' | 'global', agentId: string, ctx?: TeamToolContext) => {
+  // A chat without a named agent (#560) has no « self » memory: its project's (self or shared), or the global one. A
+  // free chat (decision 5a) has only the global memory.
+  if (agentId === CHAT_AGENT && ctx) {
+    if (s === 'global') return GLOBAL;
+    if (viewOf(ctx).projectId === FREE_PROJECT) {
+      if (s === 'shared') throw new Error('a free chat has only the global memory: use scope global');
+      return GLOBAL;
+    }
+    return SHARED;
+  }
+  return s === 'shared' ? SHARED : s === 'global' ? GLOBAL : agentScope(agentId);
+};
 const budgetNote = (ctx: TeamToolContext) =>
   ` · always-on ${ctx.memories.used(viewOf(ctx))}/${MEMORY_BUDGET} chars (global ${ctx.memories.usedGlobal()}/${MEMORY_BUDGET_GLOBAL})`;
 const ScopeArg = z
@@ -88,7 +100,7 @@ export const TEAM_TOOLS = {
         const m = ctx.memories.update(ownMemory(ctx, i.update).id, { text: i.text, kind: i.kind }, ctx.agentId);
         return `updated ${memoryRef(m.id)} (${kindTag(m.kind)}, ${scopeName(m)})${budgetNote(ctx)}`;
       }
-      const scope = scopeOf(i.scope, ctx.agentId);
+      const scope = scopeOf(i.scope, ctx.agentId, ctx);
       if (!i.new) {
         const similar = ctx.memories.similar(view, i.text);
         if (similar.length)
@@ -110,7 +122,7 @@ export const TEAM_TOOLS = {
     input: z.object({ id: memoryId, text: z.string().trim().min(1).max(MEMORY_TEXT_MAX), kind: MemoryKind.optional(), scope: z.enum(['self', 'shared', 'global']).optional() }),
     run: ({ id, text, kind, scope }, ctx) => {
       const before = ownMemory(ctx, id);
-      const to = scope ? scopeOf(scope, ctx.agentId) : before.scope;
+      const to = scope ? scopeOf(scope, ctx.agentId, ctx) : before.scope;
       const move = to !== before.scope ? { scope: to, ...(to !== GLOBAL ? { projectId: viewOf(ctx).projectId } : {}) } : {};
       const m = ctx.memories.update(before.id, { text, ...(kind ? { kind } : {}), ...move, ...(before.status !== 'active' ? { status: 'active' as const } : {}) }, ctx.agentId);
       const same = m.text === before.text && m.kind === before.kind && m.scope === before.scope && before.status === 'active';

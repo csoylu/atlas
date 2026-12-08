@@ -26,7 +26,7 @@ import type { Projects } from './projects.ts';
 import type { ReviewFlow } from './reviewFlow.ts';
 import type { Prs } from './prs.ts';
 import type { TriageFlow } from './triageFlow.ts';
-import { ClientEvent, PaneSees, servedFile, textPage, withPaneHelper } from '@atlas/shared';
+import { ClientEvent, NewChat, PaneSees, servedFile, textPage, withPaneHelper } from '@atlas/shared';
 import type { NotifierStatus, SandboxStatus } from '@atlas/shared';
 import { PanePresence, paneNote } from './pane.ts';
 import { commentBlocks, type PageShot } from './comments.ts';
@@ -351,7 +351,10 @@ export function createApi(deps: {
     if (ids.length && !card.assignee) throw new InvalidError('assign an agent before sending files: they go into its workspace');
     if (comments.length && !card.assignee) throw new InvalidError('assign an agent before sending comments: their pictures go into its workspace');
     // The agent's workspace in the chat's project (#214): pasted images and comment pictures go there.
-    const workdir = card.assignee ? projects.workspace(card.assignee, card.projectId) : '';
+    // A chat without a named agent (#560): its own folder, once made (files wait for it; a plain message doesn't).
+    const own = deps.children.space(card.id);
+    if (own && own.state !== 'ready' && (ids.length || comments.length)) throw new ConflictError("this chat's workspace is not made yet: send files once it is");
+    const workdir = own ? (own.workspace ?? '') : card.assignee ? projects.workspace(card.assignee, card.projectId) : '';
     // Comments on the pane's open tab (#304): one text block each (kind, path, version, anchor, quote) + a picture of an area.
     const commented = comments.length
       ? await commentBlocks(comments, {
@@ -589,6 +592,14 @@ export function createApi(deps: {
   app.get('/api/chats', (req, res) => {
     const { project, archived } = projectQuery(req);
     res.json(kanban.directs({ project, archivedProjects: archived }));
+  });
+  /**
+   * « New chat » (#560, Atlas v2): a chat without a named agent, in a project or free (project null). Its first message is
+   * its instruction; its folder is made in the background before its first run.
+   */
+  app.post('/api/chats', (req, res) => {
+    const body = NewChat.parse(req.body ?? {});
+    res.status(201).json(kanban.newAgentlessChat(body.project));
   });
   /** « Mark as read » (#338): read up to the chat's last message, in every window. */
   app.post('/api/chats/:id/read', (req, res) => {

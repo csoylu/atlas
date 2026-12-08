@@ -19,6 +19,9 @@ interface ModelRow {
 
 export type ProviderFactory = (model: Model, env: NodeJS.ProcessEnv) => Provider;
 
+/** Why a chat without a named agent can't run (#560): nothing picked a model for it. */
+export const NO_MODEL = "no model for this chat: pick one above the composer, or set a default model on its project's page or in Settings → Models";
+
 /** Real providers. Missing configuration is a ModelError, never a fallback (design §5). */
 export const realProviders: ProviderFactory = (m, env) => {
   if (m.provider === 'chatgpt') throw new ModelError(`model ${m.id} uses the ChatGPT plan, which this engine has no sign-in for`);
@@ -91,6 +94,8 @@ export class Models {
     if (users.length) throw new ConflictError(`model ${id} is used by ${users.map((u) => '@' + u.id).join(', ')}`);
     const projects = this.db.prepare("SELECT name FROM projects WHERE default_model = ?").all(id) as { name: string }[];
     if (projects.length) throw new ConflictError(`model ${id} is the default model of ${projects.map((p) => p.name).join(', ')}: pick another one on the project's page first`);
+    if (this.db.prepare("SELECT 1 FROM settings WHERE key = 'default_model' AND value = ?").get(id))
+      throw new ConflictError(`model ${id} is the app's default model: pick another one in Settings → Models first`);
     this.db.prepare('DELETE FROM models WHERE id = ?').run(id);
   }
 
@@ -194,6 +199,8 @@ export class Models {
 
   /** The provider for a model, with the same account protections for every request. */
   provider(id: string): { model: Model; provider: Provider } {
+    // A chat without a named agent (#560) with no model of its own, none for its project and no app default.
+    if (!id) throw new ModelError(NO_MODEL);
     const model = this.get(id);
     this.lockedCheck(model);
     const provider =

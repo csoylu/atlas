@@ -189,7 +189,7 @@ describe('store', () => {
     db.prepare("INSERT INTO folders (id, name, created_at) VALUES ('fld_1', 'Feeds', 'x')").run();
     db.prepare("UPDATE agents SET main_chat = 'c_1' WHERE id = 'munih'").run();
     expect(migrate(db)).toEqual(expect.arrayContaining(['0048_projects.sql', '0051_project_workspaces.sql'])); // and every later one
-    expect(db.prepare('SELECT id, name, repo, lead, status FROM projects').all()).toEqual([{ id: 'atlas', name: 'Atlas', repo: 'csoylu/atlas', lead: 'munih', status: 'active' }]);
+    expect(db.prepare("SELECT id, name, repo, lead, status FROM projects WHERE id != 'free'").all()).toEqual([{ id: 'atlas', name: 'Atlas', repo: 'csoylu/atlas', lead: 'munih', status: 'active' }]);
     expect(db.prepare('SELECT agent_id, workspace, clone_state FROM project_members ORDER BY agent_id').all()).toEqual([
       { agent_id: 'atlas', workspace: null, clone_state: 'ready' },
       { agent_id: 'munih', workspace: null, clone_state: 'ready' },
@@ -220,7 +220,7 @@ describe('store', () => {
     db.pragma('foreign_keys = ON');
     db.prepare("INSERT INTO projects (id, name, repo, colour, created_at) VALUES ('datinel', 'Datinel', 'datinel/datinel', 200, 'x')").run();
     migrate(db);
-    expect(db.prepare('SELECT id, ci_job FROM projects ORDER BY id').all()).toEqual([
+    expect(db.prepare("SELECT id, ci_job FROM projects WHERE id != 'free' ORDER BY id").all()).toEqual([
       { id: 'atlas', ci_job: 'test' },
       { id: 'datinel', ci_job: null },
     ]);

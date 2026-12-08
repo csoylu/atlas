@@ -17,7 +17,7 @@ import { join, resolve } from 'node:path';
 import { startEngine } from '../../packages/engine/src/index.ts';
 import { FakeProvider } from '../../packages/engine/src/providers/fake.ts';
 import { reviewGraph, reviewWorkflowOf } from '../../packages/engine/src/reviewFlow.ts';
-import type { ContentBlock } from '@atlas/shared';
+import { CHAT_AGENT, type ContentBlock } from '@atlas/shared';
 
 const arg = (name: string) => {
   const i = process.argv.indexOf('--' + name);
@@ -292,6 +292,34 @@ for (const [title, status, body, assignee] of tasks) await call('POST', '/cards'
   );
   db.prepare("INSERT INTO workflow_run_steps (run_id, node_id, kind, round, state, exit, card_id, summary, started_at, ended_at, deadline_at) VALUES ('wr_fixture_ci', ?, ?, 1, ?, ?, NULL, ?, ?, ?, ?)").run('trigger', 'trigger', 'done', 'start', 'review requested', at(1), at(1), null);
   db.prepare("INSERT INTO workflow_run_steps (run_id, node_id, kind, round, state, exit, card_id, summary, started_at, ended_at, deadline_at) VALUES ('wr_fixture_ci', ?, ?, 1, ?, ?, NULL, ?, ?, ?, ?)").run('ci', 'wait', 'waiting', null, null, at(1), null, new Date(Date.now() + 119 * 60_000).toISOString());
+}
+
+// Chats without a named agent (#560): one in Atlas with a conversation and a sub-chat, a free one with a conversation, and
+// an empty one of each (the new-chat screens: chat-new-atlas, chat-new-free). They show in the sidebar's project tree and
+// under « Free chats ».
+{
+  const k = engine.kanban;
+  const atlasChat = await call('POST', '/chats', { project: 'atlas' });
+  k.renameChat(atlasChat.id, 'Atlas v2: tasks and agents go away');
+  k.appendMessage(atlasChat.id, 'user', 'user', text('Plan the Atlas v2 cut: what goes, what stays, in four tasks.'));
+  k.appendMessage(atlasChat.id, 'assistant', CHAT_AGENT, text('Four tasks: projects as briefs, chats without named agents, workflows without agents, then the cut itself.'));
+  const kid = k.insertChildChat(CHAT_AGENT, 'atlas', null, atlasChat.id);
+  k.renameChat(kid.id, 'Mockup: v2 sidebar and project page');
+  engine.db.prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace_state, created_at) VALUES (?, ?, 1, 'ready', ?)").run(kid.id, atlasChat.id, new Date().toISOString());
+  const free = await call('POST', '/chats', { project: null });
+  k.renameChat(free.id, 'Translate a letter to French');
+  k.appendMessage(free.id, 'user', 'user', text('Translate this letter to French, keep it formal.'));
+  k.appendMessage(free.id, 'assistant', CHAT_AGENT, text('Here it is, in a formal register.'));
+  const empty = await call('POST', '/chats', { project: 'atlas' });
+  await call('POST', '/chats', { project: null });
+  // No GitHub here: the Atlas chats' worktrees fail to be made. Once they have, say they were (as on a real Mac), so the
+  // screens show the chat, not the clone error.
+  for (const id of [atlasChat.id, empty.id]) {
+    const state = () => engine.db.prepare('SELECT state FROM chat_spaces WHERE chat_id = ?').pluck().get(id);
+    for (let i = 0; i < 100 && state() === 'pending'; i++) await new Promise((r) => setTimeout(r, 50));
+    engine.db.prepare("DELETE FROM messages WHERE conversation_id = (SELECT conversation_id FROM cards WHERE id = ?) AND author = 'system'").run(id);
+    engine.db.prepare("UPDATE chat_spaces SET state = 'ready', error = NULL, workspace = ?, branch = ? WHERE chat_id = ?").run(join(dataDir, 'chats', id), 'chat/' + id, id);
+  }
 }
 
 // Documents of every kind (the Library lists, the panel opens them).

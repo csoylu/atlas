@@ -1,6 +1,6 @@
-import { CreateSecret, UpdateSecret, type SecretGrant, type SecretInfo, type SecretKind, type SecretList, type SecretsPassword, type SecretStoreStatus } from '@atlas/shared';
+import { CHAT_AGENT, CreateSecret, FREE_PROJECT, UpdateSecret, type SecretGrant, type SecretInfo, type SecretKind, type SecretList, type SecretsPassword, type SecretStoreStatus } from '@atlas/shared';
 import type { Bus } from './events.ts';
-import { ConflictError, NotFoundError } from './kanban.ts';
+import { ConflictError, InvalidError, NotFoundError } from './kanban.ts';
 import type { Db } from './store/db.ts';
 import type { Kanban } from './kanban.ts';
 
@@ -423,6 +423,7 @@ export class Secrets {
    * like create().
    */
   agentSet(agentId: string, projectId: string, cardId: string | null, name: string, value: string, description?: string): { created: boolean } {
+    if (agentId === CHAT_AGENT && projectId === FREE_PROJECT) throw new InvalidError('a free chat has no secrets: open a chat in a project for that');
     const store = this.needStore();
     this.refuseName(name);
     const v = value.trim();
@@ -443,6 +444,8 @@ export class Secrets {
           "INSERT INTO secrets (name, description, kind, grant_to, agents, project, created_by, created_card, created_at, updated_at, updated_by) VALUES (?, ?, 'agent', 'agents', ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(name, description?.trim() ?? '', JSON.stringify([agentId]), projectId, agentId, cardId, now, now, agentId);
+      // A chat without a named agent (#560) gets its project's grants: its new secret is granted to the project.
+      if (agentId === CHAT_AGENT) this.db.prepare('INSERT OR IGNORE INTO secret_projects (secret, project_id, granted_at) VALUES (?, ?, ?)').run(name, projectId, now);
       try {
         store.set(name, v);
       } catch (e) {
@@ -874,6 +877,8 @@ export function redactWindow(
 /** An agent secret this agent may use in a run of `projectId`: global or that project's, and granted to it. */
 const grantedTo = (s: Pick<SecretInfo, 'kind' | 'grant' | 'agents' | 'project' | 'projects'>, agentId: string, projectId: string) =>
   s.kind === 'agent' &&
+  // A chat without a named agent (#560) gets its project's grants only; a free chat (decision 5a) none.
+  (agentId !== CHAT_AGENT || (projectId !== FREE_PROJECT && s.projects.includes(projectId))) &&
   (s.project === null || s.project === projectId) &&
   // #559: granted to the run's project reaches every run there; until named agents go, a grant to the agent too.
   (s.projects.includes(projectId) || s.grant === 'all' || (s.grant === 'agents' && s.agents.includes(agentId)));

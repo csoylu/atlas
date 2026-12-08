@@ -109,6 +109,16 @@ const amsgIn = cards.find((c) => c.title.startsWith('Review the pull request for
 const treeParent = chats.find((c) => c.title === 'Release checks for v0.42');
 const treeKid = chats.find((c) => c.title === 'Kill/restart test');
 const treeAsk = chats.find((c) => c.title === 'Mockup: release notes page');
+// Chats without a named agent (#560, engine.ts seeds them): an empty one in Atlas and an empty free one (the new-chat
+// screens), plus a fixture empty chat in each fixture project (Datinel with a repo, Houses without), served on `projects2`.
+const newAtlas = chats.find((c) => c.assignee === 'chat' && c.projectId === 'atlas' && c.title === 'New chat');
+const newFree = chats.find((c) => c.assignee === 'chat' && c.projectId === 'free' && c.title === 'New chat');
+const NEW_CHATS = newAtlas
+  ? [
+      { ...newAtlas, waiting: null, id: 'c_uicheck_new_dat', conversationId: 'v_uicheck_new_dat', projectId: 'uicheck-datinel' },
+      { ...newAtlas, waiting: null, id: 'c_uicheck_new_houses', conversationId: 'v_uicheck_new_houses', projectId: 'uicheck-houses' },
+    ]
+  : [];
 // #549: the done child's PR waits for Master's Accept in Atlas's Review workflow (engine.ts seeds the run and the review chat).
 const treeDone = chats.find((c) => c.title === 'Screenshots at 390 px');
 const reviewWf = (await get('/workflows')).find((w) => w.origin === 'review' && w.projectId === 'atlas');
@@ -417,7 +427,7 @@ const INBOX_CARDS = [
   fixture('i4', 'Command palette (⌘K)', { number: 9143, assignee: 'atlas', status: 'done', originCard: null }),
   fixture('i5', 'Memory cleanup', { number: 9146, assignee: 'atlas', status: 'done', originCard: null }),
 ];
-const ALL_FIXTURE_CARDS = [...FIXTURE_CARDS, ...REPORT_CARDS, ...TOOL_CARDS, ...INBOX_CARDS];
+const ALL_FIXTURE_CARDS = [...FIXTURE_CARDS, ...REPORT_CARDS, ...TOOL_CARDS, ...INBOX_CARDS, ...NEW_CHATS];
 const note = (id, kind, title, body, cardId, min, read) => ({ id, at: ago(min), kind, title, body, cardId, readAt: read ? ago(min - 1) : null, archivedAt: null });
 const INBOX = {
   needsYou: [
@@ -669,7 +679,7 @@ const SCREENS = [
         // A child: the lineage in the breadcrumb, « Started by » first.
         ...(treeDone && reviewWf
           ? [
-              { name: 'chat-review-tree', hash: `#/chat/${treeParent.id}`, ready: '.k-sub', then: { js: `const l = [...document.querySelectorAll('.k-sub')].find((x) => x.textContent.includes('Review · PR 195')); if (!l) throw new Error('the review chat is not a line on the card it reviews'); if (innerWidth > 900 && ![...document.querySelectorAll('.sidebar .ct-t')].some((x) => x.textContent.includes('Review · PR 195'))) throw new Error('sidebar: no review chat row'); l.scrollIntoView({ block: 'center' }); document.body.dataset.rvOk = '1';`, ready: 'body[data-rv-ok]' }, keys: ['.k-sub-t', '.ct-t'] },
+              { name: 'chat-review-tree', hash: `#/chat/${treeParent.id}`, ready: '.k-sub', then: { js: `const l = [...document.querySelectorAll('.k-sub')].find((x) => x.textContent.includes('Review · PR 195')); if (!l) throw new Error('the review chat is not a line on the card it reviews'); if (innerWidth > 900 && [...document.querySelectorAll('.sidebar .ct-t')].some((x) => x.textContent.includes('Review · PR 195'))) throw new Error('sidebar: the review chat is a workflow run chat, kept out of the sidebar (#560, decision 1a)'); l.scrollIntoView({ block: 'center' }); document.body.dataset.rvOk = '1';`, ready: 'body[data-rv-ok]' }, keys: ['.k-sub-t', '.ct-t'] },
               { name: 'chat-review-inbox', hash: `#/inbox/${treeDone.id}:pr195`, ready: '.ibx-q.review .k-proof', then: { js: `const b = [...document.querySelectorAll('.ibx-actions button')].map((x) => x.textContent); if (!b.includes('Accept') || !b.includes('Send back…')) throw new Error('no Accept / Send back… (' + b + ')'); if (!/waits for your Accept/.test(document.querySelector('.ibx-k')?.textContent ?? '')) throw new Error('the item does not say it waits for your Accept'); document.body.dataset.accOk = '1';`, ready: 'body[data-acc-ok]' }, keys: ['.ibx-dh .ibx-title', '.ibx-k', '.k-proof .k-pt', '.ibx-actions button'] },
               { name: 'chat-review-sendback', hash: `#/inbox/${treeDone.id}:pr195`, ready: '.ibx-q.review .k-proof', then: { js: `[...document.querySelectorAll('.ibx-actions button')].find((x) => x.textContent === 'Send back…').click(); await new Promise((r) => setTimeout(r, 100)); if (!document.querySelector('.ibx-reply textarea')) throw new Error('Send back… opens no text box'); document.body.dataset.sbOk = '1';`, ready: 'body[data-sb-ok]' }, keys: ['.ibx-reply button'] },
               { name: 'workflow-merge-when', hash: `#/workflows/${reviewWf.id}/step/merge`, ready: '.wf-side [aria-label=Merge], .wf-phone', then: { js: `if (document.querySelector('.wf-side') && !/After Master's Accept/.test(document.querySelector('.wf-side [aria-label=Merge] .wf-tk.on')?.textContent ?? '')) throw new Error('the merge step does not show « After Master\\'s Accept » chosen'); document.body.dataset.mwOk = '1';`, ready: 'body[data-mw-ok]' }, keys: ['.wf-side .sd-head b', '.wf-tk .tkt b'] },
@@ -786,6 +796,15 @@ const SCREENS = [
   // A project's page (#559): with a repo (Datinel, its clones cloning and failed below) and without one (Houses).
   { name: 'project-page', hash: `#/project/${PJ2}`, ready: '.proj-page .pp-found', projects2: true, keys: ['.set-sec-title', '.set-label', '.pp-found', '.pj-cl', '.pj-err', '.side-proj-name'] },
   { name: 'project-norepo', hash: `#/project/${PJ3}`, ready: '.proj-page .pp-list', projects2: true, keys: ['.set-sec-title', '.set-label', '.pp-list .pp-li-t', '.crumb-sub'] },
+  // A new chat without a named agent (#560, mockup #556 §1): in Atlas, in a repo project (Datinel), in a project without
+  // a repo (Houses) and free. The note says what it reads; the pill starts on the default model; the sidebar has the
+  // project trees, a « + » per project and « Free chats » at the bottom, no @agent rows of their own.
+  ...(newAtlas ? [{ name: 'chat-new-atlas', hash: `#/chat/${newAtlas.id}`, ready: '.new-chat-note', then: { js: `if (!/New chat in Atlas/.test(document.querySelector('.new-chat-note b').textContent)) throw new Error('note: ' + document.querySelector('.new-chat-note b').textContent); if (innerWidth > 900) { if (!document.querySelector('.sidebar section[aria-label="Free chats"] .ct-t')) throw new Error('no Free chats tree'); if (!document.querySelector('.sidebar button[aria-label="New chat in Atlas"]')) throw new Error('no « + » on Atlas'); } document.body.dataset.ncOk = '1';`, ready: 'body[data-nc-ok]' }, keys: ['.new-chat-note b', '.new-chat-note p', '.pick-pill', '.side-proj-name', '.ct-t'] }] : []),
+  ...(newFree ? [{ name: 'chat-new-free', hash: `#/chat/${newFree.id}`, ready: '.new-chat-note', keys: ['.new-chat-note b', '.new-chat-note p', '.crumb h1', '.pick-pill'] }] : []),
+  ...(NEW_CHATS.length ? [
+    { name: 'chat-new-datinel', hash: '#/chat/c_uicheck_new_dat', ready: '.new-chat-note', projects2: true, keys: ['.new-chat-note b', '.new-chat-note p', '.crumb-part', '.pick-pill'] },
+    { name: 'chat-new-houses', hash: '#/chat/c_uicheck_new_houses', ready: '.new-chat-note', projects2: true, keys: ['.new-chat-note b', '.new-chat-note p', '.crumb-part', '.pick-pill'] },
+  ] : []),
   { name: 'project-new', hash: '#/project/new', ready: '.pj-form', projects2: true, keys: ['.pj-form .field', '.pj-check', '.pj-form .actions button'] },
   { name: 'board-2', hash: '#/board', ready: '.board', projects2: true, then: { js: `document.querySelector('.proj-btn').click();`, ready: '.proj-menu .pop-row' }, keys: ['.proj-btn', '.proj-menu .pop-row', '.proj-tag', '.side-group'] },
   { name: 'new-task-2', hash: '#/board', ready: '.board', projects2: true, then: { js: `document.querySelector('button[aria-label="New task"]').click();`, ready: '.new-card-modal select[aria-label=Project]' }, keys: ['.nc-crumb', '.nc-note', '.prop-pill'] },
@@ -941,12 +960,13 @@ handlers.set('Fetch.requestPaused', async ({ requestId, request }) => {
       if (!card) return await send('Fetch.continueRequest', { requestId });
       switch (fx[2]) {
         case undefined: return await json(screen?.taskImages ? withTaskImages(card) : card);
-        case 'messages': case 'runs': case 'tool-calls': case 'workflows': return await json([]);
+        case 'messages': case 'runs': case 'tool-calls': case 'workflows': case 'children': return await json([]);
         case 'timeline': return await json({ runs: [], rewinds: [], summary: null });
         case 'usage': return await json({ calls: 0, input: 0, output: 0, cached: 0, lastInput: null, lastModelId: null, contextWindow: null, plan: null });
         default: return await send('Fetch.continueRequest', { requestId });
       }
     }
+    if (request.method === 'GET' && /^\/api\/chats\/c_uicheck[^/]*\/panel$/.test(url.pathname)) return await json([]);
     if (screen?.workspaces && request.method === 'GET' && url.pathname === '/api/projects') return await json(await workspacesProjects());
     if (screen?.workspaces && request.method === 'GET' && url.pathname === '/api/sandbox') return await json(screen.workspaces);
     if (screen?.workspaces && request.method === 'GET' && url.pathname === '/api/secrets') {
@@ -959,6 +979,7 @@ handlers.set('Fetch.requestPaused', async ({ requestId, request }) => {
     const wsPending = screen?.workspaces && request.method === 'GET' && /^\/api\/projects\/([^/]+)\/pending$/.exec(url.pathname);
     if (wsPending) return await json(await workspacesPending(decodeURIComponent(wsPending[1])));
     if (screen?.projects2 && request.method === 'GET' && url.pathname === '/api/projects') return await json(await projects2());
+    if (screen?.projects2 && request.method === 'GET' && url.pathname === '/api/chats') return await json([...(await get('/chats')), ...NEW_CHATS]);
     // The project page (#559): the fixture's folder, and the repo check without GitHub.
     if (screen?.projects2 && request.method === 'GET' && url.pathname === `/api/projects/${PJ3}/files`) return await json(PJ3_FILES);
     if (screen?.projects2 && request.method === 'GET' && url.pathname === '/api/projects/repo-check')

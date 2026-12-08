@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  CHAT_AGENT,
+  FREE_PROJECT,
   cardRef,
   isPaneLine,
   parseCardRef,
@@ -243,6 +245,7 @@ export class Kanban {
       ...this.readState(r),
       originCard: r.origin_card,
       parentChat: r.board === 'direct' ? ((this.db.prepare('SELECT parent_id FROM chat_children WHERE chat_id = ?').pluck().get(r.id) as string | undefined) ?? null) : null,
+      runChat: r.board === 'direct' && !!this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NOT NULL').get(r.id),
       images: JSON.parse(r.images || '[]') as ImageBlock[],
       files: JSON.parse(r.files || '[]') as TaskFile[],
       reviewer: r.reviewer,
@@ -418,6 +421,26 @@ export class Kanban {
       .immediate();
     return this.emit(card);
   }
+
+  /**
+   * A new chat without a named agent (#560, Atlas v2): run as CHAT_AGENT in `projectId`, or free (null: the hidden free
+   * project, decision 5a). Its own folder is made before its first run (chat_spaces, pending: ChatSpaces.prepare).
+   */
+  newAgentlessChat(projectId: string | null): Card {
+    const project = projectId === null ? FREE_PROJECT : resolveProject(this.db, projectId);
+    const id = this.db
+      .transaction(() => {
+        const c = this.insert({ title: NEW_CHAT, status: 'done', assignee: CHAT_AGENT, projectId: project }, 'user', null, 'direct');
+        this.db.prepare("UPDATE conversations SET kind = 'chat' WHERE id = ?").run(c.conversationId);
+        this.db.prepare("INSERT INTO chat_spaces (chat_id, state, created_at) VALUES (?, 'pending', ?)").run(c.id, new Date().toISOString());
+        return c.id;
+      })
+      .immediate();
+    this.onAgentlessChat(id);
+    return this.emit(id);
+  }
+  /** Set by the engine (#560): start making a new agentless chat's folder. */
+  onAgentlessChat: (chatId: string) => void = () => {};
 
   /**
    * A sub-agent chat (#542), inside the caller's transaction (children.ts writes its link, first message and wake in the
@@ -688,7 +711,8 @@ export class Kanban {
    */
   linkChatPrs(id: string, urls: string[], tests: string | null): Card {
     const before = this.get(id);
-    if (before.board !== 'direct' || !before.parentChat) throw new InvalidError('pr_link works only in a sub-agent chat (one started by agent_run)');
+    const ownChat = before.board === 'direct' && !before.parentChat && !!this.db.prepare('SELECT 1 FROM chat_spaces WHERE chat_id = ?').get(id);
+    if (before.board !== 'direct' || (!before.parentChat && !ownChat)) throw new InvalidError('pr_link works only in a sub-agent chat (one started by agent_run) or a chat without a named agent');
     if (this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NOT NULL').get(id)) throw new InvalidError('pr_link works only in a sub-agent chat: a review chat gives its verdict with pr_validate');
     if (before.status === 'archived') throw new ConflictError('this chat is archived');
     const prs = urls.map(parsePrUrl);
@@ -1213,6 +1237,7 @@ export class Kanban {
 
   /** `project`: the agent must also be one of its members (#213). */
   private checkAssignee(agent: string | null, project?: string): void {
+    if (agent === CHAT_AGENT) return; // a chat without a named agent (#560): every project's, no membership
     if (agent && !this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(agent))
       throw new ConflictError(`agent ${agent} does not exist`);
     if (agent && project && !isMember(this.db, project, agent)) throw new InvalidError(`@${agent} is not a member of project ${projectRow(this.db, project).name}`);

@@ -7,7 +7,7 @@ export { cleanTitle };
 export { PROJECT_FILE_CAP, PROJECT_FILES, projectInstructions, today } from './run/prompt.ts';
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { IMAGE_KEEP, RESUME_KICK, USER } from '@atlas/shared';
+import { CHAT_AGENT, FREE_PROJECT, IMAGE_KEEP, RESUME_KICK, USER } from '@atlas/shared';
 import type { Agent, Card, CompactResult, ContentBlock, EndedRun, ImageBlock, Run, RunKind, RunStatus, ToolCallDetail, ToolCallTiming } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
@@ -52,7 +52,7 @@ import { isPrTool, prToolSpecs, reviewOf, runPrTool, type PrToolContext } from '
 import type { Browser } from './browser.ts';
 import { browserToolSpecs, isBrowserTool, runBrowserTool } from './browserTools.ts';
 import { filesRoot, isMember, projectRow, workspaceOf } from './projects.ts';
-import { childLink, runSpace, type Children } from './children.ts';
+import { childLink, runSpace, spaceRow, type Children } from './children.ts';
 import { isTreeTool, runTreeTool, treeToolSpecs } from './treeTools.ts';
 import type { Sandbox, SandboxScope } from './sandbox.ts';
 import { afterTools, ceilingReason, freshGuard, MAX_TURNS, stopNote, type GuardCall, type GuardState } from './loopGuard.ts';
@@ -645,7 +645,7 @@ export class Runner {
     if (!c?.project_id) return null;
     const p = projectRow(this.db, c.project_id);
     if (p.status === 'archived') return `project ${p.name} archived`;
-    if (!isMember(this.db, p.id, agentId)) return `@${agentId} left project ${p.name}`;
+    if (agentId !== CHAT_AGENT && !isMember(this.db, p.id, agentId)) return `@${agentId} left project ${p.name}`;
     return null;
   }
 
@@ -869,6 +869,8 @@ export class Runner {
             // Card and team tools run synchronously: what the tables gained in between is theirs (#138).
             const mark = this.opts.effects && !invalid && !isSecretTool(u.name) ? this.opts.effects.mark() : null;
             if (invalid) r = { output: invalid, isError: true };
+            // Not offered to a chat without a named agent (#560): refused, never run.
+            else if (agent.id === CHAT_AGENT && !agentlessTool(u.name, first.projectId)) r = { output: `${u.name} is not available in this chat (it acts on tasks or named agents)`, isError: true };
             else if (isCardTool(u.name)) {
               const c = runCardTool(u.name, u.input, { kanban: this.kanban, agentId: agent.id, cardId, ...(this.opts.secrets ? { secrets: this.opts.secrets } : {}) });
               if (c.terminal && !c.isError) terminal = c.terminal;
@@ -1041,7 +1043,7 @@ export class Runner {
 
   /** The tools an agent's turns on this card offer (fixed for a run: the summary call offers the same, #376). */
   private toolsFor(card: Card, agentId: string): ToolSpec[] {
-    return [
+    const all = [
       ...toolSpecs(),
       ...cardToolSpecs(),
       ...teamToolSpecs(),
@@ -1051,8 +1053,11 @@ export class Runner {
       ...prToolSpecs(card, agentId, reviewOf(this.db, card.id)),
       ...(this.browserOn() ? browserToolSpecs() : []),
       // A review chat (#549) starts no sub-agent and has no parent to write to: no tree tool.
-      ...(this.tree && !this.tree.isReview(card.id) ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id) }) : []),
+      ...(this.tree && !this.tree.isReview(card.id)
+        ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id), own: this.tree.hasSpace(card.id) })
+        : []),
     ];
+    return agentId === CHAT_AGENT ? all.filter((t) => agentlessTool(t.name, card.projectId)) : all;
   }
 
   /**
@@ -1060,6 +1065,9 @@ export class Runner {
    * made (a run); else (a summary's prompt) the agent's workspace stands in until it is.
    */
   private space(agentId: string, card: Card, strict: boolean): ReturnType<typeof runSpace> {
+    // A chat without a named agent (#560) whose folder is not made yet: its shape is measured from the data folder.
+    const own = strict ? undefined : spaceRow(this.db, card.id);
+    if (own && own.state !== 'ready') return { dir: this.opts.dataDir, root: this.opts.dataDir, filesRoot: filesRoot(this.db, agentId, card.projectId), prefix: '' };
     const link = strict ? undefined : childLink(this.db, card.id);
     if (link && link.workspace_state !== 'ready') {
       const root = workspaceOf(this.db, this.opts.dataDir, agentId, card.projectId);
@@ -1292,4 +1300,14 @@ function withShape(e: ModelError, wire: ModelRequest['messages']): ModelError {
   const err = new ModelError(`${e.message} (request shape: ${wireShape(wire)})`, e.transient);
   if (e.retryAt) err.retryAt = e.retryAt;
   return err;
+}
+
+/**
+ * Whether a chat without a named agent (#560) gets a tool: every tool but those that only make sense with tasks or a
+ * team (task_*, agent_message, schedules: they act for named agents); a free chat (decision 5a) has no secrets either.
+ */
+export function agentlessTool(name: string, projectId: string): boolean {
+  if (name.startsWith('task_') || name === 'agent_message' || name.startsWith('schedule_')) return false;
+  if (projectId === FREE_PROJECT && name.startsWith('secret_')) return false;
+  return true;
 }

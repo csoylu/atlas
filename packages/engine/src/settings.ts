@@ -33,6 +33,7 @@ export class Settings {
       userName: map.get('user_name') || null,
       userAbout: map.get('user_about') || null,
       memoryReviewModel: map.get('memory_review_model') || null,
+      defaultModel: map.get('default_model') || null,
       // Settings → Appearance (#338): on until switched off.
       notifyReplies: map.get('notify_replies') !== '0',
       countBadge: map.get('count_badge') !== '0',
@@ -49,6 +50,10 @@ export class Settings {
       if (p.memoryReviewModel && p.memoryReviewModel !== 'off' && !this.db.prepare('SELECT 1 FROM models WHERE id = ?').get(p.memoryReviewModel))
         throw new ConflictError(`model ${p.memoryReviewModel} does not exist`);
       this.set('memory_review_model', p.memoryReviewModel ?? '');
+    }
+    if (p.defaultModel !== undefined) {
+      if (p.defaultModel && !this.db.prepare('SELECT 1 FROM models WHERE id = ?').get(p.defaultModel)) throw new ConflictError(`model ${p.defaultModel} does not exist`);
+      this.set('default_model', p.defaultModel ?? '');
     }
     return this.get();
   }
