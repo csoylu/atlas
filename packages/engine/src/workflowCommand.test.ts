@@ -419,12 +419,14 @@ describe('command step approval (#273, design §5)', { timeout: 30_000 }, () => 
       'user',
     );
     const r = t.wf.runNow(w.id);
-    const ask = t.wf.run(r.id).steps!.find((s) => s.nodeId === 'a')!.cardId!;
     // Meanwhile an agent changes the command.
     const g = t.wf.get(w.id);
     t.wf.saveGraph(w.id, { revision: g.revision, nodes: g.nodes.map((n) => (n.id === 'c' ? t.cmd(`echo changed > "${mark}"`) : n)), edges: g.edges }, 'munih');
-    t.e.kanban.update(ask, { status: 'done' }, 'user');
-    t.wf.tick();
+    // The approval step answered from the Inbox (#561); the command item is there too, with its command.
+    const kinds = t.wf.needs().map((n) => n.kind).sort();
+    expect(kinds).toEqual(['approval', 'command']);
+    expect(t.wf.needs().find((n) => n.kind === 'command')).toMatchObject({ title: 'Approve a command step', commands: [expect.objectContaining({ command: expect.stringContaining('echo changed') })] });
+    t.wf.answer(r.id, { answer: 'approve' });
     await eventually(() => t.step(t.wf.run(r.id))?.couldntRun, { what: 'the step to refuse the unapproved command' });
     expect(t.step(t.wf.run(r.id)).couldntRun!.reason).toBe('not approved since the last edit: approve it in Workflows');
     await t.wf.commandsIdle();
@@ -449,7 +451,7 @@ describe('command step approval (#273, design §5)', { timeout: 30_000 }, () => 
     t.e.runner.wake(c.id);
     await t.idle(c.id);
     const req = seen as unknown as ModelRequest;
-    expect(req.system).toContain("Never approve or reject a workflow's command steps (POST /api/workflows/:id/approve or /reject)");
+    expect(req.system).toContain("Never approve or reject a workflow's steps (POST /api/workflows/:id/approve, /reject, /api/workflow-runs/:id/answer)");
     expect(req.tools.map((x) => x.name).filter((n) => /approv|workflow_(edit|save|update)/.test(n))).toEqual([]);
   });
 });

@@ -104,7 +104,7 @@ describe('memory digest', () => {
   });
   it('sits among the Inbox updates by time and counts in the badge while unread', () => {
     const n = (id: number, at: string) => ({ id, at, kind: 'card.done', title: 't', body: '', cardId: null, readAt: null, archivedAt: null, projectId: null, link: null });
-    const inbox = { needsYou: [], updates: [n(1, '2026-11-17T11:00:00Z'), n(2, '2026-11-17T09:00:00Z')], badge: 2 };
+    const inbox = { needsYou: [], workflowNeeds: [], updates: [n(1, '2026-11-17T11:00:00Z'), n(2, '2026-11-17T09:00:00Z')], badge: 2 };
     const d = digestItem(changes, { seen: null, archived: null });
     const out = withDigest(inbox, d);
     expect(out.updates.map((u) => u.id)).toEqual([1, -1, 2]);

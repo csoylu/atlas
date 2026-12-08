@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import {
+  AnswerApproval,
   ApproveWorkflow,
+  CHAT_AGENT,
+  FREE_PROJECT,
   cardRef,
+  chatModeOf,
+  isModelStep,
   CreateWorkflow,
   LOOP_GUARD_DEFAULT,
   RunWorkflow,
@@ -34,6 +39,7 @@ import {
   type WorkflowCommandStep,
   type WebhookCall,
   type WebhookInfo,
+  type WorkflowNeed,
 } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
@@ -42,7 +48,7 @@ import { assertActive, defaultProjectId, isMember, projectRow, resolveProject } 
 import { insertNotification, type NewNotification } from './notifications.ts';
 import { parsePrUrl } from './prs.ts';
 import type { EventData } from './workflowEvents.ts';
-import { REVIEW_NAME, reviewGraph, type Reviewers } from './reviewFlow.ts';
+import { REVIEW_NAME, reviewGraph, reviewGraphV2, type Reviewers, type ReviewSetup } from './reviewFlow.ts';
 import { TRIAGE_NAME, triageGraph, userNameOf } from './triageFlow.ts';
 import { payloadFields, type HookBody, type HookTokens } from './webhooks.ts';
 import { validate, type Gh } from '../../../scripts/pr/validate.mjs';
@@ -50,6 +56,8 @@ import { SecretsUnavailable, type Secrets } from './secrets.ts';
 import { SandboxUnavailable, type Sandbox } from './sandbox.ts';
 import { commandDigest, fieldsEnv, killIfSame, prepareCheckout, processStart, removeStaleWorktrees, removeWorktree, signalGroup, spawnCommand, SUMMARY_TAIL, checkoutRoot, writeLog, type CheckoutOptions } from './workflowCommand.ts';
 import { join } from 'node:path';
+import { effectiveNetwork } from './network.ts';
+import { openAsk } from './asks.ts';
 import { APPROVE, REJECT, cut, describeTrigger, firstLine, localTimeZone, stamp, stepTitle, triggerWhen, upcoming } from './workflowTime.ts';
 
 export { describeTrigger, describeWhen, localTimeZone, oneStep, upcoming } from './workflowTime.ts';
@@ -105,6 +113,9 @@ interface RunRow {
   subject_pr: string | null;
   event: string | null;
   context: string;
+  /** #561: a failed run's Inbox item, until Master dismisses it. */
+  dismissed_at: string | null;
+  note_id: number | null;
 }
 interface EventRow {
   id: number;
@@ -178,6 +189,17 @@ interface ThreadData {
    * of that chat (made in the transaction that stores its id here: a kill never makes a twin). step.card_id is it.
    */
   chat?: string;
+  /**
+   * A model step's own chat (#561): 'new' (a new chat each run) or 'keep' (one chat that keeps its history), `chat`
+   * is it (a run chat, workflow_chats). Exits done / failed. Absent: the run's own chat (inThread).
+   */
+  mode?: 'new' | 'keep';
+}
+/** An approval step with no task card (#561): the question Master answers in the Inbox, and its Inbox row. */
+interface ApprovalData {
+  ask: true;
+  question: string;
+  note: number | null;
 }
 /** A review run that ended without a verdict is started once more by itself, then waits for Master (#221). */
 export const REVIEW_TRIES = 2;
@@ -234,6 +256,8 @@ export interface Threads {
   stop?(cardId: string, why: string): void;
   /** Chats told something by a step (#549): their wakes are in chat_wakes, start them. */
   pump?(): void;
+  /** Make a run chat's own folder (#561, as a #560 chat's): its state lands in chat_spaces, the next tick wakes it. */
+  space?(chatId: string): void;
 }
 /** What a webhook call got (#260): the HTTP status and the JSON answered to the caller. */
 export interface HookAnswer {
@@ -291,6 +315,8 @@ function waitsFor(r: StepRow, node: WorkflowNode | null): string | null {
   if (r.kind === 'action' && r.data && (JSON.parse(r.data) as Partial<MergeData>).accept) return 'accept';
   return 'you';
 }
+/** Who ran a thread step, in its words: @agent, or « the chat » for a model step (#561). */
+const whoIs = (agent: string | null | undefined) => (agent === CHAT_AGENT ? 'the chat' : `@${agent}`);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The fields a step's text can use as {{field}} (#258), by group, with what they say. */
@@ -445,13 +471,14 @@ export class Workflows {
     const open = this.db.prepare("SELECT * FROM workflow_run_steps WHERE run_id = ? AND state = 'waiting' AND ended_at IS NULL ORDER BY id DESC LIMIT 1");
     return (this.db.prepare('SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY number DESC LIMIT ?').all(workflowId, limit) as RunRow[]).map((r) => {
       const w = r.state === 'waiting' ? (open.get(r.id) as StepRow | undefined) : undefined;
-      return w ? { ...toRun(r), waitsFor: waitsFor(w, nodes.get(w.node_id) ?? null) } : toRun(r);
+      const base = { ...toRun(r), chat: this.runChat(r) };
+      return w ? { ...base, waitsFor: waitsFor(w, nodes.get(w.node_id) ?? null) } : base;
     });
   }
 
   run(runId: string): WorkflowRun {
     const r = this.runRow(runId);
-    return { ...toRun(r), steps: this.stepsOut(r.workflow_id, runId) };
+    return { ...toRun(r), chat: this.runChat(r), steps: this.stepsOut(r.workflow_id, runId) };
   }
 
   /** Every GitHub call a merge step has going: tests await it. */
@@ -561,6 +588,8 @@ export class Workflows {
       const project = c.projectId === undefined ? defaultProjectId(this.db) : c.projectId === null ? null : resolveProject(this.db, c.projectId);
       if (project) assertActive(this.db, project, 'it takes no new workflow');
       const trigger = this.check(c, project);
+      const setup = c.enabled ? this.setupOf(CreateWorkflow.parse(c).nodes) : null;
+      if (setup) throw new InvalidError(`workflow « ${c.name} » can't be on yet: ${setup.replace(/^Off until you /, 'you need to ')}`);
       const next = c.enabled ? this.firstRun(trigger) : null;
       this.db
         .prepare('INSERT INTO workflows (id, name, enabled, origin, revision, next_run_at, created_by, created_at, updated_at, project_id) VALUES (?, ?, ?, NULL, 1, ?, ?, ?, ?, ?)')
@@ -603,6 +632,8 @@ export class Workflows {
       const w = this.row(id);
       if (g.revision !== w.revision) throw new ConflictError(`workflow "${w.name}" was saved since you opened it (revision ${w.revision}, yours ${g.revision}): reload it`);
       const trigger = this.check(g, w.project_id);
+      const setup = w.enabled ? this.setupOf(g.nodes) : null;
+      if (setup) throw new InvalidError(`workflow « ${w.name} » is on: ${setup.replace(/^Off until you pick /, 'pick ')} Turn it off first to save it like this.`);
       const before = this.nodes(id).find((n) => n.kind === 'trigger');
       const timingChanged = !before || before.config !== JSON.stringify(trigger);
       const next = !w.enabled ? null : timingChanged ? this.firstRun(trigger) : w.next_run_at;
@@ -624,6 +655,8 @@ export class Workflows {
       if (p.name !== undefined) this.db.prepare('UPDATE workflows SET name = ?, updated_at = ? WHERE id = ?').run(p.name, now, id);
       if (p.enabled !== undefined && p.enabled !== !!w.enabled) {
         if (p.enabled && w.project_id) assertActive(this.db, w.project_id, `workflow « ${w.name} »`);
+        const setup = p.enabled ? this.setupOf(this.nodes(id).map(toNode)) : null;
+        if (setup) throw new InvalidError(`workflow « ${w.name} » is ${setup.charAt(0).toLowerCase()}${setup.slice(1)}`);
         const next = p.enabled ? this.firstRun(this.trigger(id)) : null;
         this.db.prepare('UPDATE workflows SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?').run(p.enabled ? 1 : 0, next, now, id);
         // Turned back on after the loop guard (#259): its reason is answered, the list stops showing « stopped ».
@@ -683,12 +716,15 @@ export class Workflows {
 
   /* ── The default Review workflow (#263) ── */
 
-  /** Create the project's default Review workflow (on), with its approved layout; its id. */
+  /**
+   * Create the project's default Review workflow, with its approved layout; its id. #561 (decision 3a): the v2 graph, a
+   * model step and a merge step not picked yet, so it is made off and stays off until Master picks both.
+   */
   createReview(projectId: string): string {
-    const g = reviewGraph();
+    const g = reviewGraphV2();
     const id = 'wf_' + randomUUID().slice(0, 8);
     this.tx(() => {
-      this.create({ name: REVIEW_NAME, enabled: true, projectId, ...g }, 'atlas', id);
+      this.create({ name: REVIEW_NAME, enabled: false, projectId, ...g }, 'atlas', id);
       this.db.prepare("UPDATE workflows SET origin = 'review' WHERE id = ?").run(id);
     });
     return id;
@@ -708,9 +744,21 @@ export class Workflows {
         return;
       }
       if (w.origin !== 'review') throw new InvalidError(`workflow « ${w.name} » is not a default workflow: nothing to reset it to`);
-      this.saveGraph(id, { revision: w.revision, ...reviewGraph(this.reviewersOf(id)) }, by);
+      // A v2 Review (#561): its review model and how PRs merge stay.
+      const v2 = this.reviewSetupOf(id);
+      this.saveGraph(id, { revision: w.revision, ...(v2 ? reviewGraphV2(v2) : reviewGraph(this.reviewersOf(id))) }, by);
     });
     return this.get(id);
+  }
+
+  /** A v2 Review's picks (#561): its first verdict model step's model and its first merge step's « how »; null: not v2. */
+  private reviewSetupOf(id: string): ReviewSetup | null {
+    const nodes = this.get(id).nodes;
+    const review = nodes.find((n): n is AgentNode => n.kind === 'agent' && !!n.config.verdict && isModelStep(n.config));
+    if (!review) return null;
+    const merge = nodes.find((n) => n.kind === 'action' && n.config.do === 'mergePr');
+    const when = merge?.kind === 'action' && merge.config.do === 'mergePr' ? merge.config.when : null;
+    return { modelId: review.config.modelId ?? null, effort: review.config.effort ?? null, when };
   }
 
   /** The agents of a Review workflow's two review steps, read from its agent steps with « Verdict on the PR » on. */
@@ -786,7 +834,7 @@ export class Workflows {
       const d = dataOf(step);
       if (!d.agent) return `${run} · ${title}: ${words.starting}`;
       const r2 = d.runId ? (this.db.prepare('SELECT status FROM runs WHERE id = ?').get(d.runId) as { status: string } | undefined) : undefined;
-      return r2?.status === 'running' || r2?.status === 'interrupted' ? `@${d.agent} ${words.working} (${run})` : `${run} · ${title}: waiting for @${d.agent}`;
+      return r2?.status === 'running' || r2?.status === 'interrupted' ? `${whoIs(d.agent)} ${words.working} (${run})` : `${run} · ${title}: waiting for ${whoIs(d.agent)}`;
     }
     return `${run} · ${title}…`;
   }
@@ -1356,6 +1404,10 @@ export class Workflows {
         }
         // No agent chosen (#334): the step couldn't run, in the thread wake below, so Master chooses one and retries.
         const id = this.insertStep(runId, node.id, 'agent', 'running', { card: card.id });
+        if (isModelStep(c) && !c.modelId) {
+          this.db.prepare('UPDATE workflow_run_steps SET data = ? WHERE id = ?').run(JSON.stringify({ thread: true, prompt: fill(c.prompt) + why, posted: false, runsBefore: 0, agent: null, runId: null, eventsBefore: 0, seqBefore: 0 } satisfies ThreadData), id);
+          return this.markCouldnt(runId, id, `no model picked: pick one in « ${stepTitle(node)} » of workflow « ${w.name} »`);
+        }
         const data: ThreadData = { thread: true, prompt: fill(c.prompt) + why, posted: false, runsBefore: 0, agent: null, runId: null, eventsBefore: 0, seqBefore: 0 };
         // A review the hardcoded flow started before the update (#263): adopted, not started a second time.
         const old = c.verdict ? this.oldReview(card.id) : null;
@@ -1364,6 +1416,8 @@ export class Workflows {
         this.setRunState(runId, 'running');
         return;
       }
+      // A model step (#561): a chat without a named agent, new each run or one that keeps its history.
+      if (isModelStep(c)) return this.startModelChat(runId, node, fill(c.prompt) + why, null);
       if (!c.agentId) return this.endRun(runId, 'failed', `${name} has no agent chosen`);
       // Its agent was deleted since the save: no answer, not an outcome (#261). The run waits; Atlas retries.
       if (!this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(c.agentId)) {
@@ -1391,11 +1445,14 @@ export class Workflows {
       return;
     }
     if (node.kind === 'approval') {
-
+      // An Inbox item with Approve and Reject (#561), no task card: Master answers it there (answer()).
       const q = fill(node.config.question).trim() || `Continue workflow « ${w.name} »?`;
-      const card = this.kanban.create({ title: stepTitle(node).slice(0, 200), body: q + why, assignee: null, status: 'todo', projectId: this.projectOf(w.id) }, by);
-      this.kanban.block(card.id, { kind: 'needs_input', reason: q, options: ['Approve', 'Reject'] }, by);
-      this.insertStep(runId, node.id, 'approval', 'waiting', { card: card.id });
+      const id = this.insertStep(runId, node.id, 'approval', 'waiting', {});
+      const note = insertNotification(this.db, { kind: 'workflow.approval', title: cut(`${w.name}: ${stepTitle(node)}`, 200), body: q, cardId: null }, this.now());
+      this.notified.push(note);
+      const data: ApprovalData = { ask: true, question: q, note: note.id };
+      this.db.prepare('UPDATE workflow_run_steps SET data = ? WHERE id = ?').run(JSON.stringify(data), id);
+      this.inboxTouched = true;
       this.setRunState(runId, 'waiting');
       return;
     }
@@ -1432,6 +1489,204 @@ export class Workflows {
   }
 
   /**
+   * A model step's own chat (#561), inside the run's transaction: a new chat each run (« <step> · Tue 8 Dec »), or the
+   * one chat of the step that keeps its history (made by its first run, reused while it is not archived). Run as the
+   * built-in `chat` on the step's model, in the workflow's project, kept out of the sidebar (workflow_chats). The prompt
+   * is posted and the chat woken by driveThreads, as a thread step: a kill before the wake posts it again, never twice.
+   * `stepId`: the step that couldn't run until now, else a new step.
+   */
+  private startModelChat(runId: string, node: AgentNode, prompt: string, stepId: number | null): void {
+    const w = this.row(this.runRow(runId).workflow_id);
+    const c = node.config;
+    const mode = chatModeOf(c) === 'new' ? 'new' : 'keep';
+    if (!c.modelId) {
+      const why = `no model picked: pick one in « ${stepTitle(node)} » of workflow « ${w.name} »`;
+      const id = stepId ?? this.insertStep(runId, node.id, 'agent', 'waiting', {});
+      return this.markCouldnt(runId, id, why);
+    }
+    const project = this.projectOf(w.id);
+    let chatId: string | null = null;
+    if (mode === 'keep') {
+      const own = this.db.prepare('SELECT own_card_id FROM workflow_nodes WHERE workflow_id = ? AND id = ?').get(w.id, node.id) as { own_card_id: string | null };
+      if (own.own_card_id && this.db.prepare("SELECT 1 FROM workflow_chats k JOIN cards c ON c.id = k.chat_id WHERE k.chat_id = ? AND c.status != 'archived'").get(own.own_card_id)) chatId = own.own_card_id;
+    }
+    if (!chatId) {
+      const chat = this.kanban.insertChildChat(CHAT_AGENT, project, c.modelId, 'workflow:' + w.id);
+      const title = mode === 'new' ? `${stepTitle(node)} · ${stamp(this.now(), this.zone(w.id), true)}` : stepTitle(node);
+      this.db.prepare('UPDATE cards SET title = ?, effort = ? WHERE id = ?').run(title.slice(0, 200), c.effort ?? null, chat.id);
+      this.db.prepare('INSERT INTO workflow_chats (chat_id, workflow_id, node_id, created_at) VALUES (?, ?, ?, ?)').run(chat.id, w.id, node.id, this.now().toISOString());
+      // Its own folder, as a #560 chat's (a worktree of the project's checkout): made before its first run.
+      this.db.prepare("INSERT INTO chat_spaces (chat_id, state, created_at) VALUES (?, 'pending', ?)").run(chat.id, this.now().toISOString());
+      if (mode === 'keep') this.db.prepare('UPDATE workflow_nodes SET own_card_id = ? WHERE workflow_id = ? AND id = ?').run(chat.id, w.id, node.id);
+      this.madeChats.push(chat.id);
+      chatId = chat.id;
+    } else {
+      // The model picked now wins (the step was edited since the chat was made); a folder that failed is tried again.
+      this.db.prepare('UPDATE cards SET model_id = ?, effort = ? WHERE id = ?').run(c.modelId, c.effort ?? null, chatId);
+      this.db.prepare("UPDATE chat_spaces SET state = 'pending', error = NULL WHERE chat_id = ? AND state = 'failed'").run(chatId);
+      this.madeChats.push(chatId);
+    }
+    const data: ThreadData = { thread: true, mode, chat: chatId, prompt, posted: false, runsBefore: 0, agent: null, runId: null, eventsBefore: 0, seqBefore: 0 };
+    let id = stepId;
+    if (id === null) id = this.insertStep(runId, node.id, 'agent', 'running', { card: chatId });
+    else {
+      this.db.prepare("UPDATE workflow_run_steps SET card_id = ?, state = 'running' WHERE id = ?").run(chatId, id);
+      this.clearCouldnt(id);
+    }
+    this.db.prepare('UPDATE workflow_run_steps SET data = ? WHERE id = ?').run(JSON.stringify(data), id);
+    this.setRunState(runId, 'running');
+  }
+
+  /** Is this chat one a workflow's model step opened (#561, decision 1a): out of the sidebar, in the workflow's Runs. */
+  isRunChat(chatId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM workflow_chats WHERE chat_id = ?').get(chatId);
+  }
+
+  /** The chat a run worked in (#561): its latest step's chat, else the chat it is about; null for a task's run. */
+  private runChat(r: RunRow): { id: string; title: string } | null {
+    const rows = this.db
+      .prepare("SELECT c.id, c.title FROM workflow_run_steps s JOIN cards c ON c.id = s.card_id WHERE s.run_id = ? AND c.board = 'direct' ORDER BY s.id DESC LIMIT 1")
+      .all(r.id) as { id: string; title: string }[];
+    if (rows[0]) return rows[0];
+    if (!r.subject_card) return null;
+    const c = this.db.prepare("SELECT id, title FROM cards WHERE id = ? AND board = 'direct'").get(r.subject_card) as { id: string; title: string } | undefined;
+    return c ?? null;
+  }
+
+  /**
+   * Why the workflow can't be turned on yet (#561, decision 3a): a model step with no model, a merge step with no
+   * « how ». null: set up.
+   */
+  private setupOf(nodes: WorkflowNode[]): string | null {
+    const parts = new Set<string>();
+    for (const n of nodes) {
+      if (n.kind === 'agent' && isModelStep(n.config) && !n.config.modelId) parts.add(n.config.verdict ? 'the review model' : `the model of « ${stepTitle(n)} »`);
+      if (n.kind === 'action' && n.config.do === 'mergePr' && !n.config.when) parts.add('how PRs merge');
+    }
+    return parts.size ? `Off until you pick ${[...parts].join(' and ')}.` : null;
+  }
+
+  /**
+   * Master's answer to a run's approval step (#561), from the Inbox: Approve → « approved », Reject → « rejected ». Only
+   * the HTTP route calls it (no agent tool). Refused if the run no longer waits on an approval.
+   */
+  answer(runId: string, input: AnswerApproval): WorkflowRun {
+    const { answer } = AnswerApproval.parse(input);
+    this.tx(() => {
+      const run = this.runRow(runId);
+      const step = this.steps(runId).find((x) => x.kind === 'approval' && !x.ended_at && !x.card_id);
+      if (!step || (run.state !== 'running' && run.state !== 'waiting')) throw new ConflictError(`run ${run.number} of « ${this.row(run.workflow_id).name} » is not waiting for your approval`);
+      const d = dataOf(step) as Partial<ApprovalData>;
+      if (d.note) this.archiveNote(d.note);
+      this.finishStep(runId, step, answer === 'approve' ? 'approved' : 'rejected', `${answer === 'approve' ? 'approved' : 'rejected'} by you`);
+      this.inboxTouched = true;
+    });
+    this.tick();
+    return this.run(runId);
+  }
+
+  /** A failed run leaves the Inbox (#561): Master saw it. The run keeps its reason. */
+  dismiss(runId: string): void {
+    this.tx(() => {
+      const run = this.runRow(runId);
+      if (run.state !== 'failed') throw new ConflictError(`run ${run.number} did not fail`);
+      this.db.prepare('UPDATE workflow_runs SET dismissed_at = COALESCE(dismissed_at, ?) WHERE id = ?').run(this.now().toISOString(), runId);
+      if (run.note_id) this.archiveNote(run.note_id);
+      this.inboxTouched = true;
+    });
+  }
+
+  private archiveNote(id: number): void {
+    const iso = this.now().toISOString();
+    this.db.prepare('UPDATE notifications SET archived_at = COALESCE(archived_at, ?), read_at = COALESCE(read_at, ?) WHERE id = ?').run(iso, iso, id);
+  }
+
+  /**
+   * The workflow items of Inbox → Needs you (#561), with no task card: approval steps waiting, workflows whose command
+   * steps wait for Master's approval, failed runs not dismissed. In active projects (and global workflows).
+   */
+  needs(): WorkflowNeed[] {
+    const active = "(w.project_id IS NULL OR w.project_id IN (SELECT id FROM projects WHERE status = 'active'))";
+    const unreadOf = (id: number | null) => (id === null ? false : !!this.db.prepare('SELECT 1 FROM notifications WHERE id = ? AND read_at IS NULL').get(id));
+    const out: WorkflowNeed[] = [];
+    const asks = this.db
+      .prepare(
+        `SELECT s.*, r.number AS run_number, w.id AS wf, w.name AS wf_name, w.project_id AS project FROM workflow_run_steps s
+           JOIN workflow_runs r ON r.id = s.run_id JOIN workflows w ON w.id = r.workflow_id
+          WHERE r.${OPEN_RUN} AND s.kind = 'approval' AND s.ended_at IS NULL AND s.card_id IS NULL AND ${active} ORDER BY s.id`,
+      )
+      .all() as (StepRow & { run_number: number; wf: string; wf_name: string; project: string | null })[];
+    for (const s of asks) {
+      const d = dataOf(s) as Partial<ApprovalData>;
+      const node = this.node(s.wf, s.node_id);
+      out.push({
+        key: 'a' + s.id,
+        kind: 'approval',
+        workflowId: s.wf,
+        workflowName: s.wf_name,
+        projectId: s.project,
+        runId: s.run_id,
+        runNumber: s.run_number,
+        since: s.started_at,
+        title: node ? stepTitle(node) : 'Approve or reject',
+        text: d.question ?? '',
+        chat: this.runChat(this.runRow(s.run_id)),
+        notificationId: d.note ?? null,
+        unread: unreadOf(d.note ?? null),
+      });
+    }
+    const cmds = this.db
+      .prepare(`SELECT w.* FROM workflows w JOIN notifications n ON n.id = w.approval_note WHERE n.archived_at IS NULL AND ${active} ORDER BY n.at`)
+      .all() as WfRow[];
+    for (const r of cmds) {
+      const wf = this.toWorkflow(r);
+      const waiting = wf.commandSteps.filter((c) => !c.approved);
+      if (!waiting.length) continue;
+      const at = this.db.prepare('SELECT at FROM notifications WHERE id = ?').pluck().get(r.approval_note) as string;
+      const net = r.project_id ? effectiveNetwork(this.db, r.project_id, 'workflow') : null;
+      out.push({
+        key: 'c' + r.id,
+        kind: 'command',
+        workflowId: r.id,
+        workflowName: r.name,
+        projectId: r.project_id,
+        runId: null,
+        runNumber: null,
+        since: at,
+        title: waiting.length > 1 ? `Approve ${waiting.length} command steps` : 'Approve a command step',
+        text: r.created_by && r.created_by !== 'user' ? `Changed by ${r.created_by.replace(/^workflow:/, '')}.` : '',
+        chat: null,
+        commands: waiting,
+        revision: r.revision,
+        network: !net ? 'on' : net.level === 'hosts' ? `allowed hosts: ${net.hosts.join(', ') || 'none'}` : net.level,
+        notificationId: r.approval_note,
+        unread: unreadOf(r.approval_note),
+      });
+    }
+    const failed = this.db
+      .prepare(`SELECT r.*, w.name AS wf_name, w.project_id AS project FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id WHERE r.state = 'failed' AND r.dismissed_at IS NULL AND ${active} ORDER BY r.ended_at`)
+      .all() as (RunRow & { wf_name: string; project: string | null })[];
+    for (const r of failed) {
+      out.push({
+        key: 'f' + r.id,
+        kind: 'failed',
+        workflowId: r.workflow_id,
+        workflowName: r.wf_name,
+        projectId: r.project,
+        runId: r.id,
+        runNumber: r.number,
+        since: r.ended_at ?? r.started_at,
+        title: `${r.wf_name} failed`,
+        text: r.reason ?? 'failed',
+        chat: this.runChat(r),
+        notificationId: r.note_id,
+        unread: unreadOf(r.note_id),
+      });
+    }
+    return out.sort((a, b) => b.since.localeCompare(a.since));
+  }
+
+  /**
    * Do a step that has no model and no task of its own (#261): an action, or an agent step whose agent was missing.
    * Inside the run's transaction. An answer is an exit; no answer (CouldntRun) leaves the step waiting, retried.
    */
@@ -1440,6 +1695,7 @@ export class Workflows {
     const w = this.row(run.workflow_id);
     const by = 'workflow:' + w.id;
     try {
+      if (node.kind === 'agent' && isModelStep(node.config) && !node.config.inThread) return this.startModelChat(run.id, node, fill(node.config.prompt) + this.footer(run, w), step.id);
       if (node.kind === 'agent' && node.config.inThread) {
         // Tried again (#273): the prompt is posted again and the agent woken by driveThreads.
         const d = dataOf(step) as ThreadData;
@@ -1491,6 +1747,8 @@ export class Workflows {
         return this.finishStep(run.id, step, 'done', note ? `${what}, with a note: ${cut(note, 200)}` : what);
       }
       // mergePr: pin the PR and its head now; driveMerges talks to GitHub (outside the transaction).
+      // Not picked yet (#561, 3a): couldn't run until Master picks « By itself » or « After your Accept ».
+      if (!c.when) throw new CouldntRun(`how ${name} merges is not picked: pick « By itself » or « After your Accept » in workflow « ${w.name} »`);
       if (!step.data) {
         const project = projectRow(this.db, card.projectId);
         if (!project.repo) return this.failStep(run.id, step, `${name}: project ${project.name} has no GitHub repo (Settings → Projects)`);
@@ -1590,6 +1848,11 @@ export class Workflows {
     if (step.kind === 'action') return; // a merge: driveMerges
     if (step.kind === 'wait') return this.checkWait(this.runRow(runId), step);
     if (step.kind === 'agent' && dataOf(step).thread) return this.checkThread(this.runRow(runId), step);
+    if (step.kind === 'approval' && !step.card_id) {
+      // Master answers in the Inbox (answer()); it costs nothing while it waits, and a restart finds it as it was.
+      this.setStepState(step, 'waiting');
+      return this.setRunState(runId, 'waiting');
+    }
     const card = step.card_id ? this.cardOrNull(step.card_id) : null;
     if (!card) return this.finishStep(runId, step, step.kind === 'approval' ? 'rejected' : 'failed', 'its task was deleted');
     const by = 'workflow:' + this.runRow(runId).workflow_id;
@@ -1837,9 +2100,19 @@ export class Workflows {
   private endRun(runId: string, state: 'done' | 'failed' | 'stopped', reason: string): void {
     const now = this.now().toISOString();
     this.db.prepare(`UPDATE workflow_runs SET state = ?, reason = ?, ended_at = ? WHERE id = ? AND ${OPEN_RUN}`).run(state, reason, now, runId);
-    this.db.prepare("UPDATE workflow_run_steps SET state = ?, ended_at = ? WHERE run_id = ? AND state IN ('running', 'waiting')").run(state === 'stopped' ? 'stopped' : 'failed', now, runId);
+    const closed = this.db.prepare("UPDATE workflow_run_steps SET state = ?, ended_at = ? WHERE run_id = ? AND state IN ('running', 'waiting')").run(state === 'stopped' ? 'stopped' : 'failed', now, runId);
     this.touched.runs.add(runId);
-    this.touched.workflows.add(this.runRow(runId).workflow_id);
+    const run = this.runRow(runId);
+    this.touched.workflows.add(run.workflow_id);
+    if (closed.changes) this.inboxTouched = true; // an approval it waited on leaves the Inbox
+    // A failure is in the Inbox (#561) until Master dismisses it: its reason, a link to its chat or run.
+    if (state === 'failed' && run.ended_at === now && run.note_id === null && run.dismissed_at === null) {
+      const w = this.row(run.workflow_id);
+      const note = insertNotification(this.db, { kind: 'workflow.failed', title: cut(`${w.name} failed`, 200), body: reason, cardId: null, link: { label: 'Open the run', hash: `#/workflows/${w.id}/runs/${runId}` } }, this.now());
+      this.notified.push(note);
+      this.db.prepare('UPDATE workflow_runs SET note_id = ? WHERE id = ?').run(note.id, runId);
+      this.inboxTouched = true;
+    }
   }
 
   private stopIn(runId: string, by: string): void {
@@ -2120,6 +2393,15 @@ export class Workflows {
    * the task's reviewer as the step starts: pr_validate is offered to it alone.
    */
   private threadAgent(node: AgentNode, card: Card, workflow: string, setReviewer = true): { id: string } | { couldnt: string } {
+    if (isModelStep(node.config)) {
+      // A model step (#561): the built-in chat runs it, on the step's model.
+      if (!node.config.modelId) return { couldnt: `no model picked: pick one in « ${stepTitle(node)} » of workflow « ${workflow} »` };
+      if (setReviewer && node.config.verdict && card.reviewer !== CHAT_AGENT) {
+        this.db.prepare('UPDATE cards SET reviewer = ? WHERE id = ?').run(CHAT_AGENT, card.id);
+        this.kanban.emit(card.id);
+      }
+      return { id: CHAT_AGENT };
+    }
     const id = node.config.agentId;
     const where = `choose one in « ${stepTitle(node)} » of workflow « ${workflow} »`;
     if (!id) return { couldnt: `no agent chosen: ${where}` };
@@ -2171,7 +2453,15 @@ export class Workflows {
     let card = this.cardOrNull(step.card_id);
     if (!card) return this.tx(() => this.reconcile(run.id));
     let d = dataOf(step) as ThreadData;
-    if (!d.chat && this.subAgentChat(card.id)) {
+    if (d.mode && !d.posted) {
+      // A run chat (#561): its folder first. Made: the next pass wakes it here; failed: the step couldn't run.
+      const sp = this.db.prepare('SELECT state, error FROM chat_spaces WHERE chat_id = ?').get(card.id) as { state: string; error: string | null } | undefined;
+      if (sp?.state === 'pending') return threads.space?.(card.id);
+      if (sp?.state === 'failed') return this.tx(() => this.markCouldnt(run.id, step.id, `its chat's folder could not be made: ${sp.error ?? 'unknown error'}`));
+    }
+    // A model step set to « In the asking chat » (#561, newTaskEachRun off) works in that chat itself.
+    const inAsking = isModelStep(node.config) && !node.config.newTaskEachRun;
+    if (!d.chat && !inAsking && this.subAgentChat(card.id)) {
       // The run's PR is a sub-agent chat's (#549): the step works in a fresh chat of its own, made with its id stored.
       const who = this.threadAgent(node, card, this.row(run.workflow_id).name, false);
       if ('couldnt' in who) return this.tx(() => this.markCouldnt(run.id, step.id, who.couldnt));
@@ -2186,7 +2476,7 @@ export class Workflows {
       this.kanban.emit(card.id);
       this.bus.emit({ type: 'chat.tree', kind: 'spawned', parentId: builder.id, chatId: card.id, state: 'waiting' });
     }
-    const kind = d.chat ? 'chat' : 'work';
+    const kind = d.chat || card.board === 'direct' ? 'chat' : 'work';
     const runs = () => this.db.prepare('SELECT id, agent_id FROM runs WHERE card_id = ? ORDER BY started_at, rowid').all(card.id) as { id: string; agent_id: string }[];
     // A kill between the wake and storing its run: the run it started is the one after runsBefore.
     if (d.posted && d.agent) {
@@ -2218,9 +2508,10 @@ export class Workflows {
   private reviewChat(run: RunRow, step: StepRow, node: AgentNode, builder: Card, agentId: string): string {
     const pr = this.prOf(run, null);
     const depth = (this.db.prepare('SELECT depth FROM chat_children WHERE chat_id = ?').pluck().get(builder.id) as number | undefined) ?? 0;
-    const chat = this.kanban.insertChildChat(agentId, builder.projectId, null, 'workflow:' + run.workflow_id);
+    // A model step (#561): the chat runs on the step's model and effort.
+    const chat = this.kanban.insertChildChat(agentId, builder.projectId, node.config.modelId ?? null, 'workflow:' + run.workflow_id);
     const title = `${node.config.verdict ? 'Review' : stepTitle(node)}${pr ? ` · PR ${pr.number}` : ''}`.slice(0, 200);
-    this.db.prepare('UPDATE cards SET title = ?, reviewer = ? WHERE id = ?').run(title, node.config.verdict ? agentId : null, chat.id);
+    this.db.prepare('UPDATE cards SET title = ?, reviewer = ?, effort = ? WHERE id = ?').run(title, node.config.verdict ? agentId : null, node.config.effort ?? null, chat.id);
     this.db
       .prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace_state, review_pr, created_at) VALUES (?, ?, ?, 'ready', ?, ?)")
       .run(chat.id, builder.id, depth + 1, pr?.url ?? '', this.now().toISOString());
@@ -2350,14 +2641,33 @@ export class Workflows {
         if (this.now().getTime() - since < THREAD_RESUME_MS || step.couldnt) return;
         const w = this.row(run.workflow_id);
         const node = this.node(run.workflow_id, step.node_id);
-        const why = `@${d.agent}'s run was interrupted by a restart and has not resumed for ${Math.round((this.now().getTime() - since) / 60_000)} min`;
+        const why = `${whoIs(d.agent)}'s run was interrupted by a restart and has not resumed for ${Math.round((this.now().getTime() - since) / 60_000)} min`;
         this.db.prepare('UPDATE workflow_run_steps SET manual_retry = 1 WHERE id = ?').run(step.id);
         this.markCouldnt(run.id, step.id, why);
-        this.notify({ kind: 'workflow.couldnt_run', title: `Workflow « ${w.name} » is stuck on « ${node ? stepTitle(node) : step.node_id} »`, body: `Run ${run.number}: ${why}. In the run: Retry now (or Retry on the task) wakes @${d.agent} again.`, cardId: run.subject_card });
+        this.notify({ kind: 'workflow.couldnt_run', title: `Workflow « ${w.name} » is stuck on « ${node ? stepTitle(node) : step.node_id} »`, body: `Run ${run.number}: ${why}. In the run: Retry now (or Retry on the task) wakes ${whoIs(d.agent)} again.`, cardId: run.subject_card });
         this.db.prepare('UPDATE workflow_run_steps SET notified_at = ? WHERE id = ?').run(this.now().toISOString(), step.id);
         return;
       }
       // Another run came after it on the task: the runner resumes only a task's latest run, so it ended here.
+    }
+    if (d.mode && r.status !== 'interrupted') {
+      // A model step's own chat (#561): it asked Master (ask_user) and waits in the Inbox; once answered, the run the
+      // answer started is the step's. A kill in between finds the same rows and decides the same.
+      if (openAsk(this.db, step.card_id!)) {
+        this.setStepState(step, 'waiting');
+        return this.setRunState(run.id, 'waiting');
+      }
+      const after = this.db.prepare('SELECT id FROM runs WHERE card_id = ? ORDER BY started_at, rowid').all(step.card_id) as { id: string }[];
+      const at = after.findIndex((x) => x.id === d.runId);
+      const later = at >= 0 ? after[at + 1] : undefined;
+      if (later) {
+        this.storeThreadRun(step.id, { ...d, runId: later.id });
+        return this.checkThread(run, this.stepRow(step.id));
+      }
+      if (this.db.prepare('SELECT 1 FROM chat_wakes WHERE chat_id = ? AND woken_at IS NULL').get(step.card_id)) {
+        this.setStepState(step, 'running');
+        return this.setRunState(run.id, 'running');
+      }
     }
     const node = this.node(run.workflow_id, step.node_id);
     const said = this.lastAgentText(step.card_id!, d.agent!, d.seqBefore);
@@ -2375,19 +2685,21 @@ export class Workflows {
           return this.setRunState(run.id, 'running');
         }
         this.db.prepare('UPDATE workflow_run_steps SET manual_retry = 1 WHERE id = ?').run(step.id);
-        this.markCouldnt(run.id, step.id, `the review by @${d.agent} ended without a verdict (pr_validate)${r.status === 'failed' ? `: ${r.error ?? 'the run failed'}` : ''}`);
+        this.markCouldnt(run.id, step.id, `the review by ${whoIs(d.agent)} ended without a verdict (pr_validate)${r.status === 'failed' ? `: ${r.error ?? 'the run failed'}` : ''}`);
         const w = this.row(run.workflow_id);
-        this.notify({ kind: 'workflow.couldnt_run', title: `Workflow « ${w.name} »: no verdict from @${d.agent}`, body: `Run ${run.number}: the review ended without pr_validate. In the run: Retry now, or Follow « changes asked ».`, cardId: run.subject_card });
+        this.notify({ kind: 'workflow.couldnt_run', title: `Workflow « ${w.name} »: no verdict from ${whoIs(d.agent)}`, body: `Run ${run.number}: the review ended without pr_validate. In the run: Retry now, or Follow « changes asked ».`, cardId: run.subject_card });
         this.db.prepare('UPDATE workflow_run_steps SET notified_at = ? WHERE id = ?').run(this.now().toISOString(), step.id);
         return;
       }
       const p = JSON.parse(v.payload) as { verdict: 'ok' | 'fail'; reason: string; pr: number; by: string; sha?: string | null };
       // The sha the reviewer validated: the merge step pins it (#325), so a commit pushed after the review is refused.
       if (p.sha) this.db.prepare('UPDATE workflow_run_steps SET data = ? WHERE id = ?').run(JSON.stringify({ ...d, verdictSha: p.sha }), step.id);
-      return this.finishStep(run.id, step, p.verdict === 'ok' ? 'approved' : 'changes asked', `@${p.by} on PR #${p.pr}: ${cut(p.reason, 1000)}`);
+      return this.finishStep(run.id, step, p.verdict === 'ok' ? 'approved' : 'changes asked', `${p.by === CHAT_AGENT && node.config.modelId ? node.config.modelId : '@' + p.by} on PR #${p.pr}: ${cut(p.reason, 1000)}`);
     }
     if (r.status === 'done') return this.finishStep(run.id, step, 'done', said ?? 'done');
-    this.finishStep(run.id, step, 'not done', `@${d.agent}'s run ${r.status}${r.error ? `: ${r.error}` : ''}${said ? ` (last words: ${cut(said, 300)})` : ''}`);
+    // A model step's own chat (#561): exits done / failed.
+    if (d.mode) return this.finishStep(run.id, step, 'failed', `the chat's run ${r.status}${r.error ? `: ${r.error}` : ''}${said ? ` (last words: ${cut(said, 300)})` : ''}`);
+    this.finishStep(run.id, step, 'not done', `${whoIs(d.agent)}'s run ${r.status}${r.error ? `: ${r.error}` : ''}${said ? ` (last words: ${cut(said, 300)})` : ''}`);
   }
 
   /**
@@ -2730,6 +3042,7 @@ export class Workflows {
     const last = this.db.prepare("SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY state = 'skipped', number DESC LIMIT 1").get(r.id) as RunRow | undefined;
     const edges = this.db.prepare('SELECT from_node, exit, to_node FROM workflow_edges WHERE workflow_id = ? ORDER BY rowid').all(r.id) as { from_node: string; exit: string; to_node: string }[];
     const repo = r.project_id ? projectRow(this.db, r.project_id).repo : null;
+    const nodes = this.nodes(r.id).map(toNode);
     const commandSteps = this.commandNodes(r.id).map((n): WorkflowCommandStep => {
       const a = this.approval(r.id, n);
       return { nodeId: n.id, title: stepTitle(n), command: n.config.command, checkout: { repo, ref: 'default branch' }, secrets: n.config.secrets, limitMin: n.config.limitMin, approved: !!a, approvedAt: a?.approved_at ?? null, approvedBy: a?.approved_by ?? null };
@@ -2743,13 +3056,14 @@ export class Workflows {
       nextRunAt: r.next_run_at,
       lastFiredAt: r.last_fired_at,
       lastError: r.last_error,
-      lastRun: last ? { ...toRun(last), steps: this.stepsOut(r.id, last.id) } : null,
+      lastRun: last ? { ...toRun(last), chat: this.runChat(last), steps: this.stepsOut(r.id, last.id) } : null,
       recentRuns: (this.db.prepare("SELECT state FROM workflow_runs WHERE workflow_id = ? AND state != 'skipped' ORDER BY number DESC LIMIT 10").all(r.id) as { state: WorkflowRunState }[]).map((x) => x.state).reverse(),
       createdBy: r.created_by,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       projectId: r.project_id,
-      nodes: this.nodes(r.id).map(toNode),
+      nodes,
+      setup: this.setupOf(nodes),
       edges: edges.map((e): WorkflowEdge => ({ from: e.from_node, exit: e.exit, to: e.to_node })),
       commandSteps,
       needsApproval: commandSteps.some((c) => !c.approved),
@@ -2780,10 +3094,14 @@ export class Workflows {
     const notified = this.notified;
     const told = this.told;
     const stopChats = this.stopChats;
+    const made = this.madeChats;
+    const inbox = this.inboxTouched;
     this.reset();
+    for (const id of made) if (this.db.prepare('SELECT 1 FROM cards WHERE id = ?').get(id)) this.kanban.emit(id);
+    if (inbox) this.bus.emit({ type: 'inbox.changed' });
     for (const t of told) this.kanban.emitStored(t.message, t.chat);
     if (told.length) this.threads?.pump?.();
-    for (const c of stopChats) this.threads?.stop?.(c, 'a new review request replaced this review');
+    for (const c of stopChats) this.threads?.stop?.(c, 'its workflow run was stopped');
     for (const n of notified) this.bus.emit({ type: 'notification.created', notification: n });
     for (const id of deleted) this.bus.emit({ type: 'workflow.deleted', id });
     for (const id of runs) if (this.db.prepare('SELECT 1 FROM workflow_runs WHERE id = ?').get(id)) this.bus.emit({ type: 'workflow.run', run: this.run(id) });
@@ -2803,7 +3121,12 @@ export class Workflows {
     this.notified = [];
     this.told = [];
     this.stopChats = [];
+    this.madeChats = [];
+    this.inboxTouched = false;
   }
+  /** Run chats made in the current transaction (#561), shown once it commits; the Inbox changed in it. */
+  private madeChats: string[] = [];
+  private inboxTouched = false;
 }
 
 /** One exact test on a field (#261). A field the run doesn't have reads as null: only « is empty », « is not » and « does not contain » pass. */

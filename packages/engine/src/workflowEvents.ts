@@ -89,9 +89,12 @@ export function recordTaskEvent(db: Db, cardId: string, kind: string, payload: u
     insert(db, 'task', name, cardId, c.project_id, null, { by: p.by ?? null, from: p.from ?? null, to, status: c.status, assignee: c.assignee, text });
 }
 
-/** A chat started by agent_run (#542), not a review chat (#549): the only chat whose PR a Review workflow takes. */
+/**
+ * A chat started by agent_run (#542), not a review chat (#549), or a chat without a named agent (#560, its own folder):
+ * the only chats whose PR a Review workflow takes (#561: « When a chat asks for review »).
+ */
 export function isSubAgentChat(db: Db, cardId: string): boolean {
-  return !!db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NULL').get(cardId);
+  return !!db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NULL UNION ALL SELECT 1 FROM chat_spaces WHERE chat_id = ?').get(cardId, cardId);
 }
 
 /** A PR event of a task's linked PR (inside the transaction that stored what GitHub said). */

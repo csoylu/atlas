@@ -1408,6 +1408,15 @@ export function createApi(deps: {
   app.post('/api/workflows/:id/try-condition', (req, res) => {
     res.json(workflows.tryCondition(req.params.id, req.body));
   });
+  /** Master's Approve or Reject of a run's approval step (#561), from the Inbox. Only Master: no agent tool calls it. */
+  app.post('/api/workflow-runs/:id/answer', (req, res) => {
+    res.json(workflows.answer(req.params.id, req.body ?? {}));
+  });
+  /** A failed run leaves the Inbox (#561). */
+  app.post('/api/workflow-runs/:id/dismiss', (req, res) => {
+    workflows.dismiss(req.params.id);
+    res.json({ ok: true });
+  });
   app.post('/api/workflow-runs/:id/stop', (req, res) => {
     res.json(workflows.stopRun(req.params.id, 'user'));
   });

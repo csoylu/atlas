@@ -1054,7 +1054,7 @@ export class Runner {
       ...(this.browserOn() ? browserToolSpecs() : []),
       // A review chat (#549) starts no sub-agent and has no parent to write to: no tree tool.
       ...(this.tree && !this.tree.isReview(card.id)
-        ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id), own: this.tree.hasSpace(card.id) })
+        ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id), own: this.tree.hasSpace(card.id), run: this.tree.isRunChat(card.id) })
         : []),
     ];
     return agentId === CHAT_AGENT ? all.filter((t) => agentlessTool(t.name, card.projectId)) : all;

@@ -8,6 +8,7 @@ const need = (p: Partial<InboxNeed> & { card: Card }): InboxNeed => ({ since: '2
 const upd = (p: Partial<Notification>): Notification => ({ id: 9, at: '2026-11-13T09:00:00Z', kind: 'card.done', title: 'Palette', body: 'ok', cardId: null, readAt: null, archivedAt: null, projectId: null, link: null, ...p });
 const ask = card({ id: 'c_ask', number: 39, block: { kind: 'needs_input', reason: '**Paid feed** or CoinGecko?\nmore', options: ['Paid feed', 'CoinGecko'], until: null } });
 const inbox: Inbox = {
+  workflowNeeds: [],
   needsYou: [need({ card: ask }), need({ card: card({ id: 'c_rev', number: 40, status: 'review' }), summary: '2 400 words', unread: false, notificationId: 2 })],
   updates: [upd({ id: 5, cardId: 'c_done' }), upd({ id: 6, kind: 'plan.switched', title: 'Claude plan limit reached', readAt: '2026-11-13T09:30:00Z' })],
   badge: 3,
@@ -97,6 +98,7 @@ describe('inbox view', () => {
     expect(dayLabel(at(16, 9), now)).toBe('Monday 16 Nov');
     expect(dayLabel(new Date(2025, 11, 31, 9).toISOString(), now)).toBe('Wednesday 31 Dec 2025');
     const box: Inbox = {
+      workflowNeeds: [],
       needsYou: [need({ card: ask, since: at(17, 9) })],
       updates: [upd({ id: 1, at: at(19, 1, 42) }), upd({ id: 2, at: at(19, 1, 30) }), upd({ id: 3, at: at(18, 23, 40) }), upd({ id: 4, at: at(16, 9) })],
       badge: 0,
@@ -122,7 +124,7 @@ describe('a PR waiting for your Accept (#549)', () => {
     const t = card({ id: 'c_t', status: 'review' });
     const a = need({ card: t, accept: accept(41) });
     const b = need({ card: t });
-    const box: Inbox = { needsYou: [a, b], updates: [], badge: 2 };
+    const box: Inbox = { needsYou: [a, b], workflowNeeds: [], updates: [], badge: 2 };
     expect(itemsOf(box, 'needs').map((i) => i.key)).toEqual(['c_t:pr41', 'c_t']);
     expect(kindOf({ key: 'c_t:pr41', need: a })).toEqual({ label: 'accept', icon: 'review' });
     expect(lineOf({ key: 'c_t:pr41', need: a })).toBe('PR #41 reviewed: @zurich on PR #41: checked');
