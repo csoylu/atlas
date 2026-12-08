@@ -115,3 +115,17 @@ describe('inbox view', () => {
     expect(rowTime({ key: 'x', need: need({ card: ask, since: at(17, 9) }) }, now)).toBe('2 d');
   });
 });
+
+describe('a PR waiting for your Accept (#549)', () => {
+  const accept = (number: number) => ({ pr: { number, url: `https://github.com/o/r/pull/${number}` }, workflowId: 'w', runId: 'r', runNumber: 3, review: '@zurich on PR #41: checked', summary: null }) as unknown as NonNullable<InboxNeed['accept']>;
+  it('is its own item next to the task it belongs to, keyed by its PR; says « accept » and the review', () => {
+    const t = card({ id: 'c_t', status: 'review' });
+    const a = need({ card: t, accept: accept(41) });
+    const b = need({ card: t });
+    const box: Inbox = { needsYou: [a, b], updates: [], badge: 2 };
+    expect(itemsOf(box, 'needs').map((i) => i.key)).toEqual(['c_t:pr41', 'c_t']);
+    expect(kindOf({ key: 'c_t:pr41', need: a })).toEqual({ label: 'accept', icon: 'review' });
+    expect(lineOf({ key: 'c_t:pr41', need: a })).toBe('PR #41 reviewed: @zurich on PR #41: checked');
+    expect(lineOf({ key: 'x', need: need({ card: t, accept: { ...accept(7), review: null } }) })).toBe('PR #7 reviewed: waits for your Accept');
+  });
+});

@@ -51,6 +51,10 @@ import {
   stepState,
   nodeClass,
   STATE_LABEL,
+  RUN_LABEL,
+  runLabel,
+  waitLabel,
+  waitSay,
 } from './workflowView.ts';
 
 const trigger: WorkflowNode = { id: 'trigger', kind: 'trigger', x: 40, y: 120, config: { kind: 'time', repeat: 'cron', cron: '0 9 * * 1-5', at: null, timezone: 'Europe/Paris' } };
@@ -364,5 +368,22 @@ describe('verdict steps (#334)', () => {
     expect(nodeMeta(step('r', 'zurich', true, true))).toBe('@zurich · in the task thread · verdict');
     expect(nodeMeta(step('r', null, true, true))).toBe('No agent · in the task thread · verdict');
     expect(nodeMeta(step('r', 'zurich', false, true))).toBe('@zurich · one task');
+  });
+});
+
+describe('what a waiting step waits for (#549)', () => {
+  const run = (steps: Partial<WorkflowRunStep>[]) => ({ state: 'waiting', steps }) as unknown as WorkflowRun;
+  it('« Waiting for you » only when Master moves it; a Wait step says what it waits for; a merge held for Accept says so', () => {
+    expect(STATE_LABEL.waiting).toBe('Waiting');
+    expect(RUN_LABEL.waiting).toBe('Waiting');
+    expect(waitLabel({ waitsFor: 'CI finished on the PR' })).toBe('Waiting');
+    expect(waitSay({ waitsFor: 'CI finished on the PR' })).toBe('Waiting until: CI finished on the PR');
+    expect(waitLabel({ waitsFor: 'you' })).toBe('Waiting for you');
+    expect(waitLabel({ waitsFor: 'accept' })).toBe('Waiting for your Accept');
+    expect(waitSay({ waitsFor: 'accept' })).toBe('Waiting for your Accept');
+    expect(waitLabel(undefined)).toBe('Waiting');
+    expect(runLabel(run([{ state: 'done', endedAt: 'x', waitsFor: null }, { state: 'waiting', endedAt: null, waitsFor: 'CI finished on the PR' }]))).toBe('Waiting');
+    expect(runLabel(run([{ state: 'waiting', endedAt: null, waitsFor: 'accept' }]))).toBe('Waiting for your Accept');
+    expect(runLabel({ state: 'done' } as WorkflowRun)).toBe('Done');
   });
 });

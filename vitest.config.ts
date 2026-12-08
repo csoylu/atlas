@@ -16,6 +16,7 @@ const slow = [
   'packages/engine/test/crash.test.ts',
   'packages/engine/test/projects-crash.test.ts',
   'packages/engine/test/tree-crash.test.ts',
+  'packages/engine/test/review-crash.test.ts',
   'packages/engine/test/screenshot.chrome.test.ts',
   'packages/engine/test/sandbox.isolation.test.ts',
   'packages/voice/**/*.test.ts',
