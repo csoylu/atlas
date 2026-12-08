@@ -3898,7 +3898,7 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 .ct-st .status-icon { display: block; }
 .ct-idle { width: 6px; height: 6px; background: var(--line-2); }
 .ct-t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ct-node[data-state='working'] > .ct-row { color: var(--text); }
+.ct-node:is([data-state='working'], [data-state='asking']) > .ct-row { color: var(--text); }
 .ct-node[data-state='stopped'] > .ct-row .ct-t { color: var(--faint); }
 /* Children sit under their parent's state mark; a grandchild under its parent's. */
 .ct-kids { position: relative; margin-left: var(--ct-in); }
@@ -3913,6 +3913,7 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 .ct-trunk { top: calc(var(--ct-h) / 2); bottom: -1px; border-left-width: 1px; transition: transform var(--t-3) var(--ease); }
 .ct-kids > .ct-node:last-child > .ct-trunk { display: none; }
 .ct-node[data-state='working'] > .ct-br { border-color: color-mix(in srgb, var(--accent-mark) 55%, var(--line-2)); }
+.ct-node[data-state='asking'] > .ct-br { border-color: color-mix(in srgb, var(--st-blocked) 60%, var(--line-2)); }
 .ct-node[data-state='stopped'] > .ct-br { border-style: dashed; }
 /* spawn: the branch grows out of the parent, then the row slides out along it */
 .ct-node.ct-spawn > .ct-br { transform: scaleY(0); }
@@ -3943,15 +3944,18 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 .kid .k-t { flex: 0 1 auto; min-width: 0; color: var(--text); font-weight: var(--fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kid .k-st { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .kid .k-st b { font-weight: var(--fw-medium); }
+.kid[data-state='asking'] .k-st b { color: var(--bk-ink); }
 .kid[data-state='done'] .k-st b { color: var(--pos-ink); }
 .kid[data-state='failed'] .k-st b { color: var(--neg-ink); }
 .kid[data-state='stopped'] .k-st b { color: var(--warn-ink); }
 .kid[data-state='working'] { box-shadow: inset 2px 0 0 var(--accent-mark); background: linear-gradient(90deg, var(--accent-soft), transparent 70%); border-color: color-mix(in srgb, var(--accent-mark) 35%, var(--line)); }
 :root[data-theme='light'] .kid[data-state='working'] { box-shadow: inset 3px 0 0 var(--text); background: color-mix(in srgb, var(--raised) 70%, transparent); border-color: var(--line-2); }
+/* asking (#544): it asked Master and waits for the answer: the red of a blocked task */
+.kid[data-state='asking'] { --kc: var(--st-blocked); box-shadow: inset 2px 0 0 var(--st-blocked); border-color: color-mix(in srgb, var(--st-blocked) 45%, var(--line)); }
 .kid[data-state='done'] { --kc: var(--st-green); box-shadow: inset 2px 0 0 var(--st-green); }
 .kid[data-state='failed'] { --kc: var(--st-failed); box-shadow: inset 2px 0 0 var(--st-failed); border-color: color-mix(in srgb, var(--st-failed) 40%, var(--line)); }
 .kid[data-state='stopped'] { --kc: var(--warn-ink); box-shadow: inset 2px 0 0 var(--warn-ink); }
-:root[data-theme='light'] .kid:is([data-state='done'], [data-state='failed'], [data-state='stopped']) { box-shadow: inset 3px 0 0 var(--kc); }
+:root[data-theme='light'] .kid:is([data-state='asking'], [data-state='done'], [data-state='failed'], [data-state='stopped']) { box-shadow: inset 3px 0 0 var(--kc); }
 .kid.k-glow { background: color-mix(in srgb, var(--st-green) 18%, transparent); border-color: var(--st-green); }
 .kid.k-hit { animation: x-flash calc(var(--t-loop) / 2) var(--ease); }
 /* line 2: what the child does now, or its last message up */
@@ -3967,6 +3971,12 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 .k-sub .k-sub-t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; }
 .k-sub .k-sub-t:hover { color: var(--text); text-decoration: underline; }
 .k-sub.k-spawn { opacity: 0; transform: translateX(-8px); }
+/* A question that reaches Master (#544): the situation, its artifact, options as buttons (recommended first), one tap */
+.k-ask { padding: 2px 11px 12px 36px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.k-ask p { margin: 0; color: var(--text); line-height: var(--lh-normal); white-space: pre-wrap; overflow-wrap: anywhere; }
+.k-ask .artifact { margin: 0; max-width: 420px; }
+.k-said { display: flex; gap: 8px; align-items: center; color: var(--muted); padding: 0 11px 10px 36px; }
+.k-said b { color: var(--text); font-weight: var(--fw-medium); }
 .k-opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .k-opts .k-open { margin-left: auto; font-size: var(--fs-small); color: var(--muted); background: none; border: 0; padding: 0; }
 .k-opts .k-open:hover { color: var(--text); text-decoration: underline; }
@@ -3975,6 +3985,13 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 .k-res-text { color: var(--text); line-height: var(--lh-normal); min-width: 0; }
 .k-res-text > .text > :first-child { margin-top: 0; }
 .k-res-text > .text > :last-child { margin-bottom: 0; }
+/* The proof under a result (#544): each PR with CI and QA, its size, the tests */
+.k-proof { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; min-width: 0; }
+.k-proof li { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); line-height: var(--lh-normal); }
+.k-proof li > .k-pk { flex: none; width: 64px; font-size: var(--fs-small); color: var(--faint); }
+.k-proof code { font: var(--fw-regular) var(--fs-small) var(--mono); color: var(--text); }
+.k-proof .pr-pill, .k-proof .badge { flex: none; }
+.k-proof .k-pt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k-reply { display: flex; flex-direction: column; gap: 8px; }
 .k-reply textarea { width: 100%; resize: vertical; font: inherit; font-size: var(--fs-base); line-height: var(--lh-normal); padding: 8px 10px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); border-radius: 0; }
 .k-fail { padding: 0 11px 10px 36px; display: flex; gap: 10px; align-items: center; color: var(--neg-ink); }
@@ -3994,7 +4011,9 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 .crumb button.crumb-link:hover { text-decoration: underline; }
 .k-parent { background: none; border: 0; padding: 0; font: inherit; color: var(--text); font-weight: var(--fw-medium); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k-parent:hover { text-decoration: underline; }
-.narrow .k-now, .narrow .k-sub, .narrow .k-res, .narrow .k-fail { padding-left: 11px; }
+.narrow .k-now, .narrow .k-sub, .narrow .k-ask, .narrow .k-res, .narrow .k-said, .narrow .k-fail { padding-left: 11px; }
+.narrow .k-proof li > .k-pk { width: auto; }
+.narrow .k-proof li { flex-wrap: wrap; row-gap: 2px; }
 .narrow .k-opts .btn { flex: 1 1 auto; height: 40px; }
 .narrow .k-opts .k-open { margin-left: 0; }
 .narrow .k-dock { padding: 6px 12px 0; }

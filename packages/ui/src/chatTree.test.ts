@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Card, ChildChat, Message } from '@atlas/shared';
-import { activeBelow, forest, lineage, parseTreeNote, spawnedIn, stateOf, stoppedBelow, treeNotes, treeState } from './chatTree.ts';
+import { activeBelow, forest, lineage, parseTreeNote, spawnedIn, stateOf, STATE_WORD, stoppedBelow, treeNotes, treeState } from './chatTree.ts';
 
 const chat = (id: string, over: Partial<Card> = {}): Card =>
   ({ id, title: id, parentChat: null, working: false, createdAt: '2026-12-08T10:00:00Z', updatedAt: '2026-12-08T10:00:00Z', ...over }) as Card;
@@ -84,8 +84,10 @@ describe('the tree', () => {
     expect(lineage(cs, 'r1')).toEqual([]);
   });
 
-  it('reads « waiting » as queued, never as « waits for you »', () => {
+  it('reads « waiting » as queued, « asking » as waits for you', () => {
     expect(treeState('waiting')).toBe('queued');
+    expect(treeState('asking')).toBe('asking');
+    expect(STATE_WORD.asking).toBe('waits for you');
     expect(stateOf(chat('a', { working: true, parentChat: 'p' }), kid('a', 'done'))).toBe('working');
     expect(stateOf(chat('a', { parentChat: 'p' }), kid('a', 'stopped'))).toBe('stopped');
     expect(stateOf(chat('a'), undefined)).toBe('idle');

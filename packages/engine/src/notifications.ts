@@ -1,5 +1,6 @@
 import type { Inbox, InboxNeed, Notification, NotificationKind, NotificationLink } from '@atlas/shared';
 import type { Db } from './store/db.ts';
+import { openAsks } from './asks.ts';
 import type { Bus } from './events.ts';
 import { NotFoundError, type Kanban } from './kanban.ts';
 
@@ -71,7 +72,7 @@ export class Notifications {
   }
 
   /**
-   * « Needs you »: board cards blocked (except transient: those retry by themselves) (not in review: that waits for QA, #189), from their live
+   * « Needs you »: sub-agent chats' open questions (#544), and board cards blocked (except transient: those retry by themselves) (not in review: that waits for QA, #189), from their live
    * state. « Updates »: rows not archived, newest first, without the card.blocked / card.review ones.
    */
   inbox(): Inbox {
@@ -96,6 +97,14 @@ export class Notifications {
           summary: null,
         };
       })
+      .concat(
+        // A sub-agent chat's open question (#544): its row (ask_user) gives the unread mark.
+        openAsks(this.db).map(({ chatId, ask }) => {
+          const row = latest.get(chatId) as Row | undefined;
+          const own = row && row.kind === 'card.blocked' && row.at >= ask.at ? row : undefined;
+          return { card: this.kanban.get(chatId), since: ask.at, failed: false, notificationId: own?.id ?? null, unread: !!own && !own.read_at, summary: null, ask };
+        }),
+      )
       .sort((a, b) => b.since.localeCompare(a.since));
     const updates = (
       this.db.prepare(`${ROW_SELECT} WHERE n.archived_at IS NULL AND n.kind NOT IN ${LIVE} AND (c.project_id IS NULL OR c.project_id IN (SELECT id FROM projects WHERE status = 'active')) ORDER BY n.id DESC LIMIT ?`).all(UPDATES_SHOWN) as Row[]

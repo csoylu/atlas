@@ -36,6 +36,8 @@ export class Prompts {
       '- End your turn with your result as a short summary: what you did, the proof (PR link and CI, a screenshot, test',
       "  output), what is left open. That final message goes up to the parent chat and wakes it: don't call a tool for it.",
       '- A question or a report mid-way: message_parent; its answer comes back here as a new message.',
+      "- A decision only the user can make: ask_user (options, recommended first), then end your turn; the answer wakes you.",
+      '- Your pull request(s): pr_link once pushed. The user accepts (merges) from your result card once CI and QA passed.',
       ...(link.depth < MAX_DEPTH ? ['- agent_run starts a sub-agent of your own (one more level at most).'] : ['- You are at the depth limit: you start no sub-agent.']),
     ];
   }

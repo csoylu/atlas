@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { Card, ChildChat } from '@atlas/shared';
+import { acceptRefusal, KIND_WORD, type Card, type CardPr, type ChildChat, type DocKind } from '@atlas/shared';
 import { api } from './api.ts';
 import { StatusIcon } from './StatusIcon.tsx';
 import { ChatRow } from './ChatRow.tsx';
 import { activeBelow, chatsWord, STATE_WORD, stateOf, stoppedBelow, treeState, type TreeNode, type TreeNote, type TreeState } from './chatTree.ts';
 import { reducedMotion, useTree, type TreeStore } from './treeStore.ts';
+import { prSize, proofPill, readAgo } from './prView.ts';
+import { KindIcon } from './Viewer.tsx';
 
 /**
  * The chat tree's views (#543, paris's #541 mockup): the sidebar's tree of a project's chats, a parent chat's live child
@@ -35,6 +37,14 @@ export function TreeMark({ state }: { state: TreeState }) {
       <svg className="status-icon done-green" width={14} height={14} viewBox="0 0 14 14" role="img" aria-label="done">
         <circle cx="7" cy="7" r="6.3" fill="var(--st-green)" />
         <path d="m4.4 7.1 1.8 1.8 3.4-3.6" fill="none" stroke="var(--panel)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  if (state === 'asking')
+    return (
+      <svg className="status-icon blocked" width={14} height={14} viewBox="0 0 14 14" role="img" aria-label="waits for you">
+        <circle cx="7" cy="7" r="6.3" fill="var(--st-blocked)" />
+        <path d="M7 4v3.6" stroke="var(--panel)" strokeWidth="1.6" strokeLinecap="round" />
+        <circle cx="7" cy="9.9" r=".9" fill="var(--panel)" />
       </svg>
     );
   if (state === 'failed') return <StatusIcon status="failed" />;
@@ -103,7 +113,7 @@ export function ChatTreeList({ nodes, label, children, ...row }: TreeRowProps & 
         const node = root?.querySelector<HTMLElement>(`.ct-node[data-id="${e.chatId}"]`);
         if (!root || !node) return;
         const parent = node.parentElement?.closest('.ct-node');
-        if (e.kind === 'message') void spark(root, node, false).then(() => (hit(parent, 'ct-hit'), hit(node, 'ct-hit')));
+        if (e.kind === 'message' || e.kind === 'asked') void spark(root, node, false).then(() => (hit(parent, 'ct-hit'), hit(node, 'ct-hit')));
         else if (e.kind === 'finished' && e.state === 'failed') {
           node.classList.add('ct-bad');
           setTimeout(() => node.classList.remove('ct-bad'), LOOP / 2);
@@ -234,7 +244,7 @@ export interface KidNotes {
 }
 
 /** The sub-chats a turn started, one live card each (built on the steps row). */
-export function KidList({ chatId, ids, notes, renderText, onError }: { chatId: string; ids: string[]; notes: KidNotes; renderText(t: string): ReactNode; onError(e: unknown): void }) {
+export function KidList({ chatId, ids, notes, renderText, onError, onOpenDoc }: { chatId: string; ids: string[]; notes: KidNotes; renderText(t: string): ReactNode; onError(e: unknown): void; onOpenDoc?(ref: DocOpen): void }) {
   const store = useTree();
   const kids = store?.kidsOf(chatId) ?? [];
   const shown = ids.map((id) => kids.find((k) => k.chatId === id)).filter((k): k is ChildChat => !!k);
@@ -242,13 +252,21 @@ export function KidList({ chatId, ids, notes, renderText, onError }: { chatId: s
   return (
     <div className="k-list" role="list" aria-label="Sub-chats">
       {shown.map((k) => (
-        <KidCard key={k.chatId} kid={k} notes={notes} renderText={renderText} onError={onError} />
+        <KidCard key={k.chatId} kid={k} notes={notes} renderText={renderText} onError={onError} onOpenDoc={onOpenDoc} />
       ))}
     </div>
   );
 }
 
-function KidCard({ kid, notes, renderText, onError, folded }: { kid: ChildChat; notes?: KidNotes; renderText?(t: string): ReactNode; onError(e: unknown): void; folded?: boolean }) {
+/** An artifact to open in the panel (the chat's MessageRef). */
+export interface DocOpen {
+  docId: string;
+  version: number;
+  section: string | null;
+  label: string;
+}
+
+function KidCard({ kid, notes, renderText, onError, folded, onOpenDoc }: { kid: ChildChat; notes?: KidNotes; renderText?(t: string): ReactNode; onError(e: unknown): void; folded?: boolean; onOpenDoc?(ref: DocOpen): void }) {
   const store = useTree();
   const state = useStagger(treeState(kid.state), kid.depth);
   const ref = useRef<HTMLDivElement>(null);
@@ -266,7 +284,8 @@ function KidCard({ kid, notes, renderText, onError, folded }: { kid: ChildChat; 
         setUpOn(true);
         clearTimeout(t);
         t = setTimeout(() => setUpOn(false), LOOP * 2.2);
-      } else if (e.chatId === kid.chatId && e.kind === 'finished' && e.state !== 'failed') {
+      } else if (e.chatId === kid.chatId && e.kind === 'asked') hit(el, 'k-hit');
+      else if (e.chatId === kid.chatId && e.kind === 'finished' && e.state !== 'failed') {
         el.classList.add('k-glow');
         setTimeout(() => el.classList.remove('k-glow'), LOOP);
       } else if (e.parentId === kid.chatId) hit(el, 'k-hit'); // a grandchild wrote up or finished: its line is on this card
@@ -286,6 +305,24 @@ function KidCard({ kid, notes, renderText, onError, folded }: { kid: ChildChat; 
       () => setReply(null),
       (e: unknown) => onError(e),
     );
+  // One tap answers the question (#544): the option is Master's message in the child, which wakes it. « You answered X »
+  // shows at once and stays while it carries on.
+  const [tapped, setTapped] = useState<string | null>(null);
+  const answer = (text: string) => {
+    setTapped(text);
+    return api.postMessage(kid.chatId, text).then(
+      () => setReply(null),
+      (e: unknown) => (setTapped(null), onError(e)),
+    );
+  };
+  const ask = kid.ask;
+  const asking = state === 'asking' && !tapped;
+  const said = tapped ?? (ask?.answer && (state === 'working' || state === 'queued') ? ask.answer : null);
+  useEffect(() => {
+    if (tapped && state !== 'asking') setTapped(null);
+  }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openPrs = kid.prs.filter((p) => p.state === 'open');
+  const meta = state === 'done' && kid.prs.length ? kid.prs.map((p) => `PR ${p.number}`).join(' · ') : '';
   return (
     <div className="chat-row steps kid" data-kid={kid.chatId} data-state={state} role="listitem" ref={ref}>
       <div
@@ -311,12 +348,67 @@ function KidCard({ kid, notes, renderText, onError, folded }: { kid: ChildChat; 
         <span className="k-st">
           · <b>{state === 'stopped' ? 'stopped by you' : STATE_WORD[state]}</b>
         </span>
+        {meta && <span className="chat-row-meta">{meta}</span>}
         <span className="chat-row-chev" aria-hidden="true">
           ›
         </span>
       </div>
+      {!folded && said && (state !== 'asking' || tapped) && (
+        <div className="k-said">
+          You answered <b>{said}</b>
+        </div>
+      )}
       {!folded && (
         <>
+          {asking && ask && (
+            <div className="k-ask">
+              <p>{ask.question}</p>
+              {ask.artifact && (
+                <button
+                  type="button"
+                  className="artifact"
+                  title={`Open v${ask.artifact.version}`}
+                  onClick={() => onOpenDoc?.({ docId: ask.artifact!.docId, version: ask.artifact!.version, section: null, label: ask.artifact!.title })}
+                >
+                  <span className={'art-icon ' + ask.artifact.kind} aria-hidden="true">
+                    <KindIcon kind={ask.artifact.kind as DocKind} />
+                  </span>
+                  <span className="art-text">
+                    <span className="art-title">{ask.artifact.title}</span>
+                    <span className="art-meta">
+                      {KIND_WORD[ask.artifact.kind as DocKind] ?? ask.artifact.kind} · v{ask.artifact.version}
+                    </span>
+                  </span>
+                  <span className="art-open">Open</span>
+                </button>
+              )}
+              {reply === null ? (
+                <div className="k-opts">
+                  {ask.options.map((o, i) => (
+                    <button
+                      type="button"
+                      key={o}
+                      className={'btn small' + (i === 0 ? ' primary' : '')}
+                      title={i === 0 ? 'Recommended' : undefined}
+                      onClick={() => (o.endsWith('…') ? setReply('') : void answer(o))}
+                    >
+                      {o}
+                    </button>
+                  ))}
+                  <button type="button" className="k-open" onClick={() => open(kid.chatId)}>
+                    Open the chat ›
+                  </button>
+                </div>
+              ) : (
+                <ReplyBox value={reply} onChange={setReply} onSend={answer} onCancel={() => setReply(null)} />
+              )}
+            </div>
+          )}
+          {state === 'asking' && !ask && (
+            <div className="k-now">
+              <span className="k-txt">{kid.reason ?? 'waits for your answer'}</span>
+            </div>
+          )}
           {state === 'working' && upOn && up ? (
             <div className="k-now">
               <span className="k-up" aria-hidden="true">
@@ -338,8 +430,10 @@ function KidCard({ kid, notes, renderText, onError, folded }: { kid: ChildChat; 
           {state === 'done' && result?.kind === 'result' && (
             <div className="k-res">
               <div className="k-res-text">{renderText ? renderText(result.text) : result.text}</div>
+              {kid.prs.length > 0 && <Proof kid={kid} />}
               {reply === null ? (
                 <div className="k-opts">
+                  {openPrs.length > 0 && <AcceptButton kid={kid} prs={openPrs} onError={onError} />}
                   <button type="button" className="btn small" onClick={() => setReply('')}>
                     Send back…
                   </button>
@@ -371,6 +465,77 @@ function KidCard({ kid, notes, renderText, onError, folded }: { kid: ChildChat; 
         </>
       )}
     </div>
+  );
+}
+
+/** The proof under a result (#544): each PR with CI and QA, its size, and the tests the chat said it ran. */
+function Proof({ kid }: { kid: ChildChat }) {
+  return (
+    <ul className="k-proof">
+      {kid.prs.map((pr) => {
+        const pill = proofPill(pr);
+        const size = prSize(pr);
+        return (
+          <li key={pr.url}>
+            <span className="k-pk">PR</span>
+            <a className={'pr-pill ' + pill.tone} href={pr.url} target="_blank" rel="noreferrer" title={`${pr.repo} · ${readAgo(pr)}`}>
+              {pill.text}
+            </a>
+            {size && <span className="k-pt">{size}</span>}
+          </li>
+        );
+      })}
+      {kid.prs
+        .filter((pr) => pr.tests)
+        .map((pr) => {
+          const [head, ...rest] = pr.tests!.split(' · ');
+          const tone = /fail|error|✗/i.test(head!) ? 'bad' : /pass|ok|✓|green/i.test(head!) ? 'ok' : '';
+          return (
+            <li key={'t' + pr.url}>
+              <span className="k-pk">Tests</span>
+              <span className={'badge' + (tone ? ' ' + tone : '')}>{head}</span>
+              {rest.length > 0 && (
+                <span className="k-pt">
+                  <code>{rest.join(' · ')}</code>
+                </span>
+              )}
+            </li>
+          );
+        })}
+    </ul>
+  );
+}
+
+/**
+ * Accept (#544, Master's alone): merges the chat's open PRs, each at the head shown, once CI is green and QA passed
+ * (qa/validated). Greyed with the reason until then; the engine checks the same gate again against GitHub.
+ */
+function AcceptButton({ kid, prs, onError }: { kid: ChildChat; prs: CardPr[]; onError(e: unknown): void }) {
+  const store = useTree();
+  const [busy, setBusy] = useState(false);
+  const refusal = prs.map(acceptRefusal).find((r) => r !== null) ?? null;
+  const accept = async () => {
+    setBusy(true);
+    try {
+      for (const pr of prs) await api.accept(kid.chatId, pr.number, pr.headSha!);
+    } catch (e) {
+      onError(e);
+    } finally {
+      setBusy(false);
+      store?.touched(kid.chatId, 0);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="btn small primary"
+      disabled={!!refusal || busy}
+      aria-disabled={!!refusal || busy}
+      title={refusal ? `${refusal}: Accept merges once CI and QA passed` : `Merge ${prs.map((p) => `PR #${p.number}`).join(', ')} into ${prs[0]!.base ?? 'main'}`}
+      onClick={() => void accept()}
+    >
+      {busy ? 'Merging…' : 'Accept'}
+    </button>
   );
 }
 

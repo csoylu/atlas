@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Card, Inbox, InboxNeed, Notification } from '@atlas/shared';
-import { dayLabel, groupsOf, rowTime, inboxKey, taskEntry, taskKey, itemsOf, kindOf, lineOf, parseTab, refOf, shortAgo, shownItem, step, systemTitle, toRead, unreadOf } from './inboxView.ts';
+import { dayLabel, groupsOf, rowTime, inboxKey, taskEntry, taskKey, itemsOf, kindOf, lineOf, needBlock, parseTab, refOf, shortAgo, shownItem, step, systemTitle, toRead, unreadOf } from './inboxView.ts';
 
 const card = (p: Partial<Card>): Card =>
   ({ id: 'c', number: 1, title: 't', body: '', status: 'blocked', assignee: 'scout', priority: 0, board: 'main', parents: [], block: null, waiting: null, ...p }) as Card;
@@ -65,6 +65,12 @@ describe('inbox view', () => {
     expect(kindOf({ key: 'y', update: { ...s!.update!, kind: 'card.stalled' } }).label).toBe('stuck');
     expect(lineOf(a!)).toBe('Paid feed or CoinGecko?');
     expect(lineOf(r!)).toBe('2 400 words');
+    // A sub-agent chat's question (#544): asked, its question as the line, its options as the answers.
+    const kidAsk = need({ card: card({ id: 'c_kid', number: 0 }), ask: { id: 1, question: 'Build it as shown?\nmore', options: ['OK, build it', 'Changes…'], artifact: null, at: 'x', answer: null, answeredAt: null } });
+    expect(kindOf({ key: 'k', need: kidAsk })).toEqual({ label: 'asked', icon: 'blocked' });
+    expect(lineOf({ key: 'k', need: kidAsk })).toBe('Build it as shown?');
+    expect(needBlock(kidAsk)).toEqual({ kind: 'needs_input', reason: 'Build it as shown?\nmore', options: ['OK, build it', 'Changes…'] });
+    expect(needBlock(need({ card: ask }))).toMatchObject({ options: ['Paid feed', 'CoinGecko'] });
     expect([a, r, d, s].map((i) => unreadOf(i!))).toEqual([true, false, true, false]);
     expect([a, r, d, s].map((i) => toRead(i!))).toEqual([1, null, 5, null]);
     expect(refOf(a!, new Map())).toBe('#39');

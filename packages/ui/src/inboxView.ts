@@ -70,10 +70,20 @@ export function inboxKey(
   return null;
 }
 
+/**
+ * What a need asks: a task's block, or a sub-agent chat's question (#544, ask_user) read as one (its options as the
+ * one-tap answers). null: neither (a review).
+ */
+export function needBlock(need: InboxNeed): { kind: string; reason: string; options: string[] } | null {
+  if (need.ask) return { kind: 'needs_input', reason: need.ask.question, options: need.ask.options };
+  return need.card.block ?? null;
+}
+
 /** The word on an item's first line and its status icon. */
 export function kindOf(item: InboxItem): { label: string; icon: IconStatus } {
   if (item.need) {
     const { card, failed } = item.need;
+    if (item.need.ask) return { label: 'asked', icon: 'blocked' };
     if (card.status === 'review') return { label: 'review', icon: 'review' };
     if (failed) return { label: 'failed', icon: 'failed' };
     if (card.block?.reason.startsWith('Stopped by you')) return { label: 'stopped', icon: 'blocked' };
@@ -103,7 +113,9 @@ export function kindOf(item: InboxItem): { label: string; icon: IconStatus } {
 /** The item's third line: the first line of the question, summary, error or body (markdown marks removed). */
 export function lineOf(item: InboxItem): string {
   const text = item.need
-    ? item.need.card.status === 'review'
+    ? item.need.ask
+      ? item.need.ask.question
+      : item.need.card.status === 'review'
       ? (item.need.summary ?? 'Ready for your review')
       : (item.need.card.block?.reason ?? '')
     : item.update.body;

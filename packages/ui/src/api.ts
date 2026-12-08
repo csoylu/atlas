@@ -307,6 +307,8 @@ export const api = {
   turnOnTriage: (projectId: string) => call<Workflow>('POST', `/projects/${projectId}/triage-workflow`),
   /** « Validate by hand » (#263): Master validates and merges the task's PR at `sha`, same gate as the terminal. */
   validateByHand: (cardId: string, sha: string) => call<{ result: string[]; card: Card }>('POST', `/cards/${cardId}/validate`, { sha }),
+  /** Accept on a sub-agent chat's result card (#544): merge its PR at `sha` (the head shown), once CI and QA passed. */
+  accept: (chatId: string, number: number, sha: string) => call<{ merged: string; card: Card }>('POST', `/cards/${chatId}/accept`, { number, sha }),
   approveWorkflow: (id: string, revision: number) => call<Workflow>('POST', `/workflows/${id}/approve`, { revision }),
   rejectWorkflow: (id: string) => call<Workflow>('POST', `/workflows/${id}/reject`),
   tryCondition: (id: string, t: TryCondition) => call<ConditionTryResult>('POST', `/workflows/${id}/try-condition`, t),

@@ -1280,3 +1280,15 @@ agents and tasks; the tree UI is a separate task.
   the project limit, stopping and archiving the tree, Master in a child, the worktree, restart) and the slow
   `test/tree-crash.test.ts` (SIGKILLs at random instants of spawn, child runs and delivery: no twin, one result per
   run, nothing left owed).
+- **Master in the tree (#544, phase 1b, migration 0083):** two more tools, in a child only.
+  - `ask_user({ question, options, artifact? })` stores the question (`chat_asks`: options recommended first, an optional
+    artifact) and ends the child's turn: the run sends no result up, the child is `asking` (« waits for you », red; not
+    `waiting`, which is queued) and a `chat.tree` `asked` event lights its card. The question is on the child's card in
+    the parent (one tap per option; an option ending in « … » opens a reply) and in Inbox → Needs you
+    (`InboxNeed.ask`). Master's next message in the child is the answer, written in that message's transaction; it
+    wakes the child, which carries on.
+  - `pr_link({ prs, tests? })` links the child's PRs (`card_prs`, like a task's, the project's repo only), read from
+    GitHub by `Prs` (CI, QA, size): `ChildChat.prs`, the proof on its result card.
+  - **Accept** (`POST /api/cards/:id/accept { number, sha }`, Master's UI only: no tool reaches it) merges a child's PR
+    at the head Master saw, only once CI is green and QA passed (`acceptRefusal`, re-read from GitHub first).
+    « Send back… » is a message to the child. Tests: `chatAsk.test.ts`.

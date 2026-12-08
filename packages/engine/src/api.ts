@@ -24,6 +24,7 @@ import type { WorkspaceFiles } from './workspaceFiles.ts';
 import type { Children } from './children.ts';
 import type { Projects } from './projects.ts';
 import type { ReviewFlow } from './reviewFlow.ts';
+import type { Prs } from './prs.ts';
 import type { TriageFlow } from './triageFlow.ts';
 import { ClientEvent, PaneSees, servedFile, textPage, withPaneHelper } from '@atlas/shared';
 import type { NotifierStatus, SandboxStatus } from '@atlas/shared';
@@ -116,6 +117,8 @@ export function createApi(deps: {
   projects: Projects;
   /** The chat tree (#542). */
   children: Children;
+  /** Linked PRs (#189); Accept on a sub-agent chat's result card merges through it (#544). */
+  prs: Prs;
   /** The default Review workflow of each project (#263). */
   reviewFlow: ReviewFlow;
   triageFlow: TriageFlow;
@@ -517,6 +520,19 @@ export function createApi(deps: {
     const id = kanban.resolve(req.params.id);
     projects.assertActive(kanban.get(id).projectId, 'its tasks');
     res.json({ result: await reviewFlow.validateByHand(id, sha), card: kanban.get(id) });
+  });
+  /**
+   * Accept on a sub-agent chat's result card (#544, Master only: no agent tool reaches it): merge its PR `number` at
+   * `sha`, the head Master saw, only once CI is green and qa/validated passed on it (Prs.accept).
+   */
+  app.post('/api/cards/:id/accept', async (req, res) => {
+    const sha = typeof req.body?.sha === 'string' ? req.body.sha : '';
+    if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new InvalidError('sha: the head commit of the PR you looked at');
+    const number = req.body?.number;
+    if (!Number.isInteger(number) || number < 1) throw new InvalidError('number: the pull request to merge');
+    const id = kanban.resolve(req.params.id);
+    projects.assertActive(kanban.get(id).projectId, 'its chats');
+    res.json(await deps.prs.accept(id, number as number, sha));
   });
   app.post('/api/cards/:id/retry', async (req, res) => {
     projects.assertActive(kanban.get(req.params.id).projectId, 'its tasks');

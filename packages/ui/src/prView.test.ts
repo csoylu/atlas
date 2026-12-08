@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { CardPr } from '@atlas/shared';
-import { prBits, prPill, prUnreadable, readAgo, tilePrs } from './prView.ts';
+import { prBits, prPill, prSize, proofPill, prUnreadable, readAgo, tilePrs } from './prView.ts';
 
 const pr = (over: Partial<CardPr> = {}): CardPr => ({
   repo: 'csoylu/atlas', number: 41, url: 'https://github.com/csoylu/atlas/pull/41', branch: 'feat/170-x', base: 'main', headSha: 'aaaaaaa1111',
-  state: 'open', mergeSha: null, mergeable: true, ci: 'pending', ciFailed: null, qa: null, qaDescription: null, checkedAt: '2026-11-18T10:00:00Z', error: null, errorSince: null, reviewedSha: null,
+  state: 'open', mergeSha: null, mergeable: true, ci: 'pending', ciFailed: null, qa: null, qaDescription: null, checkedAt: '2026-11-18T10:00:00Z', error: null, errorSince: null, reviewedSha: null, additions: null, deletions: null, files: null, tests: null,
   ...over,
 });
 
@@ -36,5 +36,23 @@ describe('pull requests on tasks (#189)', () => {
     expect(readAgo(pr(), Date.parse('2026-11-18T10:00:40Z'))).toBe('read 40 s ago');
     expect(readAgo(pr({ checkedAt: null }))).toBe('reading…');
     expect(readAgo(pr({ error: 'x' }))).toMatch(/^last read \d\d:\d\d$/);
+  });
+});
+
+describe('a sub-agent chat’s PR on its result card (#544)', () => {
+  it('says CI and QA both, in the tone of the worst', () => {
+    expect(proofPill(pr({ ci: 'success', qa: 'success' }))).toEqual({ text: 'PR #41 · ✓ CI · ✓ QA', tone: 'ok' });
+    expect(proofPill(pr({ ci: 'success' }))).toEqual({ text: 'PR #41 · ✓ CI · ○ QA', tone: 'wait' });
+    expect(proofPill(pr({ ci: 'pending' }))).toEqual({ text: 'PR #41 · ○ CI running · ○ QA', tone: 'wait' });
+    expect(proofPill(pr({ ci: 'success', qa: 'failure' }))).toEqual({ text: 'PR #41 · ✓ CI · ✗ QA', tone: 'bad' });
+    expect(proofPill(pr({ ci: 'success', mergeable: false }))).toEqual({ text: 'PR #41 · ✓ CI · ✗ conflicts · ○ QA', tone: 'bad' });
+    expect(proofPill(pr({ state: 'merged' }))).toEqual({ text: 'PR #41 · merged', tone: 'ok' });
+    expect(proofPill(pr({ error: 'gh: 502' }))).toMatchObject({ tone: 'warn' });
+    expect(proofPill(pr({ checkedAt: null }))).toEqual({ text: 'PR #41 · reading…', tone: 'wait' });
+  });
+  it('says its size once read', () => {
+    expect(prSize(pr())).toBe('');
+    expect(prSize(pr({ additions: 94, deletions: 9, files: 5 }))).toBe('+94 −9 · 5 files');
+    expect(prSize(pr({ additions: 1, deletions: 0, files: 1 }))).toBe('+1 −0 · 1 file');
   });
 });

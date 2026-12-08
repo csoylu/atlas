@@ -64,6 +64,10 @@ const pr = (over: Partial<CardPr> = {}): CardPr => ({
   error: null,
   errorSince: null,
   reviewedSha: null,
+  additions: null,
+  deletions: null,
+  files: null,
+  tests: null,
   ...over,
 });
 const facts = (c: Partial<Card>, f: Partial<StallFacts> = {}): StallFacts => ({
