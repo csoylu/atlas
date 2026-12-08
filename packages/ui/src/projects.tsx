@@ -168,8 +168,8 @@ export function ProjectFilterButton(props: {
       )}
       <div className="pop-sep" />
       {row('archived', <span>Archived</span>)}
-      <button type="button" className="pop-row" onClick={() => ((location.hash = '#/settings/projects'), setOpen(false))}>
-        Manage projects…
+      <button type="button" className="pop-row" onClick={() => ((location.hash = '#/project/new'), setOpen(false))}>
+        New project…
       </button>
     </Menu>
   );

@@ -610,7 +610,12 @@ const BROWSER_RECENT = [
 
 // Memory has its own screens below (fixtures, edit, deep links).
 const PJ2 = 'uicheck-datinel'; // the fixture project's id (#217)
-const SETTINGS = ['projects', 'agents', 'agents/atlas', 'board', 'subscriptions', 'api-keys', 'local', 'model-list', 'usage', 'profile', 'appearance', 'voice', 'about'];
+const PJ3 = 'uicheck-houses'; // a fixture project without a repo (#559): one shared folder, two files, a granted secret
+const PJ3_FILES = [
+  { path: 'quotes/builder-quote-house-2-with-a-very-long-file-name-for-the-overflow-check.pdf', size: 482_113, modifiedAt: '2026-12-07T10:00:00.000Z' },
+  { path: 'plan.md', size: 1_240, modifiedAt: '2026-12-06T10:00:00.000Z' },
+];
+const SETTINGS = ['agents', 'agents/atlas', 'board', 'subscriptions', 'api-keys', 'local', 'model-list', 'usage', 'profile', 'appearance', 'voice', 'about'];
 // Settings → Secrets (#209): every row kind (granted to some, to all, to none, made by an agent, waiting for a value,
 // model keys) on the desktop keychain, then the same list on a locked server (the sidebar badge, the unlock panel).
 const secretRow = (name, o) => ({ name, description: '', kind: 'agent', grant: 'none', agents: [], project: null, hasValue: true, createdBy: 'user', createdCard: null, createdAt: secAgo(86400 * 6), updatedAt: secAgo(86400 * 6), updatedBy: 'user', lastUsedAt: null, lastUsedBy: null, waitingCard: null, ...o });
@@ -778,9 +783,10 @@ const SCREENS = [
   // Workflows (#171): the list (fixtures on top of the real ones), the canvas in Edit with a step selected, the canvas in
   // Runs with the waiting run; on a phone the canvas screens show the steps as a list.
   // Projects (#217): with a single project nothing changes elsewhere; these screens add a second one (fixture).
-  { name: 'projects-2', hash: '#/settings/projects', ready: '.pj-row', projects2: true, keys: ['.pj-row .model-title b', '.pj-cl', '.pj-err', '.settings-nav a'] },
-  { name: 'project-page', hash: `#/settings/projects/${PJ2}`, ready: '.pj-mem', projects2: true, keys: ['.pj-mem b', '.set-sec-title', '.set-label', '.crumb-link'] },
-  { name: 'project-new', hash: '#/settings/projects/new', ready: '.pj-form', projects2: true, keys: ['.pj-form .field', '.pj-check', '.pj-form .actions button'] },
+  // A project's page (#559): with a repo (Datinel, its clones cloning and failed below) and without one (Houses).
+  { name: 'project-page', hash: `#/project/${PJ2}`, ready: '.proj-page .pp-found', projects2: true, keys: ['.set-sec-title', '.set-label', '.pp-found', '.pj-cl', '.pj-err', '.side-proj-name'] },
+  { name: 'project-norepo', hash: `#/project/${PJ3}`, ready: '.proj-page .pp-list', projects2: true, keys: ['.set-sec-title', '.set-label', '.pp-list .pp-li-t', '.crumb-sub'] },
+  { name: 'project-new', hash: '#/project/new', ready: '.pj-form', projects2: true, keys: ['.pj-form .field', '.pj-check', '.pj-form .actions button'] },
   { name: 'board-2', hash: '#/board', ready: '.board', projects2: true, then: { js: `document.querySelector('.proj-btn').click();`, ready: '.proj-menu .pop-row' }, keys: ['.proj-btn', '.proj-menu .pop-row', '.proj-tag', '.side-group'] },
   { name: 'new-task-2', hash: '#/board', ready: '.board', projects2: true, then: { js: `document.querySelector('button[aria-label="New task"]').click();`, ready: '.new-card-modal select[aria-label=Project]' }, keys: ['.nc-crumb', '.nc-note', '.prop-pill'] },
   { name: 'tab-chats-2', hash: '#/chats', ready: '.side-list, .app:not(.narrow) .sidebar', projects2: true, then: { js: `if (!document.querySelector('.app.narrow') && /#\\/(chats|more)/.test(location.hash)) throw new Error('a wide window stayed on ' + location.hash + ' (#264: it goes home)'); document.body.dataset.tabOk = '1';`, ready: 'body[data-tab-ok]' }, keys: ['.nav-item', '.side-proj-name'] },
@@ -873,9 +879,14 @@ const projects2 = async () => {
     cloneError: i === 2 ? "Can't reach datinel/datinel: GitHub has no repo by that name, or your GitHub login (gh) can't read it." : null,
     cloneProgress: i === 1 ? 62 : null, mainChat: null, joinedAt: at, branch: i === 0 ? 'main' : null,
   });
-  const fixture = { id: PJ2, name: 'Datinel', repo: 'datinel/datinel', ciJob: null, changelog: false, lead, colour: 145, status: 'active', createdAt: at, archivedAt: null, members: agentIds.slice(0, 3).map(member), kept: [], isDefault: false };
+  const brief = { instructions: '', defaultModel: null, filesDir: null, secrets: [] };
+  const fixture = { id: PJ2, name: 'Datinel', repo: 'datinel/datinel', ciJob: null, changelog: false, lead, colour: 145, status: 'active', createdAt: at, archivedAt: null, members: agentIds.slice(0, 3).map(member), kept: [], isDefault: false, ...brief };
+  const houses = {
+    ...fixture, id: PJ3, name: 'Houses', repo: null, colour: 335, members: agentIds.slice(0, 1).map((agentId) => ({ ...member(agentId, 0), workspace: `/x/workspaces/${agentId}/houses`, branch: null })),
+    ...brief, instructions: 'Four houses: buying the land, then building. Keep every quote and invoice in the files.', filesDir: '/x/projects/houses/files', secrets: ['HOUSES_BANK_API_KEY'],
+  };
   // Always there (the project page and the tasks moved into it need it), even when the live data has a second project.
-  return live.some((p) => p.id === PJ2) ? live : [...live, fixture];
+  return [...live.filter((p) => p.id !== PJ2 && p.id !== PJ3), fixture, houses];
 };
 // Settings → Workspaces (#308): every state of the mockup (#299 v8) on the live projects plus Datinel: a member with its
 // own Allowed hosts and refused hosts, one at Off, background commands pending on the project's old default.
@@ -948,6 +959,10 @@ handlers.set('Fetch.requestPaused', async ({ requestId, request }) => {
     const wsPending = screen?.workspaces && request.method === 'GET' && /^\/api\/projects\/([^/]+)\/pending$/.exec(url.pathname);
     if (wsPending) return await json(await workspacesPending(decodeURIComponent(wsPending[1])));
     if (screen?.projects2 && request.method === 'GET' && url.pathname === '/api/projects') return await json(await projects2());
+    // The project page (#559): the fixture's folder, and the repo check without GitHub.
+    if (screen?.projects2 && request.method === 'GET' && url.pathname === `/api/projects/${PJ3}/files`) return await json(PJ3_FILES);
+    if (screen?.projects2 && request.method === 'GET' && url.pathname === '/api/projects/repo-check')
+      return await json({ repo: url.searchParams.get('repo'), found: true, private: true, defaultBranch: 'main', instructions: ['AGENTS.md'], error: null });
     if (screen?.boardStates && request.method === 'GET' && url.pathname === '/api/cards') return await json([...(await get('/cards')), ...BOARD_STATE_CARDS]);
     if (screen?.projects2 && request.method === 'GET' && url.pathname === '/api/cards')
       return await json(inProject2([...(await get('/cards' + url.search)), ...(screen.inbox ? INBOX_CARDS : [])]));

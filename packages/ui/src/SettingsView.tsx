@@ -15,7 +15,6 @@ import { VoiceSettings } from './VoiceSettings.tsx';
 import { findSettings, SETTINGS_GROUPS, SETTINGS_PAGES, type SettingsPage } from './settingsPages.ts';
 import { Icon } from './ScreenHeader.tsx';
 import { SetRow, SetRows, SetSec } from './SettingsKit.tsx';
-import { ProjectsPage } from './ProjectsPage.tsx';
 import { WorkspacesPage } from './WorkspacesPage.tsx';
 import { useProjects } from './projects.tsx';
 import { ACCENTS, THEMES, useAccent, type ThemeChoice } from './theme.ts';
@@ -108,7 +107,6 @@ export function SettingsView(props: {
   const subscriptions = claudeAccounts === null || !props.chatgpt ? null : claudeAccounts + props.chatgpt.accounts.length;
   // Counts appear only in the navigation (#307), never again on the page.
   const counts: Partial<Record<SettingsPage, number | null>> = {
-    projects: projects.active.length,
     agents: props.agents.length,
     secrets: secretCount,
     'model-list': props.models.length,
@@ -168,11 +166,9 @@ export function SettingsView(props: {
       {page === null ? (
         props.narrow && <div className="settings-main settings-list">{nav('settings-index')}</div>
       ) : (
-        <div className="settings-main settings-view" key={page === 'projects' || page === 'agents' ? page + '/' + props.memoryRest.split('/')[0] : page}>
+        <div className="settings-main settings-view" key={page === 'agents' ? page + '/' + props.memoryRest.split('/')[0] : page}>
           <div className="setb">
-            {page === 'projects' ? (
-              <ProjectsPage rest={props.memoryRest} agents={props.agents} cards={props.cards} workflows={props.workflows} onError={onError} />
-            ) : page === 'agents' ? (
+            {page === 'agents' ? (
               <AgentsView rest={props.memoryRest} settings={props.settings} cards={props.cards} chats={props.chats} onSettings={props.onSettings} onAgentsChanged={props.onAgentsChanged} onOpenCard={props.onOpenCard} onError={onError} />
             ) : page === 'workspaces' ? (
               <WorkspacesPage agents={props.agents} stream={stream} onError={onError} />

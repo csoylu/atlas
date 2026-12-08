@@ -4,7 +4,7 @@
  * page instead). The four model pages are pages of their own again (#307): no « Models & accounts » tab strip.
  */
 export const SETTINGS_GROUPS = [
-  { title: 'Team', pages: [{ id: 'projects', label: 'Projects' }, { id: 'agents', label: 'Agents' }, { id: 'workspaces', label: 'Workspaces' }, { id: 'memory', label: 'Memory' }, { id: 'secrets', label: 'Secrets' }] },
+  { title: 'Team', pages: [{ id: 'agents', label: 'Agents' }, { id: 'workspaces', label: 'Workspaces' }, { id: 'memory', label: 'Memory' }, { id: 'secrets', label: 'Secrets' }] },
   {
     title: 'Models',
     pages: [
@@ -68,8 +68,9 @@ export function settingsRoute(path: string): SettingsRoute | null {
     return { page: 'memory', rest: more.map(decodeURIComponent).join('/'), path: '#/settings/memory' + (raw ? '/' + raw : '') };
   }
   if (view === 'settings' && !id) return { page: 'agents', rest: '', path: '#/settings', index: true };
-  // A project's page (#217): #/settings/projects/<id>[/repo]; an agent's page (#272): #/settings/agents/<id>.
-  if (view === 'settings' && (id === 'projects' || id === 'agents') && more.length)
+  // An agent's page (#272): #/settings/agents/<id>. A project's page left Settings (#559): #/project/<id> (projectRoute).
+  if (view === 'settings' && id === 'projects') return null;
+  if (view === 'settings' && id === 'agents' && more.length)
     return { page: id, rest: more.map(decodeURIComponent).join('/'), path: `#/settings/${id}/` + more.join('/') };
   // « Models & accounts » and its tabs (#272) → the model page of its own (#307).
   if (view === 'models' || (view === 'settings' && id === 'models')) {
@@ -85,7 +86,6 @@ export function settingsRoute(path: string): SettingsRoute | null {
  * Returns the pages that match, in navigation order; an empty query matches every page.
  */
 const KEYWORDS: Partial<Record<SettingsPage, string[]>> = {
-  projects: ['repo', 'github', 'members', 'changelog'],
   agents: ['role', 'model', 'tasks at once', 'parallel', 'folder', 'workspace', 'enable', 'new agent'],
   workspaces: ['internet', 'network', 'sandbox', 'allowed hosts', 'proxy', 'offline', 'gh_token', 'git', 'browser data', 'cookies'],
   memory: ['rules', 'preferences', 'facts', 'task notes', 'background review', 'pin', 'archive'],
@@ -100,6 +100,18 @@ const KEYWORDS: Partial<Record<SettingsPage, string[]>> = {
   usage: ['tokens', 'cost', 'calls', 'limits'],
   about: ['version', 'updates', 'data folder', 'path', 'shell'],
 };
+/**
+ * A project's page (#559, out of Settings): #/project/<id> or #/project/new. Old links #/settings/projects[/<id>[/repo]]
+ * land there too: `path` is the hash to rewrite to. `id` null: #/settings/projects alone (the list is gone), the
+ * caller opens the default project.
+ */
+export function projectRoute(path: string): { id: string | null; path: string } | null {
+  const [, view, a, b] = path.split('/');
+  if (view === 'project') return { id: a ? decodeURIComponent(a) : null, path };
+  if (view === 'settings' && a === 'projects') return { id: b ? decodeURIComponent(b) : null, path: b ? '#/project/' + b : '#/project' };
+  return null;
+}
+
 export function findSettings(query: string, pages: readonly { id: SettingsPage; label: string }[] = SETTINGS_PAGES): SettingsPage[] {
   const q = query.trim().toLowerCase();
   if (!q) return pages.map((p) => p.id);

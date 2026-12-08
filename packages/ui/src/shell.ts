@@ -33,13 +33,15 @@ export function tabOf(view: string): Tab {
 export function backOf(view: string, target: string | null, rest = ''): { hash: string; label: string } | null {
   switch (view) {
     case 'chat':
+    case 'project':
+      // A project's page (#559) opens from its name in the Chats list.
       return { hash: '#/chats', label: 'Back to chats' };
     case 'workflows':
       return target ? { hash: '#/workflows', label: 'Back to workflows' } : { hash: '#/more', label: 'Back to more' };
     case 'settings':
       // #/settings alone is the list of pages (#272): a page goes back to it, an agent or a project to its page.
       if (!target) return { hash: '#/more', label: 'Back to more' };
-      if (rest && (target === 'agents' || target === 'projects')) return { hash: '#/settings/' + target, label: target === 'agents' ? 'Back to agents' : 'Back to projects' };
+      if (rest && target === 'agents') return { hash: '#/settings/agents', label: 'Back to agents' };
       return { hash: '#/settings', label: 'Back to settings' };
     default:
       return null;
