@@ -131,10 +131,12 @@ describe("a sub-agent chat's PR goes through the Review workflow (#549)", () => 
     const step = await eventually(() => lastRun(e, kid)?.steps?.find((x) => x.nodeId === 'merge' && x.state === 'waiting') ?? null, { timeout: 10_000, what: 'the merge waiting for Accept' });
     expect(step.waitsFor).toBe('accept');
     expect(lastRun(e, kid)!.state).toBe('waiting');
+    expect(e.workflows.runs(lastRun(e, kid)!.workflowId)[0]).toMatchObject({ state: 'waiting', waitsFor: 'accept' }); // the runs list says it too
+    expect(lastRun(e, kid)!.steps![0]!.summary).toMatch(/ on chat « .+ »/); // a chat by its title, not its id
     expect(gh.merges()).toHaveLength(0);
     await e.prs.poll(); // qa/validated read
     const need = (await s.inbox()).needsYou.find((n) => n.accept);
-    expect(need).toMatchObject({ card: { id: kid }, summary: '12 passed', accept: { pr: { number: 41, headSha: HEAD, qa: 'success', ci: 'success' }, review: expect.stringContaining('checked') } });
+    expect(need).toMatchObject({ card: { id: kid }, summary: '12 passed', accept: { pr: { number: 41, headSha: HEAD, qa: 'success', ci: 'success' }, review: expect.stringMatching(/^@zurich: checked/) } });
     // A tick does not merge it by itself.
     e.workflows.tick();
     expect(gh.merges()).toHaveLength(0);

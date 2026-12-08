@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { startEngine } from '../../packages/engine/src/index.ts';
 import { FakeProvider } from '../../packages/engine/src/providers/fake.ts';
+import { reviewGraph, reviewWorkflowOf } from '../../packages/engine/src/reviewFlow.ts';
 import type { ContentBlock } from '@atlas/shared';
 
 const arg = (name: string) => {
@@ -251,6 +252,46 @@ for (const [title, status, body, assignee] of tasks) await call('POST', '/cards'
     mock.id,
     at(2),
   );
+
+  // #549: the done child's PR went through Atlas's Review workflow, set to merge « after Master's Accept »: zurich
+  // reviewed it in a review chat under it (« Review · PR 195 », its line on the child's card, its row in the sidebar),
+  // and the merge step waits for Master (Inbox → Needs you: the accept item; Workflows: « Waiting for your Accept »).
+  const built = made[1]!.card.id;
+  const rc = k.insertChildChat('zurich', 'atlas', null, 'workflow:fixture');
+  k.renameChat(rc.id, 'Review · PR 195');
+  db.prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace_state, review_pr, created_at) VALUES (?, ?, 2, 'ready', ?, ?)").run(rc.id, built, 'https://github.com/csoylu/atlas/pull/195', at(4));
+  k.appendMessage(rc.id, 'user', 'workflow', text('Review https://github.com/csoylu/atlas/pull/195. Check it the way the project says (its CLAUDE.md), then give your verdict with pr_validate.'));
+  k.appendMessage(rc.id, 'assistant', 'zurich', text('Validated: 22 tests pass, the 390 px screens match, no conflict.'));
+  run.run('r_tree_rc', rc.id, 'zurich', 'done', null, at(4), at(2));
+  const wid = reviewWorkflowOf(db, 'atlas')?.id ?? engine.workflows.createReview('atlas');
+  const rg = reviewGraph({ reviewer: 'zurich', other: 'atlas' });
+  const rev = engine.workflows.get(wid).revision;
+  engine.workflows.saveGraph(wid, { revision: rev, nodes: rg.nodes.map((n) => (n.id === 'merge' ? { ...n, config: { ...n.config, when: 'accept' } } : n)) as typeof rg.nodes, edges: rg.edges }, 'user');
+  db.prepare("INSERT INTO workflow_runs (id, workflow_id, number, state, trigger, started_at, subject_card, subject_pr, event, context) VALUES ('wr_fixture_acc', ?, 1, 'waiting', 'task', ?, ?, ?, 'review_requested', ?)").run(
+    wid,
+    at(6),
+    built,
+    'https://github.com/csoylu/atlas/pull/195',
+    JSON.stringify({ depth: 0, fields: { 'pr.url': 'https://github.com/csoylu/atlas/pull/195', 'pr.number': '195', 'pr.ci': 'success', 'pr.conflict': 'no', 'project.id': 'atlas', 'project.name': 'Atlas' } }),
+  );
+  const step = db.prepare("INSERT INTO workflow_run_steps (run_id, node_id, kind, round, state, exit, card_id, summary, started_at, ended_at, data) VALUES ('wr_fixture_acc', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)");
+  step.run('trigger', 'trigger', 'done', 'start', null, 'task event « review_requested » on chat « Screenshots at 390 px »', at(6), at(6), null);
+  step.run('ci', 'wait', 'done', 'event', null, 'CI finished: success', at(6), at(5), null);
+  step.run('checks', 'condition', 'done', 'yes', null, 'pr.ci is not failure, pr.conflict is not yes', at(5), at(5), null);
+  step.run('own', 'condition', 'done', 'yes', null, 'task.assignee is not zurich', at(5), at(5), null);
+  step.run('review', 'agent', 'done', 'approved', rc.id, '@zurich on PR #195: 22 tests pass, the 390 px screens match, no conflict', at(4), at(2), JSON.stringify({ chat: rc.id, verdictSha: 'a'.repeat(40) }));
+  step.run('merge', 'action', 'waiting', null, null, null, at(2), null, JSON.stringify({ repo: 'csoylu/atlas', number: 195, url: 'https://github.com/csoylu/atlas/pull/195', sha: 'a'.repeat(40), accept: true }));
+  // A task's PR whose run waits at « CI finished on the PR »: it says « Waiting », not « Waiting for you » (#549).
+  const task = db.prepare("SELECT id FROM cards WHERE board != 'direct' ORDER BY created_at LIMIT 1").pluck().get() as string;
+  db.prepare("INSERT INTO workflow_runs (id, workflow_id, number, state, trigger, started_at, subject_card, subject_pr, event, context) VALUES ('wr_fixture_ci', ?, 2, 'waiting', 'task', ?, ?, ?, 'review_requested', ?)").run(
+    wid,
+    at(1),
+    task,
+    'https://github.com/csoylu/atlas/pull/196',
+    JSON.stringify({ depth: 0, fields: { 'pr.url': 'https://github.com/csoylu/atlas/pull/196', 'pr.number': '196', 'project.id': 'atlas', 'project.name': 'Atlas' } }),
+  );
+  db.prepare("INSERT INTO workflow_run_steps (run_id, node_id, kind, round, state, exit, card_id, summary, started_at, ended_at, deadline_at) VALUES ('wr_fixture_ci', ?, ?, 1, ?, ?, NULL, ?, ?, ?, ?)").run('trigger', 'trigger', 'done', 'start', 'review requested', at(1), at(1), null);
+  db.prepare("INSERT INTO workflow_run_steps (run_id, node_id, kind, round, state, exit, card_id, summary, started_at, ended_at, deadline_at) VALUES ('wr_fixture_ci', ?, ?, 1, ?, ?, NULL, ?, ?, ?, ?)").run('ci', 'wait', 'waiting', null, null, at(1), null, new Date(Date.now() + 119 * 60_000).toISOString());
 }
 
 // Documents of every kind (the Library lists, the panel opens them).

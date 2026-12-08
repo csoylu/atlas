@@ -55,6 +55,8 @@ import {
   runLabel,
   waitLabel,
   waitSay,
+  waitChip,
+  runChip,
 } from './workflowView.ts';
 
 const trigger: WorkflowNode = { id: 'trigger', kind: 'trigger', x: 40, y: 120, config: { kind: 'time', repeat: 'cron', cron: '0 9 * * 1-5', at: null, timezone: 'Europe/Paris' } };
@@ -385,5 +387,12 @@ describe('what a waiting step waits for (#549)', () => {
     expect(runLabel(run([{ state: 'done', endedAt: 'x', waitsFor: null }, { state: 'waiting', endedAt: null, waitsFor: 'CI finished on the PR' }]))).toBe('Waiting');
     expect(runLabel(run([{ state: 'waiting', endedAt: null, waitsFor: 'accept' }]))).toBe('Waiting for your Accept');
     expect(runLabel({ state: 'done' } as WorkflowRun)).toBe('Done');
+    // They do not look the same either: only a wait for Master has the « needs you » tone.
+    expect([waitChip({ waitsFor: 'you' }), waitChip({ waitsFor: 'accept' }), waitChip({ waitsFor: 'CI finished on the PR' })]).toEqual(['blocked', 'blocked', 'working']);
+    expect(runChip(run([{ state: 'waiting', endedAt: null, waitsFor: 'CI finished on the PR' }]))).toBe('working');
+    expect(runChip(run([{ state: 'waiting', endedAt: null, waitsFor: 'accept' }]))).toBe('blocked');
+    // The runs list has no steps: its run carries waitsFor.
+    expect(runLabel({ state: 'waiting', waitsFor: 'accept' } as WorkflowRun)).toBe('Waiting for your Accept');
+    expect(runChip({ state: 'waiting', waitsFor: 'CI finished on the PR' } as WorkflowRun)).toBe('working');
   });
 });

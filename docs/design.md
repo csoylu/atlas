@@ -612,7 +612,15 @@ edit, turn off and reset. One per project with a GitHub repo, `workflows.origin 
      task); one that never resumes « couldn't run » after 15 min of engine time, Master told, Retry wakes it again.
   7. *Validate + merge the PR*: action `mergePr` with the gate of §7.1 at the sha of the ok verdict (#325): a commit
      pushed after the review is refused (« a commit was pushed after your review ») and goes back to the builder.
-     merged / refused.
+     merged / refused. **Merge: by itself** (`when: 'self'`, the default; every Review workflow from before #549) or
+     **after Master's Accept** (`when: 'accept'`, #549), a choice in the step's panel, not a project setting: it holds
+     for every PR the workflow handles, a task's or a chat's. With Accept, once `qa/validated` is set at the verdict's
+     sha the step waits (`data.accept`, `waitsFor: 'accept'`) and the PR is in Inbox → Needs you (`InboxNeed.accept`:
+     the PR with CI and QA, the review's verdict, the builder's handoff) with **Accept** (`POST /api/cards/:id/accept`,
+     merged at the head shown, then the step ends `merged`) and **Send back…** (`POST /api/cards/:id/send-back {number,
+     text}`: the step ends `refused`, Master's words go to the builder, task or chat). While it waits, the PR merged
+     on GitHub ends it `merged`, closed ends it `refused` (`checkAccept`, each PR poll); a push loses `qa/validated`,
+     so Accept is refused (`acceptRefusal`) until the builder asks again, which starts a new round.
 - **Asking again while In review** (#325): only the builder may (a fix pushed during the review). The new
   `review_requested` stops the open Review run (« stopped by a new review request ») and starts one on the new head.
   8. *Task → Done*. 9. *Back to the builder*: Ready, the note « <step>: <exit> (<why>). Back to Ready for @builder… ».
@@ -636,6 +644,19 @@ edit, turn off and reset. One per project with a GitHub repo, `workflows.origin 
   per task, archived when it leaves the state; turning Review on starts a run on each waiting task. The loop guard
   turning the default Review off says so in its Inbox item (the whole project's review is off).
 - **Retry** on a task In review (#221, #237): the Review run's « couldn't run » step tries now; with no run, a new one.
+- **A sub-agent chat's PR** (#549, Atlas v2 phase 2, migration 0084): a chat's `pr_link` (§19) records
+  `review_requested` on the chat, so its project's Review runs on that PR with the same steps; the chat's agent stands
+  where `task.assignee` does. Linking again after a fix starts a new round (the loop guard holds). The review step
+  starts a fresh chat « Review · PR N » (`chat_children.review_pr`), a child of the chat it reviews, as the step's
+  agent: no earlier context (the step's prompt and the PR), outside the depth limit, no `agent_run`, `pr_validate` on
+  that PR only, no `pr_link`. Its verdict ends the step as for a task. fail, a CI timeout, red CI, a conflict or a
+  refused merge: « Back to the builder » sends the reason to the builder chat as a message that wakes it
+  (`tellChat`); merged: the chat is told. A kill at any instant resumes it with no twin review chat and no double merge
+  (`test/review-crash.test.ts`).
+- **Wait labels** (#549): a waiting step says what it waits for (`WorkflowRunStep.waitsFor`, and `WorkflowRun.waitsFor`
+  in the runs list): « Waiting for you » only for an approval or a task waiting for Master, « Waiting for your Accept »
+  for a held merge (both in the « needs you » tone), plain « Waiting » for a Wait step, whose line says « Waiting
+  until: <its title> » in the in-progress tone.
 
 ### 9.2 The default Triage workflow (#423, 1 Dec 2026, `engine/src/triageFlow.ts`, migration 0077; design paris's #422)
 Triage used to be a hard-coded dispatcher path (run kind `triage`, the triage prompt in the runner, Settings → Board &
@@ -1292,3 +1313,10 @@ agents and tasks; the tree UI is a separate task.
   - **Accept** (`POST /api/cards/:id/accept { number, sha }`, Master's UI only: no tool reaches it) merges a child's PR
     at the head Master saw, only once CI is green and QA passed (`acceptRefusal`, re-read from GitHub first).
     « Send back… » is a message to the child. Tests: `chatAsk.test.ts`.
+- **Review of a child's PR (#549, phase 2):** `pr_link` starts the project's Review workflow on the PR (§9.1, « A
+  sub-agent chat's PR »). Its review runs in a review chat under the child (`ChildChat.reviews` = the PR it reviews):
+  a row in the sidebar under a depth-1 child; the tree shows two levels below a root, so the review of a depth-2 chat
+  is only a line on that chat's card. Accept on a child's result card works once QA passed; in a project whose Review
+  merges after Accept, the same Accept (card or Inbox) ends the held merge step. Tests: `chatReview.test.ts` (merged by
+  itself, held → Accept, Send back, fail → the builder woken, a task's PR held too) and the slow
+  `test/review-crash.test.ts`.

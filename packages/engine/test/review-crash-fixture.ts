@@ -73,7 +73,9 @@ export class ReviewProvider implements Provider {
     await new Promise((r) => setTimeout(r, 150));
     signal.throwIfAborted();
     const blocks = req.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [{ type: 'text' as const, text: m.content }]));
-    const validated = blocks.some((b) => b.type === 'tool_use' && b.name === 'pr_validate');
+    // Validated: a pr_validate call that got its result. One a kill cut (INTERRUPTED, is_error) is tried again, like a model.
+    const calls = new Set(blocks.flatMap((b) => (b.type === 'tool_use' && b.name === 'pr_validate' ? [b.id] : [])));
+    const validated = blocks.some((b) => b.type === 'tool_result' && calls.has(b.tool_use_id) && !b.is_error);
     const reply = (content: ContentBlock[]): ModelResponse => ({ content, stopReason: content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn', usage: { input: 1, output: 1 } });
     if (req.system.includes('You are "zurich"')) {
       if (validated) return reply([{ type: 'text', text: 'reviewed' }]);

@@ -63,7 +63,23 @@ describe("a chat PR's review survives a kill (#549)", () => {
       const runOf = (kid: string) => engine.db.prepare('SELECT id, state FROM workflow_runs WHERE subject_card = ? ORDER BY started_at DESC, rowid DESC').all(kid) as { id: string; state: string }[];
       const running = () => engine.db.prepare("SELECT COUNT(*) FROM runs WHERE status = 'running'").pluck().get() as number;
       const open = () => engine.db.prepare('SELECT COUNT(*) FROM chat_wakes WHERE woken_at IS NULL').pluck().get() as number;
-      await eventually(() => kids.every(([kid]) => runOf(kid)[0]?.state === 'done') && running() === 0 && open() === 0, { timeout: 60_000, what: 'every review to end after the kills' });
+      const where = () =>
+        kids
+          .filter(([kid]) => runOf(kid)[0]?.state !== 'done')
+          .map(([kid]) => {
+            const st = engine.db.prepare('SELECT node_id, state, couldnt, card_id, data FROM workflow_run_steps WHERE run_id = ? ORDER BY id DESC LIMIT 1').get(runOf(kid)[0]?.id ?? '') as { card_id: string | null } | undefined;
+            const rr = st?.card_id ? engine.db.prepare('SELECT id, status, error, started_at FROM runs WHERE card_id = ? ORDER BY started_at, rowid').all(st.card_id) : [];
+            const ev = st?.card_id ? engine.db.prepare('SELECT id, kind FROM card_events WHERE card_id = ? ORDER BY id').all(st.card_id) : [];
+            return `${kid}: ${runOf(kid)[0]?.state ?? 'no run'} at ${JSON.stringify(st)} runs ${JSON.stringify(rr)} events ${JSON.stringify(ev)}`;
+          })
+          .join('; ');
+      await eventually(
+        () => {
+          if (kids.every(([kid]) => runOf(kid)[0]?.state === 'done') && running() === 0 && open() === 0) return true;
+          throw new Error(`open: ${where() || 'none'}; runs running ${running()}, wakes owed ${open()}`);
+        },
+        { timeout: 60_000, what: 'every review to end after the kills' },
+      );
       for (const [kid, n] of kids) {
         // One round per PR (linked once), its path to the end.
         const runs = runOf(kid);

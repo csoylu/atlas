@@ -1184,6 +1184,8 @@ export interface WorkflowRun {
   endedAt: string | null;
   /** In GET /api/workflow-runs/:id, the workflow.run event and a workflow's lastRun. */
   steps?: WorkflowRunStep[];
+  /** A waiting run's open step: what it waits for (#549, WorkflowRunStep.waitsFor); in the runs list too. */
+  waitsFor?: string | null;
 }
 
 export type WorkflowRunTrigger = 'time' | 'manual' | 'task' | 'pr' | 'webhook';

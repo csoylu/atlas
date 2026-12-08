@@ -349,10 +349,23 @@ export function waitSay(s: Pick<WorkflowRunStep, 'waitsFor'>): string {
   if (s.waitsFor === 'you' || s.waitsFor === 'accept') return waitLabel(s);
   return s.waitsFor ? `Waiting until: ${s.waitsFor}` : 'Waiting';
 }
+/** A waiting step's chip class: the « needs you » tone only when Master moves it on; else the in-progress one. */
+export function waitChip(s: Pick<WorkflowRunStep, 'waitsFor'> | null | undefined): string {
+  return s?.waitsFor === 'you' || s?.waitsFor === 'accept' ? 'blocked' : 'working';
+}
+/** A run's chip class: a waiting run takes its current step's tone. */
+export function runChip(run: WorkflowRun): string {
+  if (run.state !== 'waiting') return chipClass(run.state);
+  return waitChip(openWait(run));
+}
+/** A waiting run's open step, or what the runs list says of it (`run.waitsFor`). */
+function openWait(run: WorkflowRun): Pick<WorkflowRunStep, 'waitsFor'> | undefined {
+  return (run.steps ?? []).filter((s) => s.state === 'waiting' && !s.endedAt).at(-1) ?? (run.waitsFor !== undefined ? { waitsFor: run.waitsFor } : undefined);
+}
 /** A run's state chip: a waiting run says what its current step waits for. */
 export function runLabel(run: WorkflowRun): string {
   if (run.state !== 'waiting') return RUN_LABEL[run.state];
-  return waitLabel((run.steps ?? []).filter((s) => s.state === 'waiting' && !s.endedAt).at(-1));
+  return waitLabel(openWait(run));
 }
 
 /** The node border class in Runs mode, from its latest state. */

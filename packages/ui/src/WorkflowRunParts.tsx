@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { cardRef, type Card, type RunWorkflow, type TaskWorkflow, type Workflow, type WorkflowRun, type WorkflowRunContext } from '@atlas/shared';
 import { api } from './api.ts';
 import type { MessageStream } from './useMessages.ts';
-import { chipClass, prLabel, refOf, RUN_LABEL, startedBy, STATE_LABEL, waitLabel } from './workflowView.ts';
+import { chipClass, prLabel, refOf, RUN_LABEL, startedBy, STATE_LABEL, waitChip, waitLabel } from './workflowView.ts';
 import { EmptyState } from './Kit.tsx';
 
 /**
@@ -198,7 +198,7 @@ export function TaskWorkflows({ cardId, cards, stream, onOpenCard, onError }: { 
               {x.step?.couldntRun ? (
                 <span className="st-chip failed">Couldn't run</span>
               ) : (
-                <span className={'st-chip ' + chipClass(x.state)}>{x.step?.state === 'waiting' ? waitLabel(x.step) : RUN_LABEL[x.state]}</span>
+                <span className={'st-chip ' + (x.step?.state === 'waiting' ? waitChip(x.step) : chipClass(x.state))}>{x.step?.state === 'waiting' ? waitLabel(x.step) : RUN_LABEL[x.state]}</span>
               )}
               {x.step && <span>{x.step.title}</span>}
               {x.step?.couldntRun && <span className="wf-couldnt-why">{x.step.couldntRun} · {agentFix(x.step.couldntRun) ? 'Choose one in the workflow, then Retry' : 'Retry now or follow its negative exit in the run'}</span>}

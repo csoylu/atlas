@@ -441,7 +441,12 @@ export class Workflows {
 
   runs(workflowId: string, limit = 50): WorkflowRun[] {
     this.row(workflowId);
-    return (this.db.prepare('SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY number DESC LIMIT ?').all(workflowId, limit) as RunRow[]).map(toRun);
+    const nodes = new Map(this.nodes(workflowId).map((n) => [n.id, toNode(n)]));
+    const open = this.db.prepare("SELECT * FROM workflow_run_steps WHERE run_id = ? AND state = 'waiting' AND ended_at IS NULL ORDER BY id DESC LIMIT 1");
+    return (this.db.prepare('SELECT * FROM workflow_runs WHERE workflow_id = ? ORDER BY number DESC LIMIT ?').all(workflowId, limit) as RunRow[]).map((r) => {
+      const w = r.state === 'waiting' ? (open.get(r.id) as StepRow | undefined) : undefined;
+      return w ? { ...toRun(r), waitsFor: waitsFor(w, nodes.get(w.node_id) ?? null) } : toRun(r);
+    });
   }
 
   run(runId: string): WorkflowRun {
@@ -2268,8 +2273,10 @@ export class Workflows {
       )
       .all() as (StepRow & { card: string; wf: string; run_number: number })[];
     return rows.map((x) => {
-      const review = this.steps(x.run_id).filter((s) => s.kind === 'agent' && s.exit === 'approved').at(-1)?.summary ?? null;
-      return { cardId: x.card, number: (JSON.parse(x.data!) as MergeData).number, runId: x.run_id, workflowId: x.wf, runNumber: x.run_number, since: x.started_at, review };
+      const number = (JSON.parse(x.data!) as MergeData).number;
+      // « @zurich on PR #195: … » → « @zurich: … »: the item shows the PR already.
+      const review = this.steps(x.run_id).filter((s) => s.kind === 'agent' && s.exit === 'approved').at(-1)?.summary?.replace(` on PR #${number}: `, ': ') ?? null;
+      return { cardId: x.card, number, runId: x.run_id, workflowId: x.wf, runNumber: x.run_number, since: x.started_at, review };
     });
   }
 
@@ -2503,7 +2510,9 @@ export class Workflows {
   }
 
   private subjectText(s: WorkflowRunSubject): string {
-    const ref = this.cardOrNull(s.cardId) ? this.kanban.ref(s.cardId) : s.cardId;
+    const card = this.cardOrNull(s.cardId);
+    // A chat has no task number (#549): its title says which one.
+    const ref = !card ? s.cardId : card.board === 'direct' ? `chat « ${card.title} »` : this.kanban.ref(s.cardId);
     return s.prUrl ? `PR #${s.prUrl.split('/').pop()} of ${ref}` : ref;
   }
 
