@@ -66,7 +66,9 @@ export interface Placed {
 export interface PlaceLimit {
   maxImages: number;
   max: number;
-  per: 'message' | 'task';
+  per: 'message' | 'task' | 'upload';
+  /** Files keep their own name, without the date prefix (a project's shared folder, #559). */
+  plain?: boolean;
   taken?: { images: number; all: number };
 }
 export const MESSAGE_LIMIT: PlaceLimit = { maxImages: IMAGE_MAX_PER_MESSAGE, max: ATTACH_MAX, per: 'message' };
@@ -156,7 +158,7 @@ export class Uploads {
         const name = names[i]!;
         const dot = name.lastIndexOf('.');
         const ext = dot > 0 ? name.slice(dot) : '';
-        const stem = `${date}-${name.slice(0, name.length - ext.length)}`;
+        const stem = limit.plain ? name.slice(0, name.length - ext.length) : `${date}-${name.slice(0, name.length - ext.length)}`;
         let to = join(dest, stem + ext);
         for (let k = 2; existsSync(to); k++) to = join(dest, `${stem}-${k}${ext}`);
         copyFileSync(f, to, constants.COPYFILE_EXCL);

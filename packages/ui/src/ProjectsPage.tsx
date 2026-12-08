@@ -9,76 +9,10 @@ import { verdictSteps } from './workflowView.ts';
 import { EmptyState } from './Kit.tsx';
 
 /**
- * Settings → Projects (#217, mockup #212): the list, New project with the live repo check, cloning per member, a
- * failed clone with « Fix the repo name » / « Try again », a project's page (#/settings/projects/<id>: edit, members,
- * remove a member, archive). Every text says what happens and what to do next: Master sets Datinel up from here alone.
+ * The project page's lower part (#559; was Settings → Projects, #217): the name, the lead and members (until named
+ * agents go, Atlas v2 task 4), kept workspaces, Archive; and New project (#/project/new). The brief above them
+ * (instructions, model, repo, files, memory, secrets, workflows) is ProjectPage.tsx.
  */
-export function ProjectsPage(props: { rest: string; agents: Agent[]; cards: Card[]; workflows: Workflow[]; onError(e: unknown): void }) {
-  const { all } = useProjects();
-  const [creating, setCreating] = useState(props.rest === 'new');
-  const [id, sub] = props.rest.split('/');
-  const open = id && id !== 'new' ? all.find((p) => p.id === id) : undefined;
-  if (id && id !== 'new') {
-    if (!open)
-      return all.length ? (
-        <EmptyState
-          title={`No project « ${id} »`}
-          action={
-            <a className="btn" href="#/settings/projects">
-              All projects
-            </a>
-          }
-        />
-      ) : null;
-    return <ProjectDetail key={open.id} project={open} focusRepo={sub === 'repo'} {...props} />;
-  }
-  const active = all.filter((p) => p.status === 'active');
-  const archived = all.filter((p) => p.status === 'archived');
-  return (
-    <section>
-      {/* The header names the page (#307): « New project » sits in its row. */}
-      <HeaderActions>
-        <span className="head-sp" />
-        {!creating && (
-          <button type="button" className="btn primary" onClick={() => setCreating(true)}>
-            <Icon.plus />
-            <span className="btn-text">New project</span>
-          </button>
-        )}
-      </HeaderActions>
-      <p className="set-lead">
-        A project is a repo your agents work on, with its own tasks, chats, artifacts, memory, secrets and workflows. Each member works in its own clone of the
-        repo; its Triage workflow shapes the project's new tasks.
-      </p>
-      {all.length === 1 && (
-        <div className="pj-note">
-          Atlas made this project at the update from what you already had: your {props.agents.length} agents, their chats and workspaces, the board, the
-          Library, memory and workflows. <b>Nothing else changed.</b> Project names show up in the sidebar, Tasks and the Library only once you have two
-          projects.
-        </div>
-      )}
-      <div className="model-list">
-        {active.map((p) => (
-          <ProjectRow key={p.id} project={p} {...props} />
-        ))}
-        {/* « New project » is the header's primary button only (#402): no second one under the list. */}
-        {creating && <NewProject agents={props.agents} onDone={() => setCreating(false)} onError={props.onError} />}
-      </div>
-      {archived.length > 0 && (
-        <>
-          <SetSec title="Archived">
-            <div className="model-list">
-              {archived.map((p) => (
-                <ProjectRow key={p.id} project={p} {...props} />
-              ))}
-            </div>
-          </SetSec>
-        </>
-      )}
-    </section>
-  );
-}
-
 const isOpen = (c: Card) => !['done', 'closed', 'archived'].includes(c.status);
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 /** A member with a workspace in the project: its own workdir (first project) or a ready clone. */
@@ -94,87 +28,6 @@ function Faces({ p }: { p: Project }) {
       ))}
       <span>{plural(p.members.length, 'member')}</span>
     </span>
-  );
-}
-
-function ProjectRow({ project: p, cards, workflows, onError }: { project: Project; cards: Card[]; workflows: Workflow[]; onError(e: unknown): void }) {
-  const failed = p.members.filter((m) => m.cloneState === 'failed');
-  const cloning = p.members.some((m) => m.cloneState === 'cloning' || m.cloneState === 'pending');
-  const ready = p.members.filter(hasWorkspace).length;
-  const open = cards.filter((c) => c.projectId === p.id && isOpen(c)).length;
-  const wfs = workflows.filter((w) => w.projectId === p.id).length;
-  const archived = p.status === 'archived';
-  const [busy, setBusy] = useState(false);
-  const retry = () => {
-    setBusy(true);
-    Promise.all(failed.map((m) => api.retryClone(p.id, m.agentId)))
-      .catch(onError)
-      .finally(() => setBusy(false));
-  };
-  const restore = () => api.restoreProject(p.id).catch(onError);
-  const showClones = !archived && (cloning || (failed.length > 0 && failed.length < p.members.length));
-  return (
-    <div className={'model-row pj-row' + (failed.length ? ' bad' : ' ok') + (showClones || failed.length ? ' pj-wrap' : '')}>
-      <div className="model-main">
-        <div className="model-title">
-          <ProjDot hue={p.colour} />
-          <b>{p.name}</b>
-          {p.repo && <span className="tag mono pj-repo-tag">{p.repo}</span>}
-          {archived ? (
-            <span className="badge">Archived</span>
-          ) : failed.length ? (
-            <span className="badge bad">Clone failed</span>
-          ) : cloning ? (
-            <span className="st-chip working">Cloning · {ready} of {p.members.length} ready</span>
-          ) : null}
-        </div>
-        <div className="model-detail">
-          {p.lead && (
-            <span className="pj-who">
-              lead <AgentFace id={p.lead} />
-              {p.lead}
-            </span>
-          )}
-          <Faces p={p} />
-          {archived ? (
-            <span>archived {p.archivedAt ? new Date(p.archivedAt).toLocaleDateString() : ''}</span>
-          ) : failed.length === p.members.length ? (
-            <span>no workspace yet</span>
-          ) : (
-            <>
-              <span className="tag">{plural(open, 'open task')}</span>
-              <span className="tag">{wfs ? plural(wfs, 'workflow') : 'no workflow yet'}</span>
-            </>
-          )}
-        </div>
-      </div>
-      <div className="model-actions">
-        {archived && (
-          <button type="button" className="btn ghost" onClick={restore}>
-            Restore
-          </button>
-        )}
-        <button type="button" className="btn small" onClick={() => (location.hash = '#/settings/projects/' + encodeURIComponent(p.id))}>
-          {archived ? 'Open' : 'Edit'}
-        </button>
-      </div>
-      {showClones && <CloneList p={p} />}
-      {!archived && failed.length > 0 && (
-        <div className="state-err pj-err" role="alert">
-          <CloneError p={p} failed={failed} />
-          <div className="actions">
-            {!p.members.some((m) => m.home || m.cloneState === 'ready' || m.cloneState === 'cloning') && (
-              <button type="button" className="btn primary small" onClick={() => (location.hash = `#/settings/projects/${encodeURIComponent(p.id)}/repo`)}>
-                Fix the repo name
-              </button>
-            )}
-            <button type="button" className="btn" disabled={busy} onClick={retry}>
-              {busy ? 'Trying…' : 'Try again'}
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -241,11 +94,11 @@ function CloneLine({ m }: { m: ProjectMember }) {
   );
 }
 
-const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+export const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 type Check = { state: 'idle' } | { state: 'checking'; repo: string } | { state: 'done'; check: RepoCheck } | { state: 'error'; repo: string; error: string };
 
 /** The repo field's live check (GET /api/projects/repo-check), half a second after typing stops. */
-function useRepoCheck(repo: string, enabled: boolean): Check {
+export function useRepoCheck(repo: string, enabled: boolean): Check {
   const [check, setCheck] = useState<Check>({ state: 'idle' });
   useEffect(() => {
     const r = repo.trim();
@@ -268,7 +121,7 @@ function useRepoCheck(repo: string, enabled: boolean): Check {
   return check;
 }
 
-function RepoCheckLine({ repo, check, taken }: { repo: string; check: Check; taken?: Project }) {
+export function RepoCheckLine({ repo, check, taken }: { repo: string; check: Check; taken?: Project }) {
   const r = repo.trim();
   if (taken)
     return (
@@ -352,7 +205,7 @@ function agentLabel(a: Agent): string {
   return '@' + a.id + (role && role.length <= 40 ? ' · ' + role : '');
 }
 
-function NewProject({ agents, onDone, onError }: { agents: Agent[]; onDone(): void; onError(e: unknown): void }) {
+export function NewProject({ agents, onDone, onError }: { agents: Agent[]; onDone(): void; onError(e: unknown): void }) {
   const [name, setName] = useState('');
   const [repo, setRepo] = useState('');
   const [leadPick, setLead] = useState('');
@@ -458,32 +311,15 @@ function NewProject({ agents, onDone, onError }: { agents: Agent[]; onDone(): vo
 }
 
 /** #/settings/projects/<id>: name, repo (until a clone exists), lead, members, what its agents read, archive. */
-function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onError }: { project: Project; agents: Agent[]; cards: Card[]; workflows: Workflow[]; focusRepo: boolean; onError(e: unknown): void }) {
+export function ProjectTeam({ project: p, agents, cards, workflows, onError }: { project: Project; agents: Agent[]; cards: Card[]; workflows: Workflow[]; onError(e: unknown): void }) {
   const archived = p.status === 'archived';
-  const repoFixed = !!p.repo && p.members.some((m) => m.home || m.cloneState === 'ready' || m.cloneState === 'cloning');
   const [name, setName] = useState(p.name);
-  const [repo, setRepo] = useState(p.repo ?? '');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [deletingKept, setDeletingKept] = useState<string | null>(null);
-  const [counts, setCounts] = useState<{ memory: number; secrets: number } | null>(null);
-  const [, setFilter] = useProjectFilter();
-  const repoInput = useRef<HTMLInputElement>(null);
-  const check = useRepoCheck(repo, !repoFixed && repo.trim() !== (p.repo ?? ''));
-  const [instr, setInstr] = useState<RepoCheck | null>(null);
-  useEffect(() => {
-    if (focusRepo) repoInput.current?.focus();
-  }, [focusRepo]);
-  useEffect(() => {
-    Promise.all([api.memories({ project: p.id }), api.secrets()]).then(
-      ([m, s]) => setCounts({ memory: m.length, secrets: s.secrets.filter((x) => x.project === p.id).length }),
-      onError,
-    );
-    if (p.repo) api.repoCheck(p.repo).then(setInstr, () => setInstr(null));
-  }, [p.id, p.repo, onError]);
   const projCards = cards.filter((c) => c.projectId === p.id);
   const open = projCards.filter(isOpen);
   const running = projCards.filter((c) => c.status === 'running');
@@ -500,60 +336,27 @@ function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onErro
       })
       .finally(() => setSaving(false));
   };
-  const dirty = name.trim() !== p.name || (!repoFixed && repo.trim() !== (p.repo ?? ''));
-  const repoChanged = !repoFixed && repo.trim() !== (p.repo ?? '');
-  const repoOk = !repoChanged || !repo.trim() || (check.state === 'done' && check.check.found);
-  const go = (filterTo: string, hash: string) => {
-    setFilter(filterTo);
-    location.hash = hash;
-  };
+  const dirty = name.trim() !== p.name;
   const nonMembers = agents.filter((a) => !p.members.some((m) => m.agentId === a.id));
   return (
-    <section>
-      <p className="set-lead">
-        {archived ? `Archived${p.archivedAt ? ' on ' + new Date(p.archivedAt).toLocaleDateString() : ''} · ` : `Created ${new Date(p.createdAt).toLocaleDateString()} · `}
-        {plural(open.length, 'open task')}
-        {running.length > 0 && ` · ${running.length} running`}
-      </p>
-      {archived && (
-        <div className="pj-note">
-          <b>{p.name} is archived.</b> Its tasks, chats and artifacts are read-only; « Archived » in the project filter shows them.{' '}
-          <button type="button" className="linklike" onClick={() => api.restoreProject(p.id).catch(onError)}>
-            Restore {p.name}
-          </button>
-        </div>
-      )}
-      <SetSec first>
+    <>
+      <SetSec
+        title="Name and agents"
+        help={`Until chats replace named agents, ${p.name}'s lead and members run its tasks. Created ${new Date(p.createdAt).toLocaleDateString()} · ${plural(open.length, 'open task')}${running.length ? ` · ${running.length} running` : ''}.`}
+      >
       <form
         className="pj-form pj-edit"
-        aria-label={`${p.name} settings`}
+        aria-label={`${p.name} name and lead`}
         onSubmit={(e) => {
           e.preventDefault();
-          if (!dirty || !repoOk || !name.trim()) return;
-          void save({ ...(name.trim() !== p.name ? { name: name.trim() } : {}), ...(repoChanged ? { repo: repo.trim() || null } : {}) });
+          if (!dirty || !name.trim()) return;
+          void save({ name: name.trim() });
         }}
       >
         <SetRows>
           <SetRow label="Name">
             <input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" maxLength={60} disabled={archived} />
           </SetRow>
-          <SetRow
-            label="GitHub repo"
-            help={
-              repoChanged ? undefined : repoFixed
-                ? "Can't change once cloned: another repo is another project."
-                : p.repo
-                  ? 'No member has a clone yet: you can still fix the repo name. The failed clones try the new name.'
-                  : 'No repo yet: you can set one, once. Members then get a clone of it.'
-            }
-          >
-            <input aria-label="GitHub repo" ref={repoInput} className="mono" value={repo} onChange={(e) => setRepo(e.target.value)} autoComplete="off" spellCheck={false} placeholder="owner/name" disabled={repoFixed || archived} />
-          </SetRow>
-          {repoChanged && (
-            <div className="set-row">
-              <RepoCheckLine repo={repo} check={check} />
-            </div>
-          )}
           <SetRow
             label="Lead"
             help={
@@ -582,10 +385,10 @@ function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onErro
         )}
         {dirty && (
           <div className="actions">
-            <button type="button" className="btn ghost" onClick={() => (setName(p.name), setRepo(p.repo ?? ''), setFormError(null))}>
+            <button type="button" className="btn ghost" onClick={() => (setName(p.name), setFormError(null))}>
               Cancel
             </button>
-            <button className="btn primary small" disabled={saving || !repoOk || !name.trim()}>
+            <button className="btn primary small" disabled={saving || !name.trim()}>
               {saving ? 'Saving…' : 'Save'}
             </button>
           </div>
@@ -753,47 +556,6 @@ function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onErro
         </>
       )}
 
-      <SetSec title={`What ${p.name}'s agents read`}>
-      <div className="pj-links">
-        {p.repo ? (
-          <a className="pj-link" href={`https://github.com/${p.repo}/blob/${instr?.defaultBranch ?? 'HEAD'}/${instr?.instructions[0] ?? 'CLAUDE.md'}`} target="_blank" rel="noreferrer">
-            Instructions
-            <span>
-              {instr && !instr.instructions.length ? 'No CLAUDE.md or AGENTS.md at the repo root yet. Add one through a PR.' : `The repo's ${instr?.instructions.join(' and ') || 'CLAUDE.md'}, read at every run. Change it through a PR.`}
-            </span>
-          </a>
-        ) : (
-          <div className="pj-link">
-            Instructions
-            <span>No repo: each member reads the CLAUDE.md of its own workspace.</span>
-          </div>
-        )}
-        <button className="pj-link" type="button" onClick={() => go(p.id, '#/settings/memory')}>
-          Memory{counts && ` · ${counts.memory}`}
-          <span>{p.name}'s own, plus the global ones. Opens Memory on {p.name}.</span>
-        </button>
-        <button className="pj-link" type="button" onClick={() => go(p.id, '#/settings/secrets')}>
-          Secrets{counts && ` · ${counts.secrets}`}
-          <span>Only {p.name}'s members can be granted them. Opens Secrets on {p.name}.</span>
-        </button>
-        <button className="pj-link" type="button" onClick={() => go(p.id, '#/workflows')}>
-          Workflows · {wfs.length}
-          <span>
-            {p.name}'s scheduled and triggered work.
-            {(() => {
-              // Who gives the verdict on PRs (#334): read from the agent steps with « Verdict on the PR » on.
-              const v = verdictSteps(wfs);
-              if (!v.length) return null;
-              const agents = [...new Set(v.map((x) => '@' + x.agentId))].join(', ');
-              const names = [...new Set(v.map((x) => x.workflowName))].join(', ');
-              return ` PR verdicts: ${agents} (${names}).`;
-            })()}{' '}
-            Opens Workflows on {p.name}.
-          </span>
-        </button>
-      </div>
-      </SetSec>
-
       {!archived && (
         <>
           <SetSec title="Archive">
@@ -820,7 +582,7 @@ function ProjectDetail({ project: p, agents, cards, workflows, focusRepo, onErro
           </SetSec>
         </>
       )}
-    </section>
+    </>
   );
 }
 
@@ -897,7 +659,7 @@ function ArchiveConfirm(props: { p: Project; running: Card[]; open: number; work
           onClick={() => {
             setBusy(true);
             api.archiveProject(p.id).then(
-              () => (location.hash = '#/settings/projects'),
+              () => (location.hash = '#/project/' + encodeURIComponent(p.id)),
               (e: unknown) => (setBusy(false), props.onError(e)),
             );
           }}

@@ -131,6 +131,9 @@ export function Palette(props: {
     nav('go:board', 'Go to Tasks', '#/board', <Icon.board />, 'G T', 'board cards');
     nav('go:library', 'Go to Library', '#/library', <Icon.library />, 'G L', 'documents artifacts');
     nav('go:workflows', 'Go to Workflows', '#/workflows', <Icon.workflows />, 'G W');
+    // Each project's page (#559), and a new one (the list in Settings → Projects is gone).
+    for (const p of pinfo.active) nav('go:project:' + p.id, `Open ${p.name}'s page`, '#/project/' + encodeURIComponent(p.id), <ProjDot hue={p.colour} />, undefined, 'project settings instructions repo secrets');
+    nav('go:project:new', 'New project', '#/project/new', <Icon.plus />, undefined, 'create project repo');
     for (const p of SETTINGS_PAGES) nav('go:settings:' + p.id, 'Settings: ' + p.label, '#/settings/' + p.id, <Icon.gear />, undefined, 'preferences');
     const action = (id: string, title: string, icon: ReactNode, run: () => void, kbd?: string, keywords?: string) =>
       out.push({ id, section: 'Actions', title, icon, kbd, keywords, run: act(run) });

@@ -83,7 +83,12 @@ interface SecretRow {
   last_used_at: string | null;
   last_used_by: string | null;
   waiting_card: string | null;
+  /** #559: json array of the projects it is granted to (secret_projects). */
+  granted_projects: string;
 }
+
+/** Every column of a secret, with its project grants (#559). */
+const COLS = "*, (SELECT json_group_array(sp.project_id) FROM secret_projects sp WHERE sp.secret = secrets.name) AS granted_projects";
 
 /** Who writes: 'user' (Settings) or an agent id, and the task it worked on. */
 export interface SecretActor {
@@ -224,7 +229,7 @@ export class Secrets {
   list(project?: string): SecretList {
     this.sync();
     const names = this.stored();
-    const rows = this.db.prepare('SELECT * FROM secrets ORDER BY kind DESC, name').all() as SecretRow[];
+    const rows = this.db.prepare(`SELECT ${COLS} FROM secrets ORDER BY kind DESC, name`).all() as SecretRow[];
     const pid = project === undefined || project === 'global' ? project : this.projectOf(project);
     const inFilter = (r: SecretRow) => pid === undefined || (pid === 'global' ? r.project === null : r.project === pid);
     return {
@@ -243,7 +248,7 @@ export class Secrets {
   }
 
   get(name: string): SecretInfo {
-    const r = this.db.prepare('SELECT * FROM secrets WHERE name = ?').get(name) as SecretRow | undefined;
+    const r = this.db.prepare(`SELECT ${COLS} FROM secrets WHERE name = ?`).get(name) as SecretRow | undefined;
     if (!r || isTokenEntry(name)) throw new NotFoundError(`no secret ${name}`);
     return toInfo(r, this.stored().has(name));
   }
@@ -308,8 +313,46 @@ export class Secrets {
     this.db
       .prepare('UPDATE secrets SET description = ?, grant_to = ?, agents = ?, project = ?, updated_at = ?, updated_by = ? WHERE name = ?')
       .run(p.description ?? cur.description, grant, JSON.stringify(agents), project, new Date().toISOString(), who.by, name);
+    // A project's own secret goes to that project only (#559): grants to others go with the move.
+    if (project) this.db.prepare('DELETE FROM secret_projects WHERE secret = ? AND project_id != ?').run(name, project);
     this.bus.emit({ type: 'secrets.updated' });
     this.resume();
+    return this.get(name);
+  }
+
+  /**
+   * « Grant a secret… » on a project's page (#559): every run in the project gets it, whatever agent or chat runs it;
+   * never a run of another project. A global secret can be granted to several projects (GH_TOKEN), a project's own one
+   * only to that project. Model keys and sign-ins are never granted.
+   */
+  grantProject(name: string, projectRef: string, who: SecretActor): SecretInfo {
+    const cur = this.get(name);
+    const projectId = this.projectOf(projectRef);
+    if (cur.kind !== 'agent' || isInternalEntry(name)) throw new ConflictError(`${name} is a model key or a sign-in: it is never granted to a project`);
+    if (cur.project !== null && cur.project !== projectId) throw new ConflictError(`${name} belongs to another project: it can't be granted here`);
+    const st = this.db.prepare('SELECT status FROM projects WHERE id = ?').get(projectId) as { status: string };
+    if (st.status !== 'active') throw new ConflictError('the project is archived: restore it to grant a secret');
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db.prepare('INSERT OR IGNORE INTO secret_projects (secret, project_id, granted_at) VALUES (?, ?, ?)').run(name, projectId, now);
+      this.db.prepare('UPDATE secrets SET updated_at = ?, updated_by = ? WHERE name = ?').run(now, who.by, name);
+    })();
+    this.bus.emit({ type: 'secrets.updated' });
+    this.resume();
+    return this.get(name);
+  }
+
+  /** Take a project's grant back (#559): its next command runs without it. */
+  revokeProject(name: string, projectRef: string, who: SecretActor): SecretInfo {
+    this.get(name);
+    const projectId = this.projectOf(projectRef);
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      const r = this.db.prepare('DELETE FROM secret_projects WHERE secret = ? AND project_id = ?').run(name, projectId);
+      if (!r.changes) throw new NotFoundError(`${name} is not granted to this project`);
+      this.db.prepare('UPDATE secrets SET updated_at = ?, updated_by = ? WHERE name = ?').run(now, who.by, name);
+    })();
+    this.bus.emit({ type: 'secrets.updated' });
     return this.get(name);
   }
 
@@ -354,7 +397,7 @@ export class Secrets {
   }
 
   private row(name: string): SecretRow | undefined {
-    return this.db.prepare('SELECT * FROM secrets WHERE name = ?').get(name) as SecretRow | undefined;
+    return this.db.prepare(`SELECT ${COLS} FROM secrets WHERE name = ?`).get(name) as SecretRow | undefined;
   }
 
   /**
@@ -459,7 +502,7 @@ export class Secrets {
    */
   fillFor(cardId: string, value: string): { name: string } {
     const store = this.needStore();
-    const r = this.db.prepare('SELECT * FROM secrets WHERE waiting_card = ? ORDER BY name LIMIT 1').get(cardId) as SecretRow | undefined;
+    const r = this.db.prepare(`SELECT ${COLS} FROM secrets WHERE waiting_card = ? ORDER BY name LIMIT 1`).get(cardId) as SecretRow | undefined;
     if (!r) throw new NotFoundError('this task waits for no secret (it was added or dismissed already)');
     const card = this.kanban?.get(cardId);
     if (!card?.assignee) throw new ConflictError('this task has no agent to give the secret to');
@@ -496,7 +539,7 @@ export class Secrets {
   resume(): void {
     const kanban = this.kanban;
     if (!kanban || !this.store || this.locked()) return; // a locked store: resumed at the unlock (changed())
-    const rows = this.db.prepare('SELECT * FROM secrets WHERE waiting_card IS NOT NULL').all() as SecretRow[];
+    const rows = this.db.prepare(`SELECT ${COLS} FROM secrets WHERE waiting_card IS NOT NULL`).all() as SecretRow[];
     if (!rows.length) return;
     let names: Set<string>;
     try {
@@ -558,7 +601,7 @@ export class Secrets {
   envFor(agentId: string, projectId: string, base: NodeJS.ProcessEnv, command: string): NodeJS.ProcessEnv {
     const env = { ...base };
     for (const n of [...this.modelKeyNames(), ...ENGINE_ONLY]) delete env[n];
-    const rows = this.db.prepare('SELECT * FROM secrets').all() as SecretRow[];
+    const rows = this.db.prepare(`SELECT ${COLS} FROM secrets`).all() as SecretRow[];
     for (const r of rows) if (r.kind === 'model_key') delete env[r.name];
     for (const n of Object.keys(env)) if (isInternalEntry(n)) delete env[n];
     const mine = rows.filter((r) => r.kind === 'agent' && grantedTo(toInfo(r, false), agentId, projectId));
@@ -616,7 +659,7 @@ export class Secrets {
    */
   stepSecretProblem(names: string[], projectId: string): string | null {
     for (const n of names) {
-      const r = this.db.prepare('SELECT * FROM secrets WHERE name = ?').get(n) as SecretRow | undefined;
+      const r = this.db.prepare(`SELECT ${COLS} FROM secrets WHERE name = ?`).get(n) as SecretRow | undefined;
       if (isTokenEntry(n) || r?.kind === 'model_key' || this.modelKeyNames().includes(n) || ENGINE_ONLY.includes(n)) return `${n} is a model key or a sign-in: a command step never gets it`;
       if (!r || r.kind !== 'agent' || (r.project !== null && r.project !== projectId)) return `there is no secret ${n} for this project (Settings → Secrets)`;
     }
@@ -632,7 +675,7 @@ export class Secrets {
   envForStep(names: string[], projectId: string, base: NodeJS.ProcessEnv, usedBy: string): NodeJS.ProcessEnv {
     const env = { ...base };
     for (const n of [...this.modelKeyNames(), ...ENGINE_ONLY]) delete env[n];
-    const rows = this.db.prepare('SELECT * FROM secrets').all() as SecretRow[];
+    const rows = this.db.prepare(`SELECT ${COLS} FROM secrets`).all() as SecretRow[];
     for (const r of rows) if (r.kind === 'model_key' || r.kind === 'agent') delete env[r.name];
     for (const n of Object.keys(env)) if (isTokenEntry(n)) delete env[n];
     const problem = this.stepSecretProblem(names, projectId);
@@ -829,8 +872,11 @@ export function redactWindow(
 }
 
 /** An agent secret this agent may use in a run of `projectId`: global or that project's, and granted to it. */
-const grantedTo = (s: Pick<SecretInfo, 'kind' | 'grant' | 'agents' | 'project'>, agentId: string, projectId: string) =>
-  s.kind === 'agent' && (s.project === null || s.project === projectId) && (s.grant === 'all' || (s.grant === 'agents' && s.agents.includes(agentId)));
+const grantedTo = (s: Pick<SecretInfo, 'kind' | 'grant' | 'agents' | 'project' | 'projects'>, agentId: string, projectId: string) =>
+  s.kind === 'agent' &&
+  (s.project === null || s.project === projectId) &&
+  // #559: granted to the run's project reaches every run there; until named agents go, a grant to the agent too.
+  (s.projects.includes(projectId) || s.grant === 'all' || (s.grant === 'agents' && s.agents.includes(agentId)));
 
 const toInfo = (r: SecretRow, hasValue: boolean): SecretInfo => ({
   name: r.name,
@@ -839,6 +885,7 @@ const toInfo = (r: SecretRow, hasValue: boolean): SecretInfo => ({
   grant: r.grant_to,
   agents: JSON.parse(r.agents) as string[],
   project: r.project,
+  projects: r.granted_projects ? (JSON.parse(r.granted_projects) as string[]) : [],
   hasValue,
   createdBy: r.created_by,
   createdCard: r.created_card,

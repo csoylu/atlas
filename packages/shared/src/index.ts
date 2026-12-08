@@ -1858,6 +1858,8 @@ export interface SecretInfo {
   agents: string[];
   /** Null = global (every project); else the project that owns it: only its runs get it, only its members can be granted it. */
   project: string | null;
+  /** #559: the projects it is granted to: every run in one of them gets it, whatever agent runs it. */
+  projects: string[];
   /** False when the row exists but the store holds no value (a crash between the two writes, or an agent's request). */
   hasValue: boolean;
   /** 'user' or an agent id. */

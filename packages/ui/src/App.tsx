@@ -23,7 +23,9 @@ import { useTheme } from './theme.ts';
 import { SettingsView } from './SettingsView.tsx';
 import { UpdateBadge, UpdateDialog } from './UpdateDialog.tsx';
 import { SecretsBadge } from './SecretsPage.tsx';
-import { settingsLabel, settingsRoute, type SettingsPage } from './settingsPages.ts';
+import { projectRoute, settingsLabel, settingsRoute, type SettingsPage } from './settingsPages.ts';
+import { ProjectPage } from './ProjectPage.tsx';
+import { NewProject } from './ProjectsPage.tsx';
 import { registerAgents } from './agentTint.ts';
 import { ArchiveIcon, ChatTreeList, DeleteIcon } from './ChatTree.tsx';
 import { forest, lineage, STATE_WORD, stateOf } from './chatTree.ts';
@@ -37,7 +39,7 @@ import { groupCount } from './workflowView.ts';
 import { effectiveFilter, inFilter, ProjDot, ProjTag, ProjectsCtx, projectsInfo, useProjectFilter } from './projects.tsx';
 import { backOf, groupCollapsed, NARROW, setGroupCollapsed, setSidebarFolded, sidebarFolded, STRIP, tabOf, type Tab } from './shell.ts';
 import { useMedia } from './Inbox.tsx';
-import { ErrorState, Toast } from './Kit.tsx';
+import { EmptyState, ErrorState, Toast } from './Kit.tsx';
 import { StatusMemory, type ToastMsg } from './toast.ts';
 
 /**
@@ -45,15 +47,21 @@ import { StatusMemory, type ToastMsg } from './toast.ts';
  * #/workflows[/<id>[/runs[/<run id>]]], #/chat/<id> or #/settings/<page>. Old links #/doc/<id> go to the Library viewer, #/schedules to #/workflows, #/canvas/<id> to the Library. Old settings hashes (#/agents, #/models, #/settings/canvas) are rewritten in place.
  * `?card=<id>` on any route opens that task in the side panel on the right of it (#/chat/c_1?card=c_2, #222).
  */
-type View = 'inbox' | 'chat' | 'board' | 'library' | 'workflows' | 'settings' | 'chats' | 'more';
+type View = 'inbox' | 'chat' | 'board' | 'library' | 'workflows' | 'settings' | 'chats' | 'more' | 'project';
 /** The screen under the task panel, for its « ‹ Back » button (overlay and phone). */
-const BACK: Record<View, string> = { inbox: 'Inbox', chat: 'Chat', board: 'Board', library: 'Library', workflows: 'Workflows', settings: 'Settings', chats: 'Chats', more: 'More' };
+const BACK: Record<View, string> = { inbox: 'Inbox', chat: 'Chat', board: 'Board', library: 'Library', workflows: 'Workflows', settings: 'Settings', chats: 'Chats', more: 'More', project: 'Project' };
 type Route = { view: View; target: string | null; card: string | null; /** What follows #/settings/memory: a scope or m12. */ rest: string };
 function useRoute(): [Route, (hash: string) => void] {
   const parse = (): Route => ({ rest: '', ...parseView(), card: splitHash(location.hash).card });
   const parseView = (): { view: View; target: string | null; rest?: string } => {
     const { path, card } = splitHash(location.hash);
     const [, view, id] = path.split('/');
+    // A project's page (#559): #/project/<id>; old #/settings/projects[/<id>] links land there.
+    const proj = projectRoute(path);
+    if (proj) {
+      if (path !== proj.path) history.replaceState(null, '', proj.path + location.hash.slice(path.length));
+      return { view: 'project', target: proj.id };
+    }
     // Settings pages, old settings hashes, and #/settings/memory[/<scope> | /m12] (old #/library/memory… links too, #87).
     const settings = settingsRoute(path);
     if (settings) {
@@ -346,6 +354,12 @@ export function App() {
   useEffect(() => {
     if (route.view === 'settings' && route.target) localStorage.setItem('atlas.settings', route.target);
   }, [route.view, route.target]);
+  // #/project alone (an old Settings → Projects link): the default project's page, as the list is gone (#559).
+  useEffect(() => {
+    if (route.view !== 'project' || route.target || !pinfo.active.length) return;
+    const p = pinfo.active.find((x) => x.isDefault) ?? pinfo.active[0]!;
+    location.replace('#/project/' + encodeURIComponent(p.id));
+  }, [route.view, route.target, pinfo]);
   // Chats and More are the narrow window's tabs: a wide window has them in the sidebar, so it goes home.
   useEffect(() => {
     if (!narrow && (route.view === 'chats' || route.view === 'more')) location.replace('#/');
@@ -422,6 +436,22 @@ export function App() {
           setProjects((ps) => ps.map((p) => (p.id !== other.id ? p : { ...p, members: p.members.map((m) => (m.agentId === agentId ? { ...m, mainChat: c.id } : m)) })));
         else setAgents((as) => as.map((a) => (a.id === agentId ? { ...a, mainChat: c.id } : a)));
         location.replace(withCard('#/chat/' + c.id, splitHash(location.hash).card));
+      },
+      (e: Error) => setError(e.message),
+    );
+  }, []);
+  /**
+   * The project page's « New chat » (#559): a fresh chat in the project with its lead (a member with a workspace when
+   * the lead has none). Named agents go in Atlas v2 task 4; chats without them come in task 2.
+   */
+  const newProjectChat = useCallback((project: Project) => {
+    const ready = project.members.filter((m) => m.home || m.cloneState === 'ready');
+    const agentId = ready.find((m) => m.agentId === project.lead)?.agentId ?? ready[0]?.agentId;
+    if (!agentId) return setError(`${project.name} has no agent with a workspace yet: add a member below.`);
+    api.newMainChat(agentId, project.isDefault ? undefined : project.id).then(
+      (c) => {
+        setChats((cs) => (cs.some((x) => x.id === c.id) ? cs : [c, ...cs]));
+        location.hash = '#/chat/' + c.id;
       },
       (e: Error) => setError(e.message),
     );
@@ -544,8 +574,18 @@ export function App() {
   const agentDot = (id: string) => (
     <AgentFace id={id} />
   );
-  const crumb: { parts: ReactNode[]; title: string; titleIcon?: ReactNode; sub?: string; tag?: ReactNode } =
-    route.view === 'chat'
+  const openProject = route.view === 'project' ? pinfo.byId(route.target) : undefined;
+  const crumb: { parts: ReactNode[]; title: string; titleIcon?: ReactNode; sub?: ReactNode; tag?: ReactNode } =
+    route.view === 'project'
+      ? openProject
+        ? {
+            parts: [],
+            titleIcon: <span className="crumb-dot"><ProjDot hue={openProject.colour} /></span>,
+            title: openProject.name,
+            sub: openProject.repo ? <span className="mono">{openProject.repo}</span> : 'No repo',
+          }
+        : { parts: [], title: route.target === 'new' ? 'New project' : 'Project' }
+      : route.view === 'chat'
       ? openChat && openIsMain
         ? { parts: projCrumb ? [projCrumb] : [], title: openChat.assignee ?? openChat.title, titleIcon: agentDot(openChat.assignee ?? ''), sub: agentSub(openChat) }
         : openChat && openChat.parentChat
@@ -594,12 +634,7 @@ export function App() {
               ? { parts: [<a key="w" className="crumb-link" href="#/workflows">Workflows</a>], title: openWorkflow?.name ?? 'Workflow', tag: openWorkflow && <ProjTag id={openWorkflow.projectId} global /> }
               : { parts: [], title: 'Workflows', sub: groupCount(wfShown) }
             : route.view === 'settings'
-              ? route.target === 'projects' && route.rest
-              ? {
-                  parts: [<span key="s" className="crumb-part">Settings</span>, <a key="p" className="crumb-link" href="#/settings/projects">Projects</a>],
-                  title: pinfo.byId(route.rest.split('/')[0])?.name ?? (route.rest === 'new' ? 'New project' : 'Project'),
-                }
-              : route.target === 'agents' && route.rest
+              ? route.target === 'agents' && route.rest
                 ? { parts: [<span key="s" className="crumb-part">Settings</span>, <a key="a" className="crumb-link" href="#/settings/agents">Agents</a>], title: '@' + route.rest }
                 : route.target
                   ? { parts: [<span key="s" className="crumb-part">Settings</span>], title: settingsLabel(route.target as SettingsPage) }
@@ -695,18 +730,30 @@ export function App() {
       const groupUnread = (groupFolded || folded || strip) && mine.some((c) => c.unread);
       return (
         <section key={p.id} className="side-agents" aria-label={p.name}>
-          <button
-            type="button"
-            className="side-group side-proj"
-            aria-expanded={!groupFolded}
-            title={(groupFolded ? 'Show' : 'Hide') + ` ${p.name}'s chats` + (groupUnread ? ' · unread reply' : '')}
-            onClick={() => (setGroupCollapsed(p.id, !groupFolded), setFolds((n) => n + 1))}
-          >
-            <ProjDot hue={p.colour} />
-            <span className="side-proj-name">{p.name}</span>
-            {groupUnread && <span className="unread-dot" aria-label="unread reply" />}
-            <Icon.chevDown />
-          </button>
+          {/* The name opens the project's page (#559, decision 2a); the chevron folds its chats (#264). */}
+          <div className={'side-group side-proj' + (route.view === 'project' && route.target === p.id ? ' on' : '')}>
+            <button
+              type="button"
+              className="side-proj-open"
+              aria-current={route.view === 'project' && route.target === p.id ? 'page' : undefined}
+              title={`Open ${p.name}'s page` + (groupUnread ? ' · unread reply' : '')}
+              onClick={() => go('#/project/' + encodeURIComponent(p.id))}
+            >
+              <ProjDot hue={p.colour} />
+              <span className="side-proj-name">{p.name}</span>
+              {groupUnread && <span className="unread-dot" aria-label="unread reply" />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn side-proj-fold"
+              aria-expanded={!groupFolded}
+              aria-label={(groupFolded ? 'Show' : 'Hide') + ` ${p.name}'s chats`}
+              title={(groupFolded ? 'Show' : 'Hide') + ` ${p.name}'s chats`}
+              onClick={() => (setGroupCollapsed(p.id, !groupFolded), setFolds((n) => n + 1))}
+            >
+              <Icon.chevDown />
+            </button>
+          </div>
           {!groupFolded && (
             <ChatTreeList nodes={nodes} label={`Chats of ${p.name}`} {...treeRow}>
               {openers.map((a) => (
@@ -939,6 +986,18 @@ export function App() {
             {badges}
             {foot}
           </div>
+        ) : route.view === 'project' ? (
+          route.target === 'new' ? (
+            <div className="settings-main settings-view">
+              <div className="setb">
+                <NewProject agents={agents} onDone={() => history.back()} onError={fail} />
+              </div>
+            </div>
+          ) : openProject ? (
+            <ProjectPage key={openProject.id} project={openProject} agents={agents} cards={cards} workflows={workflows} models={models} onNewChat={newProjectChat} onError={fail} />
+          ) : (
+            <EmptyState title={pinfo.all.length ? 'This project is not there any more' : 'Loading…'} />
+          )
         ) : route.view === 'workflows' ? (
           <WorkflowsView
             workflows={workflows}

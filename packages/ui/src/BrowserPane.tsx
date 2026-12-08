@@ -281,7 +281,7 @@ export function BrowserPane(props: {
             </p>
             <div className="row">
               {tab.projectId && (
-                <a className="btn small" href={'#/settings/projects/' + encodeURIComponent(tab.projectId)}>
+                <a className="btn small" href={'#/project/' + encodeURIComponent(tab.projectId)}>
                   Network setting
                 </a>
               )}

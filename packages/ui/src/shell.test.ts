@@ -18,7 +18,7 @@ describe('narrow shell (#264)', () => {
     expect(backOf('settings', 'agents')?.hash).toBe('#/settings');
     expect(backOf('settings', 'memory', 'm12')?.hash).toBe('#/settings');
     expect(backOf('settings', 'agents', 'munih')?.hash).toBe('#/settings/agents');
-    expect(backOf('settings', 'projects', 'datinel')?.hash).toBe('#/settings/projects');
+    expect(backOf('project', 'datinel')?.hash).toBe('#/chats');
     expect(backOf('workflows', null)?.hash).toBe('#/more');
     expect(backOf('workflows', 'wf_1')?.hash).toBe('#/workflows');
     for (const top of ['inbox', 'board', 'library', 'chats', 'more']) expect(backOf(top, null)).toBeNull();

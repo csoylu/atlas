@@ -251,6 +251,7 @@ export class Prompts {
       roster,
       'Reach another agent with agent_message, or task_message in one of its tasks.',
       '',
+      ...briefOf(project.name, project.instructions, name),
       ...projectInstructions(workdir),
     ];
     // Volatile tail (changes during a conversation): after the cache breakpoint, so a change re-reads the prefix.
@@ -283,6 +284,13 @@ export function today(now = new Date()): string {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const date = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: zone });
   return `${date} (${zone})`;
+}
+
+/** The project's own instructions (#559), set on its page: every run in the project starts with them. Empty if none. */
+export function briefOf(project: string, instructions: string, user: string): string[] {
+  const text = instructions.trim();
+  if (!text) return [];
+  return [`# ${project}: instructions`, `Written by ${user} on the project's page; they hold for every run in ${project}.`, '', text, ''];
 }
 
 /**

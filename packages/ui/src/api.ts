@@ -1,4 +1,4 @@
-import type { ChildChat, ClientEvent, PaneSees, About, Account, Agent, Card, CardStatus, ChatGptModel, ChatGptStatus, ChatUsage, ClaudePlanModel, ClaudePlanStatus, ClearEvent, CompactResult, CreateAccount, CreateAgent, CreateCard, CreateModel, CreatePlanAccount, CreateWorkflow, Doc, DocContent, DocHit, PostComment, PostQuote, DocVersion, FileChange, Folder, Inbox, LocalModel, LocalPull, LocalStatus, Memory, MemoryBudget, MemoryChange, MemoryProposal, MemoryQuery, Message, Model, ModelTest, Notification, PanelTab, PlanProvider, WsListing, WsFile, WsStat, WsSaveResult, SaveWsFile, RewindPreview, RewindResult, Run, CreateSecret, SecretInfo, SecretList, SecretStoreStatus, UpdateSecret, SaveWorkflowGraph, ServerEvent, Settings, Timeline, ToolCallTiming, UpdateAccount, UpdateAgent, UpdateChatGpt, UpdateClaudePlan, UpdateLocal, UpdateMemory, UpdateModel, UpdatePlanAccount, UpdateStatus, UpdateVoice, Upload, UsageSummary, VoiceName, VoiceStatus, TriggerPreview, UpdateWorkflow, Workflow, WorkflowRun, WorkflowField, WorkflowRunContext, TaskWorkflow, RunWorkflow, Project, CreateProject, UpdateProject, UpdateMember, NetworkRefusal, NetworkPending, SandboxStatus, RepoCheck, WebhookInfo, TryCondition, ConditionTryResult, BrowserTab, BrowserStatus, BrowserShot, BrowserInspected, BrowserBounds, BrowserPill } from '@atlas/shared';
+import type { ChildChat, ClientEvent, PaneSees, About, Account, Agent, Card, CardStatus, ChatGptModel, ChatGptStatus, ChatUsage, ClaudePlanModel, ClaudePlanStatus, ClearEvent, CompactResult, CreateAccount, CreateAgent, CreateCard, CreateModel, CreatePlanAccount, CreateWorkflow, Doc, DocContent, DocHit, PostComment, PostQuote, DocVersion, FileChange, Folder, Inbox, LocalModel, LocalPull, LocalStatus, Memory, MemoryBudget, MemoryChange, MemoryProposal, MemoryQuery, Message, Model, ModelTest, Notification, PanelTab, PlanProvider, WsListing, WsFile, WsStat, WsSaveResult, SaveWsFile, RewindPreview, RewindResult, Run, CreateSecret, SecretInfo, SecretList, SecretStoreStatus, UpdateSecret, SaveWorkflowGraph, ServerEvent, Settings, Timeline, ToolCallTiming, UpdateAccount, UpdateAgent, UpdateChatGpt, UpdateClaudePlan, UpdateLocal, UpdateMemory, UpdateModel, UpdatePlanAccount, UpdateStatus, UpdateVoice, Upload, UsageSummary, VoiceName, VoiceStatus, TriggerPreview, UpdateWorkflow, Workflow, WorkflowRun, WorkflowField, WorkflowRunContext, TaskWorkflow, RunWorkflow, Project, ProjectFile, CreateProject, UpdateProject, CreateMemory, UpdateMember, NetworkRefusal, NetworkPending, SandboxStatus, RepoCheck, WebhookInfo, TryCondition, ConditionTryResult, BrowserTab, BrowserStatus, BrowserShot, BrowserInspected, BrowserBounds, BrowserPill } from '@atlas/shared';
 
 /** HTTP error with the parsed body (e.g. a 409's details). */
 export class ApiError extends Error {
@@ -168,7 +168,7 @@ export const api = {
   /** `project`: its main chat in that project (#214); omitted = the default project. */
   mainChat: (agentId: string, project?: string) => call<Card>('POST', `/agents/${agentId}/main-chat` + (project ? `?project=${encodeURIComponent(project)}` : '')),
   /** A fresh main chat; the previous one stays in History (the composer's /clear clears the context instead, #99). */
-  newMainChat: (agentId: string) => call<Card>('POST', `/agents/${agentId}/main-chat/new`),
+  newMainChat: (agentId: string, project?: string) => call<Card>('POST', `/agents/${agentId}/main-chat/new` + (project ? `?project=${encodeURIComponent(project)}` : '')),
   usage: (days = 30) => call<UsageSummary>('GET', `/usage?days=${days}`),
   cardUsage: (id: string) => call<ChatUsage>('GET', `/cards/${id}/usage`),
   chatgpt: () => call<ChatGptStatus>('GET', '/chatgpt'),
@@ -200,6 +200,7 @@ export const api = {
   deleteAgent: (id: string) => call<void>('DELETE', `/agents/${id}`),
   // ── Memory v2 (design §8): Settings → Memory, the Inbox digest ──
   memories: (q: MemoryQuery = {}) => call<Memory[]>('GET', '/memories?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString()),
+  addMemory: (m: CreateMemory) => call<Memory>('POST', '/memories', m),
   memory: (id: number) => call<Memory>('GET', `/memories/${id}`),
   updateMemory: (id: number, patch: UpdateMemory) => call<Memory>('PATCH', `/memories/${id}`, patch),
   /** Changes since `since` (default: the last 24 h), newest first. */
@@ -272,6 +273,13 @@ export const api = {
   projects: () => call<Project[]>('GET', '/projects?archived=1'),
   createProject: (p: CreateProject) => call<Project>('POST', '/projects', p),
   updateProject: (id: string, patch: UpdateProject) => call<Project>('PATCH', `/projects/${id}`, patch),
+  /** #559: « Grant a secret… » on the project's page, and taking it back. */
+  grantProjectSecret: (id: string, name: string) => call<Project>('POST', `/projects/${id}/secrets/${encodeURIComponent(name)}`),
+  revokeProjectSecret: (id: string, name: string) => call<Project>('DELETE', `/projects/${id}/secrets/${encodeURIComponent(name)}`),
+  /** #559: the shared folder of a project without a repo. */
+  projectFiles: (id: string) => call<ProjectFile[]>('GET', `/projects/${id}/files`),
+  addProjectFiles: (id: string, uploads: string[]) => call<ProjectFile[]>('POST', `/projects/${id}/files`, { uploads }),
+  removeProjectFile: (id: string, path: string) => call<ProjectFile[]>('DELETE', `/projects/${id}/files?path=${encodeURIComponent(path)}`),
   archiveProject: (id: string) => call<Project>('POST', `/projects/${id}/archive`),
   restoreProject: (id: string) => call<Project>('POST', `/projects/${id}/restore`),
   repoCheck: (repo: string) => call<RepoCheck>('GET', `/projects/repo-check?repo=${encodeURIComponent(repo)}`),

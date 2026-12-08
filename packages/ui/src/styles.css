@@ -403,11 +403,15 @@ select { padding: 4px 8px; }
 .side-group { display: flex; align-items: center; gap: 4px; padding: 14px 4px 4px 8px; font-size: var(--fs-small); font-weight: var(--fw-medium); color: var(--faint); flex: none; }
 .side-group .icon-btn { margin-left: auto; width: 22px; height: 22px; }
 /* A project's group: folds its agents (#264), the state per project in localStorage. */
-.side-proj { width: 100%; border: 0; background: none; text-align: left; border-radius: 0; padding-right: 8px; }
-.side-proj:hover { color: var(--text); }
+.side-proj { width: 100%; padding-right: 2px; gap: 2px; }
+/* The name opens the project's page (#559); the chevron folds the group. */
+.side-proj-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; height: 26px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.side-proj-open:hover { color: var(--text); }
+.side-proj.on { color: var(--text); background: var(--active); box-shadow: inset 2px 0 0 var(--accent-mark); }
 .side-proj-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-group .side-proj-fold { width: 24px; height: 24px; flex: none; margin-left: 0; color: var(--muted); }
 .side-proj .icon { flex: none; transition: transform var(--fast); }
-.side-proj[aria-expanded='false'] .icon { transform: rotate(-90deg); }
+.side-proj-fold[aria-expanded='false'] .icon { transform: rotate(-90deg); }
 .side-agents { display: flex; flex-direction: column; gap: 1px; flex: none; }
 /* Chats: the history, latest first, scrolling on its own. */
 .side-chats { flex: 1 1 auto; min-height: 96px; display: flex; flex-direction: column; }
@@ -1843,8 +1847,8 @@ button.msg-quote:hover { color: var(--text); }
 .app { transition: grid-template-columns var(--fast); }
 .app:is(.folded, .strip:has(.side-doc.side)) .sidebar { padding: 10px 8px 8px; align-items: stretch; overflow-x: hidden; }
 .electron-mac .app:is(.folded, .strip:has(.side-doc.side)) .sidebar { padding-top: 40px; }
-.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item > span:not(.dot-avatar):not(.nav-count):not(.live-fly):not(.unread-dot), .nav-kbd, .side-group:not(.side-proj), .side-proj-name, .side-proj .icon, .me-name, .me-scope, .side-running, .side-chats, .ct, .update-badge-label, .update-badge-v) { display: none; }
-.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item, .side-proj) { justify-content: center; padding-left: 0; padding-right: 0; position: relative; }
+.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item > span:not(.dot-avatar):not(.nav-count):not(.live-fly):not(.unread-dot), .nav-kbd, .side-group:not(.side-proj), .side-proj-name, .side-proj-fold, .me-name, .me-scope, .side-running, .side-chats, .ct, .update-badge-label, .update-badge-v) { display: none; }
+.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item, .side-proj, .side-proj-open) { justify-content: center; padding-left: 0; padding-right: 0; position: relative; }
 /* The Inbox count: a small badge on the icon's corner. */
 .app:is(.folded, .strip:has(.side-doc.side)) .nav-count { position: absolute; top: 1px; right: 2px; margin: 0; min-width: 16px; height: 16px; padding: 0 3px; }
 /* A project: only its colour square (still the button that folds its group), an unread reply on its corner. */
@@ -3590,6 +3594,45 @@ button.wfl-ghead:hover { color: var(--text); background: var(--hover); }
   .set-ctl .segmented { width: 100%; }
   .set-ctl .segmented button { flex: 1; height: 32px; white-space: nowrap; padding: 0 6px; }
   .set-ctl input:not([type=checkbox]), .set-ctl textarea, .set-ctl select { font-size: var(--fs-large); } /* iOS zooms in below 16 px */
+}
+
+/* ── A project's page (#559, Atlas v2 mockup §2): the brief (set-rows), its workflows, then name and agents. ── */
+.proj-page .setb { max-width: 900px; }
+.proj-page .setb > .set-sec:not(.first) { margin-top: 28px; }
+.proj-page .set-ctl { align-items: center; }
+.proj-page .set-ctl > textarea { width: 100%; resize: vertical; }
+.proj-page .set-ctl > .btn { flex: none; }
+.proj-page .set-ctl > .set-val { flex: 1 1 auto; padding-top: 0; }
+.proj-page .set-ctl > .set-val.mono { flex: 0 1 auto; font-family: var(--mono); font-size: var(--fs-small); }
+.pp-muted { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.set-row .set-val.pp-muted { color: var(--muted); }
+.pp-found { color: var(--dn-ink); font-weight: var(--fw-medium); }
+.pp-saved { color: var(--muted); }
+.pp-sub { color: var(--muted); font-size: var(--fs-small); line-height: var(--lh-normal); flex: none; }
+select.pp-unset { color: var(--muted); }
+.pp-inline { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.pp-inline > input, .pp-inline > select { flex: 1; min-width: 0; }
+.pp-list { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; border: 1px solid var(--line); }
+.pp-list > li { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 2px 4px 2px 10px; font-size: var(--fs-base); color: var(--text); }
+.pp-list > li + li { border-top: 1px solid var(--line); }
+.pp-list > li.pp-li-edit { padding: 8px; }
+.pp-li-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-list .icon-btn { width: 28px; height: 28px; flex: none; color: var(--muted); }
+.pp-mem-edit { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.pp-mem-edit textarea { width: 100%; resize: vertical; }
+.pp-mem-acts { display: flex; align-items: center; gap: 8px; }
+.pp-mem-acts .head-sp { flex: 1; }
+.pp-wfrow { align-items: center; color: inherit; text-decoration: none; }
+.settings-view a.pp-wfrow { color: inherit; }
+.pp-wfrow:hover { border-color: var(--text); }
+.pp-wfrow > .wf-ico { width: 28px; height: 28px; margin: 0; }
+.pp-wfrow .badge { margin-left: 8px; }
+.model-row.add.pp-add { display: flex; align-items: center; gap: 8px; text-decoration: none; }
+.settings-view a.pp-add { color: var(--muted); }
+.crumb-dot { display: inline-flex; align-items: center; margin-right: 8px; }
+.side-proj .proj-dot { flex: none; }
+@media (width <= 640px) {
+  .proj-page .setb { padding: 14px 14px 40px; }
 }
 
 /* ── Settings → Workspaces (#308, mockup #299 v8, fields of #298 §2.5). A member is a <details>: the summary is its

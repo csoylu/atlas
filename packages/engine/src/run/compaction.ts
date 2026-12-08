@@ -177,7 +177,7 @@ export class Compaction {
       .join('\n\n');
     this.kanban.setNaming(cardId, true);
     void (async () => {
-      const { model, provider } = this.models.provider(card.modelId ?? this.agents.get(card.assignee ?? '').modelId);
+      const { model, provider } = this.models.provider(this.kanban.modelOf(card) ?? this.agents.get(card.assignee ?? '').modelId);
       const res = await provider.complete(
         {
           model: model.name,

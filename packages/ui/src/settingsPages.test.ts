@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { findSettings, SETTINGS_GROUPS, SETTINGS_PAGES, settingsLabel, settingsPageOf, settingsRoute } from './settingsPages.ts';
+import { findSettings, SETTINGS_GROUPS, SETTINGS_PAGES, settingsLabel, settingsPageOf, settingsRoute, projectRoute } from './settingsPages.ts';
 
 describe('settings routes', () => {
   it('has the navigation of the remake (#307): Team, Models (four pages), App', () => {
     expect(SETTINGS_GROUPS.map((g) => [g.title, g.pages.map((p) => p.id)])).toEqual([
-      ['Team', ['projects', 'agents', 'workspaces', 'memory', 'secrets']],
+      ['Team', ['agents', 'workspaces', 'memory', 'secrets']],
       ['Models', ['model-list', 'subscriptions', 'api-keys', 'local']],
       ['App', ['profile', 'appearance', 'voice', 'usage', 'about']],
     ]);
@@ -46,10 +46,14 @@ describe('settings routes', () => {
     expect(settingsLabel('models')).toBe('Agents');
     expect(settingsLabel('nope')).toBe('Agents');
   });
-  it('opens a project page at #/settings/projects/<id> (#217) and an agent page at #/settings/agents/<id> (#272)', () => {
-    expect(settingsRoute('#/settings/projects')).toEqual({ page: 'projects', rest: '', path: '#/settings/projects' });
-    expect(settingsRoute('#/settings/projects/datinel')).toEqual({ page: 'projects', rest: 'datinel', path: '#/settings/projects/datinel' });
-    expect(settingsRoute('#/settings/projects/new')).toEqual({ page: 'projects', rest: 'new', path: '#/settings/projects/new' });
+  it('opens a project page at #/project/<id> (#559), old #/settings/projects links too, and an agent page at #/settings/agents/<id> (#272)', () => {
+    expect(settingsRoute('#/settings/projects')).toBeNull();
+    expect(settingsRoute('#/settings/projects/datinel')).toBeNull();
+    expect(projectRoute('#/project/datinel')).toEqual({ id: 'datinel', path: '#/project/datinel' });
+    expect(projectRoute('#/project/new')).toEqual({ id: 'new', path: '#/project/new' });
+    expect(projectRoute('#/settings/projects/datinel/repo')).toEqual({ id: 'datinel', path: '#/project/datinel' });
+    expect(projectRoute('#/settings/projects')).toEqual({ id: null, path: '#/project' });
+    expect(projectRoute('#/settings/agents/munih')).toBeNull();
     expect(settingsRoute('#/settings/agents/munih')).toEqual({ page: 'agents', rest: 'munih', path: '#/settings/agents/munih' });
   });
   it('leaves other views alone', () => {

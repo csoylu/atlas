@@ -1,0 +1,1 @@
+## Added · #559 · Each project has its own page (click its name in the sidebar): instructions for every run, a default model, a shared folder when there is no repo, its memory, secrets granted to the project only, and its workflows; it replaces Settings → Projects.
