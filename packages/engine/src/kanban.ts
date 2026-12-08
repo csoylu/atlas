@@ -35,7 +35,7 @@ import { stallOf } from './stalls.ts';
 import { reviewOffOf } from './reviewFlow.ts';
 import { triageOffOf } from './triageFlow.ts';
 import { recordPrEvent, recordTaskEvent } from './workflowEvents.ts';
-import { assertActive, defaultProjectId, defaultProjectOrNull, isMember, leadOf, projectForNewCard, projectRow, resolveProject, scopeFor } from './projects.ts';
+import { assertActive, cardModel, defaultProjectId, defaultProjectOrNull, isMember, leadOf, projectForNewCard, projectRow, resolveProject, scopeFor } from './projects.ts';
 
 interface CardRow {
   id: string;
@@ -201,6 +201,11 @@ export class Kanban {
     private db: Db,
     private bus: Bus,
   ) {}
+
+  /** The model a card runs on before its agent's (#559): its own, else a chat's project default. null = the agent's. */
+  modelOf(card: Pick<Card, 'modelId' | 'projectId' | 'board'>): string | null {
+    return cardModel(this.db, card);
+  }
 
   private toCard(r: CardRow, parents: string[]): Card {
     // A transient wait is stored in the block columns of a 'todo' card (#131): shown as `retry`, never as a block.

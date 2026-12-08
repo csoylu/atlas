@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { WebSocketServer } from 'ws';
 import type { ChatReads } from './chatReads.ts';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import { AddCardImages, CreateCard, SaveWsFile, CreateModel, CreateSecret, SaveCardSecret, SecretsPassword, UnlockSecrets, UpdateSecret, fileInfo, fileLine, isTimeZone, opensInTab, parseFileLine, PostMessage, RewindRequest, SlashCommand, TriggerPreview, UpdateModel, UpdateVoice } from '@atlas/shared';
 import type { Agents } from './agents.ts';
 import type { Models } from './models.ts';
@@ -1262,6 +1262,39 @@ export function createApi(deps: {
   /** Delete a removed member's kept workspace from disk: only on Master's explicit action (#214). */
   app.delete('/api/projects/:id/kept/:agent', (req, res) => {
     res.json(projects.deleteKept(req.params.id, req.params.agent));
+  });
+  /** « Grant a secret… » on the project's page (#559): every run in the project gets it. */
+  app.post('/api/projects/:id/secrets/:name', (req, res) => {
+    const p = projects.get(req.params.id);
+    deps.secrets.grantProject(req.params.name, p.id, { by: 'user' });
+    const project = projects.get(p.id);
+    bus.emit({ type: 'project.updated', project });
+    res.json(project);
+  });
+  app.delete('/api/projects/:id/secrets/:name', (req, res) => {
+    const p = projects.get(req.params.id);
+    deps.secrets.revokeProject(req.params.name, p.id, { by: 'user' });
+    const project = projects.get(p.id);
+    bus.emit({ type: 'project.updated', project });
+    res.json(project);
+  });
+  /** The shared folder of a project without a repo (#559): its files; staged uploads (POST /api/uploads) go in by name. */
+  app.get('/api/projects/:id/files', (req, res) => {
+    res.json(projects.files(req.params.id));
+  });
+  app.post('/api/projects/:id/files', async (req, res) => {
+    const ids = z.object({ uploads: z.array(z.string()).min(1).max(20) }).parse(req.body).uploads;
+    const p = projects.get(req.params.id);
+    projects.assertActive(p.id, 'its folder');
+    const dir = projects.sharedDir(p.id);
+    await uploads.place(ids, dir, () => null, { maxImages: 20, max: 20, per: 'upload', plain: true });
+    bus.emit({ type: 'project.updated', project: projects.get(p.id) });
+    res.status(201).json(projects.files(p.id));
+  });
+  app.delete('/api/projects/:id/files', (req, res) => {
+    const path = String(req.query.path ?? '');
+    projects.removeFile(req.params.id, path);
+    res.json(projects.files(req.params.id));
   });
   app.post('/api/projects/:id/restore', (req, res) => {
     res.json(projects.restore(req.params.id));

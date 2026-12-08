@@ -17,6 +17,7 @@ const secret = (over: Partial<SecretInfo>): SecretInfo => ({
   grant: 'none',
   agents: [],
   project: null,
+  projects: [],
   hasValue: true,
   createdBy: 'user',
   createdCard: null,

@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { CreateProject, PROJECT_HUES, UpdateMember, UpdateProject, type CloneState, type NetworkLevel, type KeptWorkspace, type Project, type ProjectMember, type RepoCheck } from '@atlas/shared';
+import { CreateProject, PROJECT_HUES, UpdateMember, UpdateProject, type CloneState, type NetworkLevel, type KeptWorkspace, type Project, type ProjectFile, type ProjectMember, type RepoCheck } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanban.ts';
@@ -26,6 +26,8 @@ interface ProjectRow {
   status: 'active' | 'archived';
   created_at: string;
   archived_at: string | null;
+  instructions: string;
+  default_model: string | null;
 }
 interface MemberRow {
   project_id: string;
@@ -59,6 +61,11 @@ function homeDir(db: Db, dataDir: string, agentId: string): string {
  * (data/workspaces/<agent>, its home project's workspace), or a run there would reach the other project's files.
  */
 export const cloneDir = (dataDir: string, agentId: string, projectId: string) => resolve(dataDir, 'projects', projectId, agentId);
+/**
+ * The shared folder of a project without a repo (#559): every chat of the project reads and writes the same files.
+ * Outside every agent's workdir and every clone (data/projects/<project>/<agent>), so no other project's run reaches it.
+ */
+export const projectFilesDir = (dataDir: string, projectId: string) => resolve(dataDir, 'project-files', projectId);
 /** Where #214 put the clones, inside the home workdir: moved to cloneDir at start (Projects.relocateClones). */
 export const legacyCloneDir = (dataDir: string, agentId: string, projectId: string) => resolve(dataDir, 'workspaces', agentId, projectId);
 
@@ -150,6 +157,16 @@ function stopRunRows(db: Db, where: string, params: unknown[], why: string): voi
   db.prepare(
     `UPDATE runs SET status = 'stopped', error = ?, ended_at = ? WHERE status = 'running' AND id IN (SELECT r.id FROM runs r JOIN cards c ON c.id = r.card_id WHERE ${where})`,
   ).run(why, new Date().toISOString(), ...params);
+}
+
+/**
+ * The model a card runs on before its agent's (#559): its own (picked above the composer), else, for a chat, its
+ * project's default model. null = the agent's. Tasks keep their agent's model (they go in Atlas v2).
+ */
+export function cardModel(db: Db, card: { modelId: string | null; projectId: string; board: string }): string | null {
+  if (card.modelId) return card.modelId;
+  if (card.board !== 'direct') return null;
+  return (db.prepare('SELECT default_model FROM projects WHERE id = ?').get(card.projectId) as { default_model: string | null } | undefined)?.default_model ?? null;
 }
 
 export const isMember = (db: Db, projectId: string, agentId: string): boolean =>
@@ -378,6 +395,11 @@ export class Projects {
           // The failed clones try the new name.
           this.db.prepare("UPDATE project_members SET clone_state = 'pending', clone_error = NULL WHERE project_id = ? AND clone_state = 'failed'").run(before.id);
         }
+        if (p.instructions !== undefined) this.db.prepare('UPDATE projects SET instructions = ? WHERE id = ?').run(p.instructions.trim(), before.id);
+        if (p.defaultModel !== undefined) {
+          if (p.defaultModel && !this.db.prepare('SELECT 1 FROM models WHERE id = ?').get(p.defaultModel)) throw new NotFoundError(`model ${p.defaultModel} does not exist`);
+          this.db.prepare('UPDATE projects SET default_model = ? WHERE id = ?').run(p.defaultModel, before.id);
+        }
         if (p.ciJob !== undefined) this.db.prepare('UPDATE projects SET ci_job = ? WHERE id = ?').run(p.ciJob, before.id);
         if (p.colour !== undefined) this.db.prepare('UPDATE projects SET colour = ? WHERE id = ?').run(p.colour, before.id);
         // Internet (#298 §2.4): read at each command and each proxied request, so it applies from the next one on.
@@ -448,6 +470,45 @@ export class Projects {
     return this.emit(p.id);
   }
 
+  /* ── Shared folder (#559) ───────────────────────────────────────────── */
+
+  /** The shared folder of a project without a repo; refused with a repo (each chat gets its own worktree there). */
+  sharedDir(id: string): string {
+    const p = this.get(id);
+    if (!p.filesDir) throw new ConflictError(`${p.name} has a repo: each chat works in its own worktree, there is no shared folder`);
+    mkdirSync(p.filesDir, { recursive: true });
+    return p.filesDir;
+  }
+
+  /** The shared folder's files (dot files and folders skipped), newest first, at most `max`. */
+  files(id: string, max = 500): ProjectFile[] {
+    const root = this.sharedDir(id);
+    const out: ProjectFile[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (e.name.startsWith('.')) continue;
+        const full = join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (e.isFile()) {
+          const st = statSync(full);
+          out.push({ path: relative(root, full).split(sep).join('/'), size: st.size, modifiedAt: st.mtime.toISOString() });
+        }
+      }
+    };
+    walk(root);
+    return out.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)).slice(0, max);
+  }
+
+  /** Remove one file of the shared folder (Master's own action on the page). */
+  removeFile(id: string, path: string): void {
+    const root = this.sharedDir(id);
+    const full = resolve(root, path);
+    if (full === root || !within(full, root)) throw new InvalidError(`${path} is not in the project's folder`);
+    if (!existsSync(full) || !statSync(full).isFile()) throw new NotFoundError(`no file ${path}`);
+    rmSync(full);
+    this.bus.emit({ type: 'project.updated', project: this.get(id) });
+  }
+
   /* ── Workspaces (#214) ───────────────────────────────────────────────── */
 
   /** The agent's workspace in a project (throws when it has none ready there). */
@@ -465,6 +526,9 @@ export class Projects {
    * folder is thrown away and the clone starts again: never half-ready). Archived projects wait for their restore.
    */
   resume(): void {
+    // The shared folder of each project without a repo (#559), made at creation and again at start if it went missing.
+    for (const r of this.db.prepare("SELECT id FROM projects WHERE repo IS NULL AND status = 'active'").all() as { id: string }[])
+      mkdirSync(projectFilesDir(this.o.dataDir, r.id), { recursive: true });
     const rows = this.db
       .prepare(
         `SELECT m.project_id, m.agent_id FROM project_members m JOIN projects p ON p.id = m.project_id
@@ -755,7 +819,9 @@ export class Projects {
     const kept = (this.db.prepare('SELECT * FROM kept_workspaces WHERE project_id = ? ORDER BY kept_at').all(r.id) as KeptRow[]).map(
       (k): KeptWorkspace => ({ agentId: k.agent_id, path: k.path, home: k.home === 1, keptAt: k.kept_at }),
     );
-    return { id: r.id, name: r.name, repo: r.repo, ciJob: r.ci_job, network: r.network, allowedHosts: JSON.parse(r.allowed_hosts) as string[], lead: r.lead, colour: r.colour, status: r.status, createdAt: r.created_at, archivedAt: r.archived_at, members, kept, isDefault: r.id === def };
+    return { id: r.id, name: r.name, repo: r.repo, ciJob: r.ci_job, network: r.network, allowedHosts: JSON.parse(r.allowed_hosts) as string[], lead: r.lead, colour: r.colour, status: r.status, createdAt: r.created_at, archivedAt: r.archived_at, members, kept, isDefault: r.id === def,
+      instructions: r.instructions, defaultModel: r.default_model, filesDir: r.repo ? null : projectFilesDir(this.o.dataDir, r.id),
+      secrets: (this.db.prepare('SELECT secret FROM secret_projects WHERE project_id = ? ORDER BY secret').all(r.id) as { secret: string }[]).map((x) => x.secret) };
   }
 
   private emit(id: string): Project {

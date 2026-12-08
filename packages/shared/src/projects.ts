@@ -127,6 +127,17 @@ export interface Project {
   members: ProjectMember[];
   /** Workspaces of removed members, still on disk. */
   kept: KeptWorkspace[];
+  /** #559: free text added to the prompt of every run in the project ('' = none). */
+  instructions: string;
+  /** #559: the model a chat with no model of its own uses, before the agent's; null = not set. */
+  defaultModel: string | null;
+  /**
+   * #559: a project without a repo has one shared folder (absolute path) its chats work in; null with a repo (each
+   * chat gets its own worktree).
+   */
+  filesDir: string | null;
+  /** #559: the secrets granted to the project (names): every run in it gets them as env vars. */
+  secrets: string[];
   /** The default project: what a task, chat or artifact gets when no project is given (the oldest active one). */
   isDefault: boolean;
 }
@@ -151,6 +162,9 @@ export const CreateProject = z.object({
 });
 export type CreateProject = z.input<typeof CreateProject>;
 
+/** The longest project instructions (#559): they go in every run's prompt. */
+export const PROJECT_INSTRUCTIONS_MAX = 20_000;
+
 /** PATCH /api/projects/:id. The repo is fixed once a member's clone is ready: giving another one is refused. */
 export const UpdateProject = z
   .object({
@@ -164,6 +178,10 @@ export const UpdateProject = z
     /** Internet level of its workspaces (#298 §2); applies from each workspace's next command. */
     network: NetworkLevel,
     allowedHosts: HostRules,
+    /** #559: free text every run in the project starts with; '' = none. */
+    instructions: z.string().max(PROJECT_INSTRUCTIONS_MAX),
+    /** #559: the model of a chat with no model of its own (before the agent's); null = not set. */
+    defaultModel: z.string().min(1).nullable(),
   })
   .partial();
 export type UpdateProject = z.input<typeof UpdateProject>;
@@ -179,4 +197,12 @@ export interface RepoCheck {
   instructions: string[];
   /** Why it was not found (gh's message), when found is false. */
   error: string | null;
+}
+
+/** GET /api/projects/:id/files (#559): the shared folder's files of a project without a repo, newest first. */
+export interface ProjectFile {
+  /** Path inside the folder, with / separators. */
+  path: string;
+  size: number;
+  modifiedAt: string;
 }

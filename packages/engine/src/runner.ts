@@ -346,7 +346,7 @@ export class Runner {
     if (this.compactingCards.has(cardId)) throw new ConflictError('already compacting this chat');
     const card = this.kanban.get(cardId);
     if (!card.assignee) throw new InvalidError('assign an agent first: /compact uses its model');
-    const { model, provider } = this.models.provider(card.modelId ?? this.agents.get(card.assignee).modelId);
+    const { model, provider } = this.models.provider(this.kanban.modelOf(card) ?? this.agents.get(card.assignee).modelId);
     // Only a message sent while the summary is written gets an answer afterwards: a reply the stop left owed (the
     // caller stopped that run on purpose) does not restart the agent (#99, zurich #100).
     // Rule H3 (#451): a call the stop left open is answered before the cut, so the cut never falls inside it (not a
@@ -733,8 +733,8 @@ export class Runner {
       const agent = this.agents.get(agentId);
       if (!agent.enabled) throw new ModelError(`agent ${agentId} is disabled`);
       const first = this.kanban.get(cardId);
-      // The card's own model (chosen above the composer) wins over the agent's.
-      const picked = this.models.provider(first.modelId ?? agent.modelId);
+      // The card's own model (chosen above the composer), else its project's default for a chat (#559), else the agent's.
+      const picked = this.models.provider(this.kanban.modelOf(first) ?? agent.modelId);
       const provider = picked.provider;
       let model = picked.model;
       // A local server's context window is re-read once per run, after the first answer (#336).

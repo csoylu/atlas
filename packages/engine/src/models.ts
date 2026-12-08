@@ -89,6 +89,8 @@ export class Models {
     if (!this.db.prepare('SELECT 1 FROM models WHERE id = ?').get(id)) throw new NotFoundError(`model ${id} does not exist`);
     const users = this.db.prepare('SELECT id FROM agents WHERE model_id = ?').all(id) as { id: string }[];
     if (users.length) throw new ConflictError(`model ${id} is used by ${users.map((u) => '@' + u.id).join(', ')}`);
+    const projects = this.db.prepare("SELECT name FROM projects WHERE default_model = ?").all(id) as { name: string }[];
+    if (projects.length) throw new ConflictError(`model ${id} is the default model of ${projects.map((p) => p.name).join(', ')}: pick another one on the project's page first`);
     this.db.prepare('DELETE FROM models WHERE id = ?').run(id);
   }
 

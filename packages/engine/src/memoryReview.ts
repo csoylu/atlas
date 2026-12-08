@@ -118,7 +118,7 @@ export class MemoryReview {
     const agentId = card.assignee;
     if (!agentId || this.running.has(card.id)) return [];
     const agent = this.agents.get(agentId);
-    const modelId = this.modelFor(card.modelId ?? agent.modelId);
+    const modelId = this.modelFor(this.kanban.modelOf(card) ?? agent.modelId);
     if (!modelId) return [];
     this.running.add(card.id);
     try {

@@ -351,7 +351,7 @@ export class Dispatcher {
     const c = this.kanban.get(cardId);
     // In Triage the workflow's agent step runs, not the assignee (#423): its Couldn't run says what fails.
     const agentId = c.status === 'triage' ? null : c.assignee;
-    const own = c.modelId;
+    const own = this.kanban.modelOf(c);
     const modelId = own ?? (agentId ? this.agents.list().find((a) => a.id === agentId)?.modelId : undefined);
     return modelId && this.models.list().find((m) => m.id === modelId)?.lastError ? modelId : null;
   }
@@ -408,7 +408,7 @@ export class Dispatcher {
   /** Why a ready card can't start now, or null if it can. */
   startProblem(c: Card): string | null {
     if (!c.assignee) return 'no assignee: pick an agent';
-    const bad = this.agentUsable(c.assignee, c.modelId);
+    const bad = this.agentUsable(c.assignee, this.kanban.modelOf(c));
     if (bad) return bad;
     const agent = this.agents.get(c.assignee);
     const busy = this.runner.workRuns(agent.id);
