@@ -1,4 +1,6 @@
 import { rehypeSecrets } from './secretsView.ts';
+import { KidList, StartedBy, TreeDock, TreeNoteRow, TreeStoppedRow, useTreeActive } from './ChatTree.tsx';
+import { spawnedIn, treeNotes } from './chatTree.ts';
 import { Fragment, forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { MdCode, NoFileLinks } from './FileRefs.tsx';
 import { AgentFace } from './AgentFace.tsx';
@@ -169,10 +171,13 @@ export function CardPanel(props: {
   onOpenRef?(ref: MessageRef): void;
   /** A pane passage's chip or card (#368): open its tab and light it. */
   onOpenPane?: OpenPane;
+  /** A sub-chat's parent chat (#543): « Started by » opens it. */
+  parent?: Card;
 }) {
   const { card, stream, onError } = props;
   const convo = useCardConversation(card, stream, onError);
   const rw = useRewind(card, convo.run, onError, { globalEsc: true });
+  const treeActive = useTreeActive(card.id);
   const chatBox = useRef<HTMLDivElement>(null);
   useKeepBottom(chatBox);
   return (
@@ -248,10 +253,12 @@ export function CardPanel(props: {
           comments={props.comments}
           onOpenPane={props.onOpenPane}
           empty={`Ask @${card.assignee} anything`}
+          parent={props.parent}
         />
       </div>
       <RewindNote rw={rw} />
-      {!rw.hideRun && <RunLine run={convo.run} onStop={() => void rw.stopTurn()} />}
+      {card.board === 'direct' && <TreeDock chatId={card.id} self={!rw.hideRun && convo.run?.status === 'running' ? convo.run.agentId : null} onError={onError} />}
+      {!rw.hideRun && !treeActive && <RunLine run={convo.run} onStop={() => void rw.stopTurn()} />}
       <CardComposer card={card} agents={props.agents} models={props.models} plan={!!props.plan} stream={stream} onError={onError} comments={props.comments} sees={props.sees} rewind={rw} />
       <RewindConfirm rw={rw} />
     </aside>
@@ -359,6 +366,8 @@ export function Activity(props: {
   askAt?: RefObject<HTMLElement | null>;
   /** The « New » line (#338) above the first message group after this seq; null or undefined: none. */
   newAfter?: number | null;
+  /** A sub-chat's parent (#543): « Started by » first. */
+  parent?: Card;
 }) {
   const { messages, results, timings, run, timeline } = props.convo;
   // The streaming reply, re-rendered as markdown at most every few dozen ms (#79): its thinking rows above its text (#80).
@@ -443,6 +452,10 @@ export function Activity(props: {
   );
   const isAgent = (m: Message) => m.role === 'assistant';
   const groups = turns(list, isAgent, props.newAfter);
+  // The chat tree (#543): the sub-chats each agent turn started (one live card each), and their notes in this chat.
+  const notes = useMemo(() => treeNotes(messages), [messages]);
+  const spawned = groups.map((g) => (isAgent(g[0]!) ? spawnedIn(g, results) : []));
+  const carded = new Set(spawned.flat());
   // The first group with a message Master hadn't seen gets the « New » line above it.
   const newAt = props.newAfter == null ? -1 : groups.findIndex((g) => g.some((m) => m.seq > props.newAfter!));
   const running = run?.status === 'running';
@@ -498,6 +511,7 @@ export function Activity(props: {
       <span ref={listBox} hidden />
       {messages.length === 0 && !asking && <EmptyState className="center" title={props.empty} />}
       {fold > 0 && shown.length === 0 && !draft && !asking && <EmptyState className="center" title="Context cleared" />}
+      {props.parent && <StartedBy parent={props.parent} />}
       {placed.before.map(sysRow)}
       {groups.map((ms, i) => {
         const m = ms[0]!;
@@ -520,6 +534,16 @@ export function Activity(props: {
               {after}
             </Fragment>
           );
+        const note = m.author === 'system' ? notes.byMessage.get(m.id) : undefined;
+        // A result or a failure lands on its sub-chat's card; one without a card here (its turn was cleared) stays a row.
+        if (note && (note.kind === 'message' || !carded.has(note.chatId)))
+          return (
+            <Fragment key={m.id}>
+              <TreeNoteRow note={note} at={m.at} renderText={(t) => text(t)} />
+              {after}
+            </Fragment>
+          );
+        if (note) return <Fragment key={m.id}>{after}</Fragment>;
         if (m.author === 'system')
           return (
             <Fragment key={m.id}>
@@ -551,7 +575,10 @@ export function Activity(props: {
             )}
             <div className="msg-body">
               {isAgent(m) ? (
-                renderTurn(ms, running && last, last)
+                <>
+                  {renderTurn(ms, running && last, last)}
+                  {spawned[i]!.length > 0 && <KidList chatId={card.id} ids={spawned[i]!} notes={notes} renderText={(t) => text(t)} onError={props.onError} />}
+                </>
               ) : (
                 <>
                   <UserContent
@@ -606,6 +633,7 @@ export function Activity(props: {
           {inline ? renderTurn([last!], false, false) : card.block && text(card.block.reason)}
         </AskMessage>
       )}
+      {card.board === 'direct' && <TreeStoppedRow chatId={card.id} />}
       <div ref={end} />
       {props.comments && <QuoteLayer root={quote.root} resolve={quote.resolve} comments={props.comments} within={quote.root} />}
     </ExchangeContext.Provider>

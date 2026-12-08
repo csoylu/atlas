@@ -25,7 +25,9 @@ import { UpdateBadge, UpdateDialog } from './UpdateDialog.tsx';
 import { SecretsBadge } from './SecretsPage.tsx';
 import { settingsLabel, settingsRoute, type SettingsPage } from './settingsPages.ts';
 import { registerAgents } from './agentTint.ts';
-import { ChatHistory } from './ChatHistory.tsx';
+import { ArchiveIcon, ChatTreeList, DeleteIcon } from './ChatTree.tsx';
+import { forest, lineage, STATE_WORD, stateOf } from './chatTree.ts';
+import { TreeCtx, TreeStore } from './treeStore.ts';
 import { deleteChatQuestion, deletedChatRoute } from './chatHistoryMenu.ts';
 import { HeaderSlot, Icon } from './ScreenHeader.tsx';
 import { Palette, ShortcutsSheet, type PaletteContext } from './Palette.tsx';
@@ -174,6 +176,10 @@ export function App() {
     return f === 'archived' ? [] : workflows.filter((w) => inFilter(f, w.projectId, pinfo, true));
   }, [workflows, wfFilter, pinfo]);
   const stream = useMessageStream();
+  // The chat tree (#543): each parent chat's sub-chats, live; the errors of its reloads reach the toast.
+  const treeFail = useRef<(e: unknown) => void>(() => {});
+  const [tree] = useState(() => new TreeStore(api.children, (e) => treeFail.current(e)));
+  useEffect(() => () => tree.stop(), [tree]);
   const pendingAuth = useRef(false);
 
   // Check auth on mount
@@ -198,13 +204,16 @@ export function App() {
     };
     const unsubscribe = subscribe(
       (e) => {
-        if (e.type === 'card.updated' && e.card.board === 'direct')
-          // Direct chats aren't on the board: they are the sidebar's chat history, latest activity first.
+        if (e.type === 'card.updated' && e.card.board === 'direct') {
+          // A sub-chat's card changed (working, its title): its parent's list of children is stale.
+          if (e.card.parentChat) tree.touched(e.card.id);
+          // Direct chats aren't on the board: they are the sidebar's chat tree.
           setChats((cs) =>
             [e.card, ...cs.filter((c) => c.id !== e.card.id)]
               .filter((c) => c.status !== 'archived')
               .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
           );
+        } else if (e.type === 'chat.tree') tree.event(e);
         else if (e.type === 'card.updated') {
           reloadInbox();
           const t = statuses.current.update(e.card);
@@ -226,7 +235,10 @@ export function App() {
         else if (e.type === 'run.delta') stream.push(e.conversationId, { type: 'delta', runId: e.runId, text: e.text });
         else if (e.type === 'run.thinking') stream.push(e.conversationId, { type: 'thinking', runId: e.runId, text: e.text });
         else if (e.type === 'run.updated') stream.push(e.run.cardId, { type: 'run', run: e.run });
-        else if (e.type === 'toolcall.updated') stream.push(e.cardId, { type: 'toolcall', call: e.call });
+        else if (e.type === 'toolcall.updated') {
+          stream.push(e.cardId, { type: 'toolcall', call: e.call });
+          tree.touched(e.cardId); // a sub-chat's current step
+        }
         else if (e.type === 'conversation.rewound') stream.push(e.conversationId, { type: 'rewound' });
         else if (e.type === 'exchange.updated') for (const id of e.cardIds) stream.push(id, { type: 'exchange' });
         else if (e.type === 'folders.updated') stream.push('folders', { type: 'folders', folders: e.folders });
@@ -414,6 +426,7 @@ export function App() {
     );
   }, []);
   const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
+  treeFail.current = fail;
   const clearCreateAsk = useCallback(() => setCreateAsk(0), []);
   const closePalette = useCallback(() => setPalette(false), []);
   const closeHelp = useCallback(() => setHelp(false), []);
@@ -447,6 +460,10 @@ export function App() {
   const focused = useFocused();
   const viewedChat = focused && route.view === 'chat' ? (chats.find((c) => c.id === route.target)?.id ?? null) : null;
   useEffect(() => setViewing(viewedChat), [viewedChat]);
+  // The chats whose children the window shows: every parent in the sidebar, and the chat on screen (its first spawn).
+  const onScreen = route.view === 'chat' ? chats.find((c) => c.id === route.target)?.id : undefined;
+  const treeParents = [...new Set([...chats.flatMap((c) => (c.parentChat ? [c.parentChat] : [])), ...(onScreen ? [onScreen] : [])])].sort().join(' ');
+  useEffect(() => tree.sync(treeParents ? treeParents.split(' ') : []), [tree, treeParents]);
   const unreadChats = chats.filter((c) => c.unread).length;
   // « (3) Atlas »: unread chats + the Inbox count, in the window or tab title; the desktop app copies it to the Dock.
   const titleCount = settings?.countBadge === false ? 0 : unreadChats + (shownInbox?.badge ?? 0);
@@ -486,8 +503,6 @@ export function App() {
   const busy = (id: string) => cards.some((c) => c.assignee === id && c.status === 'running') || chats.some((c) => c.assignee === id && c.working);
   // Main chats: one per agent and project (#214); none of them is in History.
   const mainChats = new Set([...agents.flatMap((a) => (a.mainChat ? [a.mainChat] : [])), ...projects.flatMap((p) => p.members.flatMap((m) => (m.mainChat ? [m.mainChat] : [])))]);
-  /** With two active projects or more, the sidebar has one agent group per project. */
-  const groups = pinfo.active.length >= 2 ? pinfo.active : null;
   // « Project › agent » (redesign #271): the project is named even with one project, as the mockup draws it.
   const chatProject = openChat ? pinfo.byId(openChat.projectId) : undefined;
   const projCrumb = chatProject ? (
@@ -496,18 +511,22 @@ export function App() {
       {chatProject.name}
     </span>
   ) : null;
-  const history = chats.filter((c) => !mainChats.has(c.id));
-  /** A chat with an unread reply (#338): bold name and a teal dot on its row. */
-  const isUnread = (chatId: string | null | undefined) => !!chatId && !!chats.find((c) => c.id === chatId)?.unread;
   const menuChat = agentMenu.at ? chats.find((c) => c.id === agentMenu.at!.key) : undefined;
   const agentRowMenu = agentMenu.at && menuChat && (
     <RowMenu
       at={agentMenu.at}
-      label={`Actions for your chat with @${menuChat.assignee ?? menuChat.title}`}
+      label={mainChats.has(menuChat.id) ? `Actions for your chat with @${menuChat.assignee ?? menuChat.title}` : `Actions for ${menuChat.title}`}
       onClose={closeAgentMenu}
       items={[
         { label: 'Mark as read', icon: <CheckIcon />, onClick: () => readChat(menuChat) },
         { label: 'Mark all as read', onClick: readAllChats },
+        // A main chat is never archived or deleted from here (#214); archiving a chat takes its sub-chats with it (#542).
+        ...(mainChats.has(menuChat.id)
+          ? []
+          : [
+              { label: 'Archive', danger: true, onClick: () => archiveChat(menuChat), icon: <ArchiveIcon /> },
+              { label: 'Delete', danger: true, onClick: () => deleteChat(menuChat), icon: <DeleteIcon /> },
+            ]),
       ]}
     />
   );
@@ -528,6 +547,20 @@ export function App() {
     route.view === 'chat'
       ? openChat && openIsMain
         ? { parts: projCrumb ? [projCrumb] : [], title: openChat.assignee ?? openChat.title, titleIcon: agentDot(openChat.assignee ?? ''), sub: agentSub(openChat) }
+        : openChat && openChat.parentChat
+        ? // A sub-chat (#543): its lineage is the breadcrumb (Project › parent › chat), its state after the title.
+          {
+            parts: [
+              ...(projCrumb ? [projCrumb] : []),
+              ...lineage(chats, openChat.id).map((p) => (
+                <button key={p.id} type="button" className="crumb-link" title="Open the parent chat" onClick={() => go('#/chat/' + p.id)}>
+                  {mainChats.has(p.id) && p.assignee ? '@' + p.assignee : p.title}
+                </button>
+              )),
+            ],
+            title: openChat.naming ? 'Generating chat name…' : openChat.title,
+            sub: [openChat.assignee ? '@' + openChat.assignee : '', openChat.working ? 'working' : (STATE_WORD[stateOf(openChat, tree.info(openChat.id))] ?? '')].filter(Boolean).join(' · '),
+          }
         : openChat
         ? {
             parts: [
@@ -638,72 +671,58 @@ export function App() {
         ))}
     </nav>
   );
-  const agentsSection = groups
-    ? // A project shows up once one member has a workspace there (cloning or failed: nothing to open yet).
-      groups.filter((p) => p.members.some((m) => m.home || m.cloneState === 'ready')).map((p) => {
-        const folded = groupCollapsed(p.id);
-        // A folded group keeps one dot when one of its agents' chats has an unread reply (#338).
-        const groupUnread = folded && p.members.some((m) => isUnread(p.isDefault ? agents.find((a) => a.id === m.agentId)?.mainChat : m.mainChat));
-        return (
-          <section key={p.id} className="side-agents" aria-label={p.name}>
-            <button
-              type="button"
-              className="side-group side-proj"
-              aria-expanded={!folded}
-              title={(folded ? 'Show' : 'Hide') + ` ${p.name}'s agents` + (groupUnread ? ' · unread reply' : '')}
-              onClick={() => (setGroupCollapsed(p.id, !folded), setFolds((n) => n + 1))}
-            >
-              <ProjDot hue={p.colour} />
-              <span className="side-proj-name">{p.name}</span>
-              {groupUnread && <span className="unread-dot" aria-label="unread reply" />}
-              <Icon.chevDown />
-            </button>
-            {!folded &&
-              agents
-                .filter((a) => p.members.some((m) => m.agentId === a.id && (m.home || m.cloneState === 'ready')))
-                .map((a) => {
-                  const m = p.members.find((x) => x.agentId === a.id)!;
-                  const main = p.isDefault ? a.mainChat : m.mainChat;
-                  const working = cards.some((c) => c.projectId === p.id && c.assignee === a.id && c.status === 'running') || chats.some((c) => c.projectId === p.id && c.assignee === a.id && c.working);
-                  const unread = isUnread(main);
-                  return (
-                    <button
-                      key={a.id}
-                      className={'nav-item agent-item' + (route.view === 'chat' && ((p.isDefault && route.target === a.id) || (!!main && route.target === main)) ? ' active' : '') + (unread ? ' unread' : '')}
-                      title={`Chat with @${a.id} in ${p.name}${working ? ' · working…' : ''}${unread ? ' · unread reply' : ''}`}
-                      {...(main ? agentMenu.bind(main) : {})}
-                      onClick={() => agentMenu.clicked() && (main ? go('#/chat/' + main) : openMain(a.id, p))}
-                    >
-                      <AgentFace id={a.id} live={working} />
-                      <span>{a.id}</span>
-                      {working ? <span className="live-fly" role="img" aria-label="working"><i /><i /><i /><i /></span> : unread && <span className="unread-dot" aria-label="unread reply" />}
-                    </button>
-                  );
-                })}
-          </section>
-        );
-      })
-    : agents.length > 0 && (
-        <section className="side-agents" aria-label="Agents">
-          <div className="side-group">Agents</div>
-          {agents.map((a) => {
-            const unread = isUnread(a.mainChat);
-            return (
-              <button
-                key={a.id}
-                className={'nav-item agent-item' + (route.view === 'chat' && (route.target === a.id || (!!a.mainChat && route.target === a.mainChat)) ? ' active' : '') + (unread ? ' unread' : '')}
-                title={`Chat with @${a.id}${busy(a.id) ? ' · working…' : ''}${unread ? ' · unread reply' : ''}`}
-                {...(a.mainChat ? agentMenu.bind(a.mainChat) : {})}
-                onClick={() => agentMenu.clicked() && go('#/chat/' + (a.mainChat ?? a.id))}
-              >
-                <AgentFace id={a.id} live={busy(a.id)} />
-                <span>{a.id}</span>
-                {busy(a.id) ? <span className="live-fly" role="img" aria-label="working"><i /><i /><i /><i /></span> : unread && <span className="unread-dot" aria-label="unread reply" />}
-              </button>
-            );
-          })}
+  /**
+   * The chat tree (#543, mockup #541): under each project, its chats as a tree (a sub-chat under the chat that started
+   * it). An agent's main chat is a row named @agent; an agent with no chat in the project yet is an idle @agent row that
+   * opens one. A folded project keeps one dot when one of its chats has an unread reply (#338).
+   */
+  const treeRow = {
+    selected: openChat?.id,
+    onSelect: (id: string) => go('#/chat/' + id),
+    bind: (c: Card) => agentMenu.bind(c.id),
+    clicked: agentMenu.clicked,
+  };
+  const chatsSection = pinfo.active
+    // A project shows up once one member has a workspace there (cloning or failed: nothing to open yet).
+    .filter((p) => p.members.some((m) => m.home || m.cloneState === 'ready'))
+    .map((p) => {
+      const groupFolded = groupCollapsed(p.id);
+      const mine = chats.filter((c) => c.projectId === p.id);
+      const nodes = forest(mine.map((c) => (mainChats.has(c.id) && c.assignee ? { ...c, title: '@' + c.assignee } : c)));
+      const withChat = new Set(mine.filter((c) => mainChats.has(c.id)).map((c) => c.assignee));
+      const openers = agents.filter((a) => !withChat.has(a.id) && p.members.some((m) => m.agentId === a.id && (m.home || m.cloneState === 'ready')));
+      const groupUnread = (groupFolded || folded || strip) && mine.some((c) => c.unread);
+      return (
+        <section key={p.id} className="side-agents" aria-label={p.name}>
+          <button
+            type="button"
+            className="side-group side-proj"
+            aria-expanded={!groupFolded}
+            title={(groupFolded ? 'Show' : 'Hide') + ` ${p.name}'s chats` + (groupUnread ? ' · unread reply' : '')}
+            onClick={() => (setGroupCollapsed(p.id, !groupFolded), setFolds((n) => n + 1))}
+          >
+            <ProjDot hue={p.colour} />
+            <span className="side-proj-name">{p.name}</span>
+            {groupUnread && <span className="unread-dot" aria-label="unread reply" />}
+            <Icon.chevDown />
+          </button>
+          {!groupFolded && (
+            <ChatTreeList nodes={nodes} label={`Chats of ${p.name}`} {...treeRow}>
+              {openers.map((a) => (
+                <div key={a.id} className="ct-node" data-state="idle">
+                  <button type="button" className="ct-row" role="treeitem" aria-selected={false} title={`Chat with @${a.id} in ${p.name}`} onClick={() => openMain(a.id, p)}>
+                    <span className="ct-st">
+                      <span className="ct-idle" aria-hidden="true" />
+                    </span>
+                    <span className="ct-t">@{a.id}</span>
+                  </button>
+                </div>
+              ))}
+            </ChatTreeList>
+          )}
         </section>
       );
+    });
   const runningSection = runningTasks.length > 0 && (
     <section className="side-running" aria-label="Running tasks">
       <div className="side-group">Running</div>
@@ -714,12 +733,6 @@ export function App() {
           <span className="running-title">{c.title}</span>
         </button>
       ))}
-    </section>
-  );
-  const historySection = history.length > 0 && (
-    <section className="side-chats" aria-label="History">
-      <div className="side-group">History</div>
-      <ChatHistory chats={history} selected={openChat?.id} onSelect={(id) => go('#/chat/' + id)} onArchive={archiveChat} onDelete={deleteChat} onRead={readChat} onReadAll={readAllChats} />
     </section>
   );
   const badges = (
@@ -775,13 +788,12 @@ export function App() {
 
   return (
     <ProjectsCtx.Provider value={pinfo}>
+    <TreeCtx.Provider value={tree}>
     <div className={'app' + (narrow ? ' narrow' : folded ? ' folded' : strip ? ' strip' : '')}>
       {!narrow && (
         <aside className="sidebar" aria-label="Navigation">
           {navRows()}
-          {agentsSection}
-          {runningSection}
-          {historySection}
+          {chatsSection}
           {badges}
           {foot}
         </aside>
@@ -913,10 +925,9 @@ export function App() {
             onError={fail}
           />
         ) : route.view === 'chats' ? (
-          // The narrow window's Chats tab: the sidebar's agents (by project) and History.
+          // The narrow window's Chats tab: the sidebar's chat tree, a tree per project (#543).
           <div className="side-list" aria-label="Chats">
-            {agentsSection}
-            {historySection}
+            {chatsSection}
           </div>
         ) : route.view === 'more' ? (
           // The narrow window's More tab: what the sidebar has that the other four tabs don't.
@@ -1001,6 +1012,7 @@ export function App() {
       {settings?.userName && settings.userAbout && chatgpt?.showWelcome && <PlanWelcome onDone={() => api.updateChatgpt({ welcomed: true }).then(setChatgpt, fail)} />}
       {settings?.userName && settings.userAbout && claudeWelcome && !chatgpt?.showWelcome && <ClaudeWelcome onDone={() => api.updateClaude({ welcomed: true }).then((c) => setClaudeWelcome(c.showWelcome), fail)} />}
     </div>
+    </TreeCtx.Provider>
     </ProjectsCtx.Provider>
   );
 }

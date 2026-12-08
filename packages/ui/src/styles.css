@@ -1843,7 +1843,7 @@ button.msg-quote:hover { color: var(--text); }
 .app { transition: grid-template-columns var(--fast); }
 .app:is(.folded, .strip:has(.side-doc.side)) .sidebar { padding: 10px 8px 8px; align-items: stretch; overflow-x: hidden; }
 .electron-mac .app:is(.folded, .strip:has(.side-doc.side)) .sidebar { padding-top: 40px; }
-.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item > span:not(.dot-avatar):not(.nav-count):not(.live-fly):not(.unread-dot), .nav-kbd, .side-group:not(.side-proj), .side-proj-name, .side-proj .icon, .me-name, .me-scope, .side-running, .side-chats, .update-badge-label, .update-badge-v) { display: none; }
+.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item > span:not(.dot-avatar):not(.nav-count):not(.live-fly):not(.unread-dot), .nav-kbd, .side-group:not(.side-proj), .side-proj-name, .side-proj .icon, .me-name, .me-scope, .side-running, .side-chats, .ct, .update-badge-label, .update-badge-v) { display: none; }
 .app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item, .side-proj) { justify-content: center; padding-left: 0; padding-right: 0; position: relative; }
 /* The Inbox count: a small badge on the icon's corner. */
 .app:is(.folded, .strip:has(.side-doc.side)) .nav-count { position: absolute; top: 1px; right: 2px; margin: 0; min-width: 16px; height: 16px; padding: 0 3px; }
@@ -3876,6 +3876,129 @@ a.web-hit:hover .web-hit-t { text-decoration: underline; text-underline-offset: 
 @keyframes x-flash { 0%, 40% { background-color: var(--accent-soft); } }
 /* « Reduce motion »: every animation and transition stops; each still state is the finished one (the agent's four
    squares assembled, the mark at rest). */
+/* ===== The chat tree (#543, paris's #541 mockup): a project's chats as a tree, child cards, the motions. Tokens only;
+   no new keyframe (#405): moves are transitions on the motion tokens, « lit once » is x-flash, « alive » is x-pulse and
+   .live-fly. Reduce motion: the rule at the end stops every move, each state applies at once. ===== */
+
+/* --- Sidebar: a project's chats as a tree --- */
+.ct { position: relative; display: flex; flex-direction: column; gap: 1px; --ct-h: 30px; --ct-in: 16px; }
+.narrow .ct { --ct-h: 40px; }
+.ct-node { position: relative; }
+.ct-row {
+  display: flex; align-items: center; gap: 8px; height: var(--ct-h); width: 100%; padding: 0 8px 0 9px; border: 0; border-radius: 0;
+  background: none; color: var(--muted); text-align: left; font-size: var(--fs-base); font-weight: var(--fw-regular); min-width: 0;
+  transition: background var(--fast), color var(--fast), opacity var(--t-3) var(--ease) var(--t-2), transform var(--t-3) var(--ease) var(--t-2);
+}
+.ct-row:hover { background: var(--hover); color: var(--text); }
+.ct-row.active { background: var(--active); color: var(--text); box-shadow: inset 2px 0 0 var(--accent-mark); }
+.ct-row.unread .ct-t { color: var(--text); font-weight: var(--fw-bold); }
+.ct-row .unread-dot { margin-left: auto; }
+.ct-st { width: 14px; height: 14px; flex: none; display: grid; place-items: center; }
+.ct-st .live-fly { margin: 0; }
+.ct-st .status-icon { display: block; }
+.ct-idle { width: 6px; height: 6px; background: var(--line-2); }
+.ct-t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-node[data-state='working'] > .ct-row { color: var(--text); }
+.ct-node[data-state='stopped'] > .ct-row .ct-t { color: var(--faint); }
+/* Children sit under their parent's state mark; a grandchild under its parent's. */
+.ct-kids { position: relative; margin-left: var(--ct-in); }
+.ct-kids .ct-kids { margin-left: 19px; }
+.ct-kids > .ct-node > .ct-row { padding-left: 12px; }
+/* The branch: each child draws its elbow, and the trunk down to its next sibling. */
+.ct-br, .ct-trunk { position: absolute; left: 0; pointer-events: none; transform-origin: top; border: 0 solid var(--line-2); }
+.ct-br {
+  top: 0; width: 10px; height: calc(var(--ct-h) / 2); border-left-width: 1px; border-bottom-width: 1px;
+  transition: border-color var(--t-3) var(--ease), box-shadow var(--t-3) var(--ease), transform var(--t-3) var(--ease);
+}
+.ct-trunk { top: calc(var(--ct-h) / 2); bottom: -1px; border-left-width: 1px; transition: transform var(--t-3) var(--ease); }
+.ct-kids > .ct-node:last-child > .ct-trunk { display: none; }
+.ct-node[data-state='working'] > .ct-br { border-color: color-mix(in srgb, var(--accent-mark) 55%, var(--line-2)); }
+.ct-node[data-state='stopped'] > .ct-br { border-style: dashed; }
+/* spawn: the branch grows out of the parent, then the row slides out along it */
+.ct-node.ct-spawn > .ct-br { transform: scaleY(0); }
+.ct-node.ct-spawn > .ct-row { opacity: 0; transform: translateX(-10px); }
+/* finish: the branch and the row glow green once, then settle */
+.ct-node.ct-glow > .ct-br { border-color: var(--st-green); box-shadow: -1px 1px 6px color-mix(in srgb, var(--st-green) 70%, transparent); }
+.ct-node.ct-glow > .ct-row { background: color-mix(in srgb, var(--st-green) 16%, transparent); }
+.ct-node.ct-hit > .ct-row { animation: x-flash calc(var(--t-loop) / 2) var(--ease); }
+.ct-node.ct-bad > .ct-row { background: var(--neg-bg); }
+/* message up: one light travels from the child's mark along the branch to its parent */
+.ct-spark {
+  position: absolute; left: 0; top: 0; width: 6px; height: 6px; background: var(--accent-mark); pointer-events: none; z-index: 2;
+  box-shadow: 0 0 8px var(--accent-mark); offset-anchor: 50% 50%; offset-rotate: 0deg; offset-distance: 0%; opacity: 0;
+  transition: offset-distance calc(var(--t-loop) * 0.6) var(--ease), opacity var(--t-2) var(--ease);
+}
+.ct-spark.go { offset-distance: 100%; opacity: 1; }
+.ct-spark.ok { background: var(--st-green); box-shadow: 0 0 8px var(--st-green); }
+.side-proj .proj-dot { margin: 0 3px 0 1px; }
+.stopped-icon .sq { fill: var(--warn-ink); }
+
+/* --- Parent chat: one live card per child (the steps row; its first word is the child) --- */
+.k-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.kid { position: relative; transition: background var(--t-3) var(--ease), border-color var(--t-3) var(--ease), box-shadow var(--t-3) var(--ease), opacity var(--t-3) var(--ease), transform var(--t-3) var(--ease); }
+.kid.k-spawn { opacity: 0; transform: translateY(6px); }
+.kid > .chat-row-line { cursor: pointer; }
+.kid > .chat-row-line:hover { background: var(--hover); }
+.kid .k-arrow { color: var(--faint); flex: none; }
+.kid .k-t { flex: 0 1 auto; min-width: 0; color: var(--text); font-weight: var(--fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kid .k-st { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.kid .k-st b { font-weight: var(--fw-medium); }
+.kid[data-state='done'] .k-st b { color: var(--pos-ink); }
+.kid[data-state='failed'] .k-st b { color: var(--neg-ink); }
+.kid[data-state='stopped'] .k-st b { color: var(--warn-ink); }
+.kid[data-state='working'] { box-shadow: inset 2px 0 0 var(--accent-mark); background: linear-gradient(90deg, var(--accent-soft), transparent 70%); border-color: color-mix(in srgb, var(--accent-mark) 35%, var(--line)); }
+:root[data-theme='light'] .kid[data-state='working'] { box-shadow: inset 3px 0 0 var(--text); background: color-mix(in srgb, var(--raised) 70%, transparent); border-color: var(--line-2); }
+.kid[data-state='done'] { --kc: var(--st-green); box-shadow: inset 2px 0 0 var(--st-green); }
+.kid[data-state='failed'] { --kc: var(--st-failed); box-shadow: inset 2px 0 0 var(--st-failed); border-color: color-mix(in srgb, var(--st-failed) 40%, var(--line)); }
+.kid[data-state='stopped'] { --kc: var(--warn-ink); box-shadow: inset 2px 0 0 var(--warn-ink); }
+:root[data-theme='light'] .kid:is([data-state='done'], [data-state='failed'], [data-state='stopped']) { box-shadow: inset 3px 0 0 var(--kc); }
+.kid.k-glow { background: color-mix(in srgb, var(--st-green) 18%, transparent); border-color: var(--st-green); }
+.kid.k-hit { animation: x-flash calc(var(--t-loop) / 2) var(--ease); }
+/* line 2: what the child does now, or its last message up */
+.k-now { display: flex; align-items: center; gap: 9px; padding: 0 11px 10px 36px; color: var(--muted); min-width: 0; }
+.k-now > * { animation: x-in var(--t-2) var(--ease) both; }
+.k-now .step-sq { flex: none; }
+.k-now .k-txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.k-now code { font: var(--fw-regular) var(--fs-small) var(--mono); color: var(--text); }
+.k-now .k-up { flex: none; color: var(--faint); }
+.k-now .k-ago { flex: none; font-size: var(--fs-small); color: var(--faint); font-variant-numeric: tabular-nums; }
+.k-sub { display: flex; align-items: center; gap: 8px; padding: 0 11px 10px 36px; color: var(--muted); font-size: var(--fs-small); min-width: 0; transition: opacity var(--t-3) var(--ease), transform var(--t-3) var(--ease); }
+.k-sub .status-icon, .k-sub .live-fly { flex: none; margin: 0; }
+.k-sub .k-sub-t { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; }
+.k-sub .k-sub-t:hover { color: var(--text); text-decoration: underline; }
+.k-sub.k-spawn { opacity: 0; transform: translateX(-8px); }
+.k-opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.k-opts .k-open { margin-left: auto; font-size: var(--fs-small); color: var(--muted); background: none; border: 0; padding: 0; }
+.k-opts .k-open:hover { color: var(--text); text-decoration: underline; }
+/* The result: the child's last message, then Send back */
+.k-res { padding: 2px 11px 12px 36px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.k-res-text { color: var(--text); line-height: var(--lh-normal); min-width: 0; }
+.k-res-text > .text > :first-child { margin-top: 0; }
+.k-res-text > .text > :last-child { margin-bottom: 0; }
+.k-reply { display: flex; flex-direction: column; gap: 8px; }
+.k-reply textarea { width: 100%; resize: vertical; font: inherit; font-size: var(--fs-base); line-height: var(--lh-normal); padding: 8px 10px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); border-radius: 0; }
+.k-fail { padding: 0 11px 10px 36px; display: flex; gap: 10px; align-items: center; color: var(--neg-ink); }
+.k-fail span { flex: 1; min-width: 0; }
+/* Pinned above the composer while a child runs: its card folded to one line */
+.k-dock { display: flex; flex-direction: column; gap: 4px; padding: 6px 18px 0; }
+.chat-pane .k-dock { width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
+.k-dock .kid .chat-row-line { min-height: 32px; }
+/* Stop: the whole tree */
+.run-status.tree b { color: var(--text); font-weight: var(--fw-medium); }
+.chat-row.k-stoprow { border-color: color-mix(in srgb, var(--warn-ink) 35%, var(--line)); background: var(--warn-bg); }
+.chat-row.k-stoprow .chat-row-line { color: var(--warn-ink); }
+.chat-row.k-stoprow .chat-row-obj { color: var(--text); }
+.k-stoprow { animation: x-in var(--t-3) var(--ease) both; }
+/* A child chat: its lineage is the breadcrumb, « Started by » its first row */
+.crumb button.crumb-link { background: none; border: 0; padding: 0; font: inherit; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.crumb button.crumb-link:hover { text-decoration: underline; }
+.k-parent { background: none; border: 0; padding: 0; font: inherit; color: var(--text); font-weight: var(--fw-medium); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.k-parent:hover { text-decoration: underline; }
+.narrow .k-now, .narrow .k-sub, .narrow .k-res, .narrow .k-fail { padding-left: 11px; }
+.narrow .k-opts .btn { flex: 1 1 auto; height: 40px; }
+.narrow .k-opts .k-open { margin-left: 0; }
+.narrow .k-dock { padding: 6px 12px 0; }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 /* The chat's pane as a workbench (#505, mockup #499): row 1 = the pane (tabs, the launcher, +, Full size, ×), row 2

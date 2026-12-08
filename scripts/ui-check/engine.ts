@@ -177,6 +177,60 @@ for (const [title, status, body, assignee] of tasks) await call('POST', '/cards'
   k.sendAgentMessage('paris', mock.id, 'munih', q, 'tu_amsg_q');
 }
 
+// The chat tree (#543): a chat of atlas that started five sub-agent chats in every state (working with a grandchild,
+// done with its result, failed, stopped, queued) and got one message up from the working one. The rows are what the
+// engine (#542, children.ts) stores: chat_children links, runs, a running tool call, the notes in the parent. The
+// screens chat-tree (the parent: cards, dock, Stop all) and chat-tree-kid (a child: breadcrumb, « Started by ») show it.
+{
+  const k = engine.kanban;
+  const db = engine.db;
+  const at = (minAgo: number) => new Date(Date.now() - minAgo * 60_000).toISOString();
+  const use = (id: string, name: string, input: unknown): ContentBlock => ({ type: 'tool_use', id, name, input });
+  const result = (id: string, content: string): ContentBlock => ({ type: 'tool_result', tool_use_id: id, content });
+  const parent = await call('POST', '/agents/atlas/chats');
+  k.renameChat(parent.id, 'Release checks for v0.42');
+  k.appendMessage(parent.id, 'user', 'user', text('Run the release checks in parallel: tests, the kill/restart check, the screenshots, the changelog.'));
+  const kids: { title: string; state: 'working' | 'done' | 'failed' | 'stopped' | 'queued'; reply?: string }[] = [
+    { title: 'Kill/restart test', state: 'working' },
+    { title: 'Screenshots at 390 px', state: 'done', reply: 'All 14 screens pass at 1440 and 390 px, both themes. One label was cut on the phone board; fixed and pushed on the branch.' },
+    { title: 'Changelog check', state: 'failed' },
+    { title: 'Bundle size report', state: 'stopped' },
+    { title: 'Dependency audit', state: 'queued' },
+  ];
+  const made = kids.map((x) => ({ ...x, card: k.insertChildChat('atlas', 'atlas', null, 'atlas') }));
+  const link = db.prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace_state, tool_use_id, created_at) VALUES (?, ?, ?, 'ready', ?, ?)");
+  // A running row is owned by another engine with a lease a day ahead: this one's sweep (run/lease.ts) never takes it back.
+  const lease = new Date(Date.now() + 86_400_000).toISOString();
+  const run = db.prepare(`INSERT INTO runs (id, card_id, agent_id, status, error, started_at, ended_at, owner, lease_until) VALUES (?, ?, ?, ?, ?, ?, ?, 'ui-check-fixture', '${lease}')`);
+  made.forEach((x, i) => {
+    k.renameChat(x.card.id, x.title);
+    link.run(x.card.id, parent.id, 1, `tu_tree_${i}`, at(20 - i));
+  });
+  k.appendMessage(parent.id, 'assistant', 'atlas', [
+    ...text('I start one sub-agent per check; their results come back here.'),
+    ...made.map((x, i) => use(`tu_tree_${i}`, 'agent_run', { prompt: `${x.title}: run it and report.` })),
+  ]);
+  k.appendMessage(parent.id, 'user', 'tool', made.map((x, i) => result(`tu_tree_${i}`, `started sub-agent chat ${x.card.id} ("${x.title}", depth 1). Its result comes back here as a note and wakes you: end your turn now unless you have other work.`)));
+  const label = (x: (typeof made)[number]) => `Sub-agent chat [${x.title}](#/chat/${x.card.id}) (${x.card.id})`;
+  for (const [i, x] of made.entries()) {
+    k.appendMessage(x.card.id, 'user', 'atlas', text(`${x.title}: run it and report.`));
+    if (x.state === 'queued') continue;
+    const status = x.state === 'working' ? 'running' : x.state === 'failed' ? 'failed' : x.state === 'stopped' ? 'stopped' : 'done';
+    run.run(`r_tree_${i}`, x.card.id, 'atlas', status, x.state === 'failed' ? 'the model returned 529 (overloaded) three times' : null, at(18 - i), x.state === 'working' ? null : at(4 - i / 2));
+    if (x.reply) k.appendMessage(x.card.id, 'assistant', 'atlas', text(x.reply));
+  }
+  // The working child: a running shell step, a grandchild that works too, and a message up.
+  const w = made[0]!;
+  db.prepare("INSERT INTO tool_calls (run_id, tool_use_id, name, input, status, started_at) VALUES ('r_tree_0', 'tu_tree_sh', 'shell', ?, 'running', ?)").run(JSON.stringify({ command: 'npm run test:full -- restart' }), at(1));
+  const g = k.insertChildChat('atlas', 'atlas', null, 'atlas');
+  k.renameChat(g.id, 'Lease expiry case');
+  link.run(g.id, w.card.id, 2, 'tu_tree_g', at(6));
+  run.run('r_tree_g', g.id, 'atlas', 'running', null, at(6), null);
+  k.appendMessage(parent.id, 'user', 'system', text(`${label(w)} writes (answer with agent_run, chat: "${w.card.id}"):\n\nThe store suite is green; now the 50-kill run on the kanban and the scheduler.`));
+  k.appendMessage(parent.id, 'user', 'system', text(`${label(made[1]!)} finished its turn. Its result:\n\n${made[1]!.reply}`));
+  k.appendMessage(parent.id, 'user', 'system', text(`${label(made[2]!)} failed: the model returned 529 (overloaded) three times. Continue it with agent_run (chat: "${made[2]!.card.id}"), or start another.`));
+}
+
 // Documents of every kind (the Library lists, the panel opens them).
 const docs: [string, 'markdown' | 'html' | 'diagram' | 'url', string][] = [
   // A short title: the composer's eye chip (#305) shows it and shrinks to « Release… » at 390 px, which the label check reads as wrong.
