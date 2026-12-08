@@ -21,6 +21,7 @@ import type { Secrets } from './secrets.ts';
 import { SecretsPasswordError } from './secretFile.ts';
 import type { Documents } from './documents.ts';
 import type { WorkspaceFiles } from './workspaceFiles.ts';
+import type { Children } from './children.ts';
 import type { Projects } from './projects.ts';
 import type { ReviewFlow } from './reviewFlow.ts';
 import type { TriageFlow } from './triageFlow.ts';
@@ -113,6 +114,8 @@ export function createApi(deps: {
   /** Login and cross-site checks (auth.ts). */
   auth: Auth;
   projects: Projects;
+  /** The chat tree (#542). */
+  children: Children;
   /** The default Review workflow of each project (#263). */
   reviewFlow: ReviewFlow;
   triageFlow: TriageFlow;
@@ -521,8 +524,13 @@ export function createApi(deps: {
     res.json(kanban.get(req.params.id));
   });
   /** Stop (and Esc during a run, #374): the run ends, what it wrote stays, files stay as they are; a running command is killed. */
+  app.get('/api/cards/:id/children', (req, res) => {
+    res.json(deps.children.list(req.params.id));
+  });
   app.post('/api/cards/:id/stop', (req, res) => {
-    res.json({ stopped: runner.stop(req.params.id) });
+    // A chat's stop stops its whole tree (#542): its descendants' runs end in one transaction.
+    const below = deps.children.descendants(req.params.id).length ? deps.children.stopTree(req.params.id, { self: 'stopped by you' }) : [];
+    res.json({ stopped: runner.stop(req.params.id) || below.length > 0 });
   });
   /** Rewind (rewind.ts): « Rewind to here » on the user message `seq`, the only way to rewind. */
   app.get('/api/cards/:id/rewind', async (req, res) => {

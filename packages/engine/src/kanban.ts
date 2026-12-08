@@ -237,6 +237,7 @@ export class Kanban {
       working: r.board === 'direct' && !!this.db.prepare("SELECT 1 FROM runs WHERE card_id = ? AND status = 'running'").get(r.id),
       ...this.readState(r),
       originCard: r.origin_card,
+      parentChat: r.board === 'direct' ? ((this.db.prepare('SELECT parent_id FROM chat_children WHERE chat_id = ?').pluck().get(r.id) as string | undefined) ?? null) : null,
       images: JSON.parse(r.images || '[]') as ImageBlock[],
       files: JSON.parse(r.files || '[]') as TaskFile[],
       reviewer: r.reviewer,
@@ -414,6 +415,31 @@ export class Kanban {
   }
 
   /**
+   * A sub-agent chat (#542), inside the caller's transaction (children.ts writes its link, first message and wake in the
+   * same one): a direct chat of `projectId` run by `agentId`, with `modelId` (null = the agent's).
+   */
+  insertChildChat(agentId: string, projectId: string, modelId: string | null, by: string): Card {
+    const c = this.insert({ title: NEW_CHAT, status: 'done', assignee: agentId, projectId }, by, null, 'direct');
+    this.db.prepare("UPDATE conversations SET kind = 'chat' WHERE id = ?").run(c.conversationId);
+    if (modelId) this.db.prepare('UPDATE cards SET model_id = ? WHERE id = ?').run(modelId, c.id);
+    return c;
+  }
+
+  /** A message in a card's conversation inside the caller's transaction (#542); `emitStored` it after the commit. */
+  insertInTx(cardId: string, role: 'user' | 'assistant', author: string, content: ContentBlock[]): { id: string; seq: number } {
+    const id = this.insertMessage(this.get(cardId), role, author, content, null);
+    return { id, seq: this.db.prepare('SELECT seq FROM messages WHERE id = ?').pluck().get(id) as number };
+  }
+
+  /** Tell the UI about a message stored by insertInTx (its card refreshed too). */
+  emitStored(messageId: string, cardId: string): void {
+    this.emitMessage(messageId, this.get(cardId));
+  }
+
+  /** Set by the chat tree (#542): inside a chat's archive transaction, stop what runs below it. */
+  onChatArchive: (chatId: string) => void = () => {};
+
+  /**
    * The agent's main chat (v3) in a project (#214: one per agent per project; omitted = the default project): the one
    * direct chat the sidebar and voice open, named after the agent and never auto-titled. Created on first use, and
    * again if it was deleted or archived; other direct chats are its History. It lives on project_members.
@@ -542,6 +568,7 @@ export class Kanban {
         this.db.prepare(`UPDATE cards SET ${set} WHERE id = @id`).run({ ...cols, id });
       }
       if (p.parents !== undefined) this.setParents(id, p.parents);
+      if (chatArchive && before.status !== 'archived') this.onChatArchive(id);
       // Leaving 'blocked' clears the block.
       if (p.status !== undefined && p.status !== 'blocked') this.clearBlock(id);
       // Moved to 'blocked' by hand (board drag): a blocked card always says why, or the Inbox has nothing to show.

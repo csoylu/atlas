@@ -1236,3 +1236,47 @@ A project is a repo the team works on: a name, a GitHub repo `owner/name` (fixed
 ## 18. Open questions
 - Import Hermes data (agents' prompts, memory, open cards) at step 6, or start clean?
 - Does the VPS run the only engine (desktop app connects to it), or does each machine run its own?
+
+## 19. The chat tree: sub-agents (#542, Atlas v2 phase 1, 8 Dec 2026, `engine/src/children.ts`, migration 0082)
+Spec: Library « Atlas v2: chat'ler ve alt agent'lar » (`docs/atlas-v2.md`). Phase 1 is the engine only, beside today's
+agents and tasks; the tree UI is a separate task.
+- **Tools** (`engine/src/treeTools.ts`), in direct chats only (a task run doesn't get them; tasks are phase 3):
+  - `agent_run({ prompt, model? })` makes a **child chat** of the calling chat: same project, linked to it
+    (`chat_children`), its first message `prompt` from the parent's agent, its model the parent's unless given. It
+    returns the child's id at once and never waits: the parent ends its turn and the child's result wakes it.
+  - `agent_run({ chat, prompt })` (`chat` = one of the caller's own children) sends `prompt` there as a new message,
+    opened by `[From your parent chat, by agent_run:]`, and wakes it: how a parent answers or continues a child.
+  - `message_parent({ text })`, in a child only: a system note in the parent (« Sub-agent chat [title](#/chat/id)
+    writes… ») that wakes it. Questions go up one level at a time.
+- **Depth:** Master's chat is 0, its children 1, theirs 2 (`MAX_DEPTH`). agent_run at depth 2 is refused with a clear
+  error, and the tool isn't offered there. The child's system prompt says who started it, its depth, to end its turn
+  with a short result (what it did, the proof, what is left open), and to use message_parent mid-way.
+- **Result:** a child's run that ends (done, failed, or stopped by the loop guard) posts one system note in its parent
+  (its last text, or the failure) with the parent's wake, inside the transaction that ends the run (`Runner.routeEnd`);
+  `chat_wakes.run_id` is unique, so one note per run, whatever restarts. A stopped child sends nothing up.
+- **Outbox:** every message of the tree is written with the wake it owes (`chat_wakes`, `woken_at` null) in one
+  transaction; `Children.pump` starts what is owed (at start, after each run's end, after each write) and marks it
+  woken. A kill anywhere leaves either nothing or the message with its open wake, which the next start sends. A
+  parent's `agent_run` cut by a kill after its transaction gets its real result when the runner closes the dangling
+  call (`Children.answered`, by `tool_use_id`): never a twin child.
+- **Identity and limits:** a child runs as its parent's agent (identities come in phase 4) outside that agent's
+  1-run slot (direct chats never took it). At most 4 children run at once per project (`MAX_RUNNING_CHILDREN`); the
+  others wait in order, their why-line (`Card.waiting`) « queued: 4 sub-agent chats already run in project X (at most
+  4); it starts when one ends » (§7: no hidden guard). A child Master writes in also goes through that queue.
+- **Workspace:** each child works in its own folder `<agent workspace>/atlas-chats/<chatId>`, made before its first
+  run: a git worktree of the project's checkout in that workspace (its origin is the project's repo), fresh from
+  `origin/HEAD` after a fetch, on its own branch `atlas/<chatId>` (the child renames it to the project's convention
+  before it pushes); with no checkout, a plain folder. The folder sits inside the agent's workspace, so the sandbox,
+  `/api/files/<root>/atlas-chats/<chatId>/…` and the Library see it like any of the agent's files; the checkout's
+  `.git/info/exclude` hides it from its `git status`. A worktree that can't be made fails the child and tells the
+  parent; agent_run(chat) on it tries again.
+- **Stop:** `POST /api/cards/:id/stop` on a chat, and archiving it, stop every descendant's run in one transaction
+  (their rows end « stopped with its parent chat », their owed wakes are dropped, so a queued child never starts), then
+  abort their loops.
+- **API and events:** `GET /api/cards/:id/children` lists a chat's children (`ChildChat`: state working, waiting,
+  done, failed or stopped, its reason, the current step, depth, workspace, branch, number of children). `Card.parentChat`
+  links a child to its parent. WebSocket `chat.tree` events: `spawned`, `message` (message_parent) and `finished`.
+- **Tests:** `children.test.ts` (fake provider: spawn → result, message_parent and the answer, continuing, depth,
+  the project limit, stopping and archiving the tree, Master in a child, the worktree, restart) and the slow
+  `test/tree-crash.test.ts` (SIGKILLs at random instants of spawn, child runs and delivery: no twin, one result per
+  run, nothing left owed).

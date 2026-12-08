@@ -9,6 +9,7 @@ import { ModelError } from './providers/types.ts';
 import { REWOUND } from './rewind.ts';
 import { stopNote } from './loopGuard.ts';
 import type { Stalls } from './stalls.ts';
+import type { Children } from './children.ts';
 
 import { GONE_REASON, WORK_KICK } from '@atlas/shared';
 export { WORK_KICK };
@@ -68,6 +69,8 @@ export class Dispatcher {
   }
 
   private unsubscribe: (() => void) | undefined;
+  /** The chat tree (#542), set by startEngine. */
+  tree: Children | null = null;
 
   start(intervalMs = 1000): void {
     this.stop();
@@ -269,6 +272,8 @@ export class Dispatcher {
     if (c.status === 'blocked') this.kanban.update(c.id, { status: 'ready' }, 'user');
     // In Triage the Triage workflow's Wait « Your answer in the task » sees it and wakes its agent (#423).
     else if (c.status === 'triage') this.soon();
+    // A sub-agent chat (#542) wakes through the tree's queue: its project's limit holds for Master's messages too.
+    else if (this.tree?.isChild(c.id)) this.tree.userWrote(c.id);
     else this.runner.wake(c.id, { kind: c.status === 'running' ? 'work' : 'chat' });
   }
 
@@ -413,6 +418,7 @@ export class Dispatcher {
 
   /** The plain-words « why isn't this moving » shown on the card. */
   reason(c: Card): string | null {
+    if (c.board === 'direct') return this.tree?.reason(c) ?? null;
     switch (c.status) {
       case 'triage':
         // Its project's Triage workflow moves it (#423): its run's step, or « nothing triages it ».

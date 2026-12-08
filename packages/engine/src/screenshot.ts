@@ -14,6 +14,8 @@ export interface EngineAccess {
   agentId: string;
   /** How the run's workspace is served (#214): `/api/files/<filesRoot>/…`; omitted = the agent's id (its home workspace). */
   filesRoot?: string;
+  /** The folder served at `/api/files/<filesRoot>/` when the working directory is below it (a sub-agent chat's, #542). */
+  filesBase?: string;
   /** Value of the session cookie when the engine has a login (server mode); null without login. */
   cookie: () => string | null;
   /**
@@ -74,7 +76,7 @@ export function findChrome(env: NodeJS.ProcessEnv = process.env, exists: (p: str
  * Where the target lives, as a path + hash on the engine. Routes (`#/chat/paris`) are the app; `/api/files/<agent>/…`
  * a served workspace file; a relative path a file in the caller's workspace. Anything else (other sites) is refused.
  */
-export function resolveTarget(target: string, o: { agentId: string; filesRoot?: string; workdir: string; theme?: 'dark' | 'light' }): { path: string; kind: 'app' | 'file' } {
+export function resolveTarget(target: string, o: { agentId: string; filesRoot?: string; filesBase?: string; workdir: string; theme?: 'dark' | 'light' }): { path: string; kind: 'app' | 'file' } {
   const t = target.trim();
   if (!t) throw new Error('target is empty: give a route like #/board, or a workspace file like pages/x.html');
   if (/^[a-z][a-z0-9+.-]*:/i.test(t) || t.startsWith('//'))
@@ -96,7 +98,8 @@ export function resolveTarget(target: string, o: { agentId: string; filesRoot?: 
   const rel = relative(o.workdir, full);
   if (rel === '' || rel === '..' || rel.startsWith('..' + sep)) throw new Error(`${t} is outside your workspace`);
   if (!existsSync(full)) throw new Error(`${t} does not exist in your workspace`);
-  return { path: `/api/files/${encodeURIComponent(o.filesRoot ?? o.agentId)}/${rel.split(sep).map(encodeURIComponent).join('/')}${more.join('')}`, kind: 'file' };
+  const served = o.filesBase ? relative(o.filesBase, full) : rel;
+  return { path: `/api/files/${encodeURIComponent(o.filesRoot ?? o.agentId)}/${served.split(sep).map(encodeURIComponent).join('/')}${more.join('')}`, kind: 'file' };
 }
 
 /**
@@ -275,7 +278,7 @@ export async function takeScreenshot(
   ctx: { engine: EngineAccess; workdir: string; signal: AbortSignal; onSpawn?: (pid: number) => void; chromePath?: string; now?: Date },
 ): Promise<ShotResult> {
   const chromePath = ctx.chromePath ?? findChrome();
-  const target = resolveTarget(o.target, { agentId: ctx.engine.agentId, filesRoot: ctx.engine.filesRoot, workdir: ctx.workdir, theme: o.theme });
+  const target = resolveTarget(o.target, { agentId: ctx.engine.agentId, filesRoot: ctx.engine.filesRoot, ...(ctx.engine.filesBase ? { filesBase: ctx.engine.filesBase } : {}), workdir: ctx.workdir, theme: o.theme });
   const base = new URL(ctx.engine.url);
   const url = base.origin + target.path;
   const timeout = new AbortController();
