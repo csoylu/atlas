@@ -190,7 +190,7 @@ export function SettingsView(props: {
             ) : page === 'local' ? (
               <LocalModels stream={stream} agents={props.agents} onModelsChanged={modelsChanged} onError={onError} />
             ) : page === 'model-list' ? (
-              <ModelListSection stream={stream} chatgpt={props.chatgpt} onChanged={modelsChanged} onError={onError} />
+              <ModelListSection stream={stream} chatgpt={props.chatgpt} settings={props.settings} onSettings={props.onSettings} onChanged={modelsChanged} onError={onError} />
             ) : page === 'usage' ? (
               <UsageSection stream={stream} onError={onError} />
             ) : page === 'profile' ? (

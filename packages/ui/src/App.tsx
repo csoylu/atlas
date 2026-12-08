@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentFace } from './AgentFace.tsx';
 import { Mark } from './Mark.tsx';
-import { cardRef, markdownToPlainText, type SecretStoreStatus, type UpdateStatus, type Doc, type Agent, type Card, type ChatGptStatus, type Inbox as InboxData, type Model, type Settings, type Workflow, type Project } from '@atlas/shared';
+import { CHAT_AGENT, FREE_PROJECT, cardRef, markdownToPlainText, type SecretStoreStatus, type UpdateStatus, type Doc, type Agent, type Card, type ChatGptStatus, type Inbox as InboxData, type Model, type Settings, type Workflow, type Project } from '@atlas/shared';
 import { api, setViewing, subscribe, type AuthState } from './api.ts';
 import { CheckIcon, RowMenu, useRowMenu } from './RowMenu.tsx';
 import { Board } from './Board.tsx';
@@ -28,10 +28,11 @@ import { ProjectPage } from './ProjectPage.tsx';
 import { NewProject } from './ProjectsPage.tsx';
 import { registerAgents } from './agentTint.ts';
 import { ArchiveIcon, ChatTreeList, DeleteIcon } from './ChatTree.tsx';
+import { AppDefaultModel } from './Usage.tsx';
 import { forest, lineage, STATE_WORD, stateOf } from './chatTree.ts';
 import { TreeCtx, TreeStore } from './treeStore.ts';
 import { deleteChatQuestion, deletedChatRoute } from './chatHistoryMenu.ts';
-import { HeaderSlot, Icon } from './ScreenHeader.tsx';
+import { HeaderActions, HeaderSlot, Icon } from './ScreenHeader.tsx';
 import { Palette, ShortcutsSheet, type PaletteContext } from './Palette.tsx';
 import { GO_HASH, globalKey, nextRow } from './keys.ts';
 import { LAST_AGENT, TOGGLE_PANEL } from './ChatView.tsx';
@@ -369,6 +370,7 @@ export function App() {
     location.replace(withCard('#/inbox' + (key ? '/' + encodeURIComponent(key) : ''), splitHash(location.hash).card));
   }, []);
   // App-wide shortcuts (keys.ts): ⌘K, ⌘N, ⌘\, ?, C, G then B/L/I/S, J/K in lists. The Inbox keeps its own J/K/E/R.
+  const newChatRef = useRef<(projectId: string | null) => void>(() => {});
   const keyState = useRef({ gAt: null as number | null, view: route.view, palette, help, narrow });
   keyState.current = { ...keyState.current, view: route.view, palette, help, narrow };
   useEffect(() => {
@@ -387,7 +389,8 @@ export function App() {
           setHelp(true);
           break;
         case 'newChat':
-          location.hash = '#/chat/new';
+          // ⌘N: a new free chat (#560, mockup #556 §1).
+          newChatRef.current(null);
           break;
         case 'toggleSidebar':
           if (st.narrow) return; // no sidebar on a narrow window
@@ -441,14 +444,11 @@ export function App() {
     );
   }, []);
   /**
-   * The project page's « New chat » (#559): a fresh chat in the project with its lead (a member with a workspace when
-   * the lead has none). Named agents go in Atlas v2 task 4; chats without them come in task 2.
+   * « New chat » (#560): a chat without a named agent in a project (its « + », its page's button), or free (null). It
+   * opens at once; its folder is made meanwhile, and its first message is its instruction.
    */
-  const newProjectChat = useCallback((project: Project) => {
-    const ready = project.members.filter((m) => m.home || m.cloneState === 'ready');
-    const agentId = ready.find((m) => m.agentId === project.lead)?.agentId ?? ready[0]?.agentId;
-    if (!agentId) return setError(`${project.name} has no agent with a workspace yet: add a member below.`);
-    api.newMainChat(agentId, project.isDefault ? undefined : project.id).then(
+  const newChatIn = useCallback((projectId: string | null) => {
+    api.createChat(projectId).then(
       (c) => {
         setChats((cs) => (cs.some((x) => x.id === c.id) ? cs : [c, ...cs]));
         location.hash = '#/chat/' + c.id;
@@ -456,6 +456,8 @@ export function App() {
       (e: Error) => setError(e.message),
     );
   }, []);
+  const newProjectChat = useCallback((project: Project) => newChatIn(project.id), [newChatIn]);
+  newChatRef.current = newChatIn;
   const fail = useCallback((e: unknown) => setError(e instanceof Error ? e.message : String(e)), []);
   treeFail.current = fail;
   const clearCreateAsk = useCallback(() => setCreateAsk(0), []);
@@ -600,7 +602,13 @@ export function App() {
               )),
             ],
             title: openChat.naming ? 'Generating chat name…' : openChat.title,
-            sub: [openChat.assignee ? '@' + openChat.assignee : '', openChat.working ? 'working' : (STATE_WORD[stateOf(openChat, tree.info(openChat.id))] ?? '')].filter(Boolean).join(' · '),
+            sub: [openChat.assignee && openChat.assignee !== CHAT_AGENT ? '@' + openChat.assignee : '', openChat.working ? 'working' : (STATE_WORD[stateOf(openChat, tree.info(openChat.id))] ?? '')].filter(Boolean).join(' · '),
+          }
+        : openChat && openChat.assignee === CHAT_AGENT
+        ? // A chat without a named agent (#560): « Project › title », or « Free chats › title ».
+          {
+            parts: [projCrumb ?? <span key="p" className="crumb-part proj-crumb">Free chats</span>],
+            title: openChat.naming ? 'Generating chat name…' : openChat.title,
           }
         : openChat
         ? {
@@ -708,9 +716,10 @@ export function App() {
     </nav>
   );
   /**
-   * The chat tree (#543, mockup #541): under each project, its chats as a tree (a sub-chat under the chat that started
-   * it). An agent's main chat is a row named @agent; an agent with no chat in the project yet is an idle @agent row that
-   * opens one. A folded project keeps one dot when one of its chats has an unread reply (#338).
+   * The chat tree (#543, mockup #541; Atlas v2 #560, mockup #556 §1): under each project, its chats as a tree (a sub-chat
+   * under the chat that started it), then « Free chats ». A project's « + » starts a chat without a named agent there.
+   * Chats opened by workflow runs stay out (decision 1a). A folded group keeps one dot when one of its chats has an
+   * unread reply (#338).
    */
   const treeRow = {
     selected: openChat?.id,
@@ -718,59 +727,62 @@ export function App() {
     bind: (c: Card) => agentMenu.bind(c.id),
     clicked: agentMenu.clicked,
   };
-  const chatsSection = pinfo.active
-    // A project shows up once one member has a workspace there (cloning or failed: nothing to open yet).
-    .filter((p) => p.members.some((m) => m.home || m.cloneState === 'ready'))
-    .map((p) => {
-      const groupFolded = groupCollapsed(p.id);
-      const mine = chats.filter((c) => c.projectId === p.id);
-      const nodes = forest(mine.map((c) => (mainChats.has(c.id) && c.assignee ? { ...c, title: '@' + c.assignee } : c)));
-      const withChat = new Set(mine.filter((c) => mainChats.has(c.id)).map((c) => c.assignee));
-      const openers = agents.filter((a) => !withChat.has(a.id) && p.members.some((m) => m.agentId === a.id && (m.home || m.cloneState === 'ready')));
-      const groupUnread = (groupFolded || folded || strip) && mine.some((c) => c.unread);
-      return (
-        <section key={p.id} className="side-agents" aria-label={p.name}>
-          {/* The name opens the project's page (#559, decision 2a); the chevron folds its chats (#264). */}
-          <div className={'side-group side-proj' + (route.view === 'project' && route.target === p.id ? ' on' : '')}>
+  const sideChats = chats.filter((c) => !c.runChat);
+  const chatGroup = (g: { id: string; name: string; dot: ReactNode; page?: string; newLabel: string; foldLabel: string }) => {
+    const groupFolded = groupCollapsed(g.id);
+    const mine = sideChats.filter((c) => c.projectId === g.id);
+    // An agent's existing main chat (until Atlas v2 task 4): a row named @agent, like any other chat.
+    const nodes = forest(mine.map((c) => (mainChats.has(c.id) && c.assignee ? { ...c, title: '@' + c.assignee } : c)));
+    const groupUnread = (groupFolded || folded || strip) && mine.some((c) => c.unread);
+    const here = (route.view === 'project' && route.target === g.id) || openChat?.projectId === g.id;
+    const name = (
+      <>
+        {g.dot}
+        <span className="side-proj-name">{g.name}</span>
+        {groupUnread && <span className="unread-dot" aria-label="unread reply" />}
+      </>
+    );
+    return (
+      <section key={g.id} className={'side-agents' + (g.page ? '' : ' side-free')} aria-label={g.name}>
+        <div className={'side-group side-proj' + (here ? ' on' : '')}>
+          {g.page ? (
+            // The name opens the project's page (#559, decision 2a).
             <button
               type="button"
               className="side-proj-open"
-              aria-current={route.view === 'project' && route.target === p.id ? 'page' : undefined}
-              title={`Open ${p.name}'s page` + (groupUnread ? ' · unread reply' : '')}
-              onClick={() => go('#/project/' + encodeURIComponent(p.id))}
+              aria-current={route.view === 'project' && route.target === g.id ? 'page' : undefined}
+              title={`Open ${g.name}'s page` + (groupUnread ? ' · unread reply' : '')}
+              onClick={() => go(g.page!)}
             >
-              <ProjDot hue={p.colour} />
-              <span className="side-proj-name">{p.name}</span>
-              {groupUnread && <span className="unread-dot" aria-label="unread reply" />}
+              {name}
             </button>
-            <button
-              type="button"
-              className="icon-btn side-proj-fold"
-              aria-expanded={!groupFolded}
-              aria-label={(groupFolded ? 'Show' : 'Hide') + ` ${p.name}'s chats`}
-              title={(groupFolded ? 'Show' : 'Hide') + ` ${p.name}'s chats`}
-              onClick={() => (setGroupCollapsed(p.id, !groupFolded), setFolds((n) => n + 1))}
-            >
-              <Icon.chevDown />
-            </button>
-          </div>
-          {!groupFolded && (
-            <ChatTreeList nodes={nodes} label={`Chats of ${p.name}`} {...treeRow}>
-              {openers.map((a) => (
-                <div key={a.id} className="ct-node" data-state="idle">
-                  <button type="button" className="ct-row" role="treeitem" aria-selected={false} title={`Chat with @${a.id} in ${p.name}`} onClick={() => openMain(a.id, p)}>
-                    <span className="ct-st">
-                      <span className="ct-idle" aria-hidden="true" />
-                    </span>
-                    <span className="ct-t">@{a.id}</span>
-                  </button>
-                </div>
-              ))}
-            </ChatTreeList>
+          ) : (
+            <span className="side-proj-open">{name}</span>
           )}
-        </section>
-      );
-    });
+          <button type="button" className="icon-btn side-proj-new" aria-label={g.newLabel} title={g.newLabel} onClick={() => newChatIn(g.page ? g.id : null)}>
+            <Icon.plus />
+          </button>
+          <button
+            type="button"
+            className="icon-btn side-proj-fold"
+            aria-expanded={!groupFolded}
+            aria-label={(groupFolded ? 'Show ' : 'Hide ') + g.foldLabel}
+            title={(groupFolded ? 'Show ' : 'Hide ') + g.foldLabel}
+            onClick={() => (setGroupCollapsed(g.id, !groupFolded), setFolds((n) => n + 1))}
+          >
+            <Icon.chevDown />
+          </button>
+        </div>
+        {!groupFolded && nodes.length > 0 && <ChatTreeList nodes={nodes} label={`Chats of ${g.name}`} {...treeRow} />}
+      </section>
+    );
+  };
+  const chatsSection = [
+    ...pinfo.active.map((p) =>
+      chatGroup({ id: p.id, name: p.name, dot: <ProjDot hue={p.colour} />, page: '#/project/' + encodeURIComponent(p.id), newLabel: `New chat in ${p.name}`, foldLabel: `${p.name}'s chats` }),
+    ),
+    chatGroup({ id: FREE_PROJECT, name: 'Free chats', dot: null, newLabel: 'New free chat', foldLabel: 'free chats' }),
+  ];
   const runningSection = runningTasks.length > 0 && (
     <section className="side-running" aria-label="Running tasks">
       <div className="side-group">Running</div>
@@ -837,6 +849,7 @@ export function App() {
   return (
     <ProjectsCtx.Provider value={pinfo}>
     <TreeCtx.Provider value={tree}>
+    <AppDefaultModel.Provider value={settings?.defaultModel ?? null}>
     <div className={'app' + (narrow ? ' narrow' : folded ? ' folded' : strip ? ' strip' : '')}>
       {!narrow && (
         <aside className="sidebar" aria-label="Navigation">
@@ -975,6 +988,12 @@ export function App() {
         ) : route.view === 'chats' ? (
           // The narrow window's Chats tab: the sidebar's chat tree, a tree per project (#543).
           <div className="side-list" aria-label="Chats">
+            <HeaderActions>
+              <button type="button" className="btn small" onClick={() => newChatIn(null)}>
+                <Icon.plus />
+                New free chat
+              </button>
+            </HeaderActions>
             {chatsSection}
           </div>
         ) : route.view === 'more' ? (
@@ -1051,6 +1070,7 @@ export function App() {
           theme={theme}
           go={go}
           onOpenCard={setOpenId}
+          onNewChat={newChatIn}
           onNewCard={() => {
             if (route.view !== 'board') go('#/board');
             setCreateAsk((n) => n + 1);
@@ -1072,6 +1092,7 @@ export function App() {
       {settings?.userName && settings.userAbout && chatgpt?.showWelcome && <PlanWelcome onDone={() => api.updateChatgpt({ welcomed: true }).then(setChatgpt, fail)} />}
       {settings?.userName && settings.userAbout && claudeWelcome && !chatgpt?.showWelcome && <ClaudeWelcome onDone={() => api.updateClaude({ welcomed: true }).then((c) => setClaudeWelcome(c.showWelcome), fail)} />}
     </div>
+    </AppDefaultModel.Provider>
     </TreeCtx.Provider>
     </ProjectsCtx.Provider>
   );

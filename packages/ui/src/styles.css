@@ -412,6 +412,13 @@ select { padding: 4px 8px; }
 .side-group .side-proj-fold { width: 24px; height: 24px; flex: none; margin-left: 0; color: var(--muted); }
 .side-proj .icon { flex: none; transition: transform var(--fast); }
 .side-proj-fold[aria-expanded='false'] .icon { transform: rotate(-90deg); }
+/* « + »: a new chat in this project, or a free chat (#560); « Free chats » closes the list, at the bottom. */
+.side-group .side-proj-new { width: 24px; height: 24px; flex: none; margin-left: 0; color: var(--muted); }
+.side-group .side-proj-new:hover { color: var(--text); }
+span.side-proj-open { cursor: default; }
+.sidebar .side-free { margin-top: auto; padding-top: 12px; }
+/* A new chat without a named agent (#560): what it is and what it reads. */
+.new-chat-note p { margin: 0; max-width: 420px; color: var(--muted); }
 .side-agents { display: flex; flex-direction: column; gap: 1px; flex: none; }
 /* Chats: the history, latest first, scrolling on its own. */
 .side-chats { flex: 1 1 auto; min-height: 96px; display: flex; flex-direction: column; }
@@ -1847,7 +1854,7 @@ button.msg-quote:hover { color: var(--text); }
 .app { transition: grid-template-columns var(--fast); }
 .app:is(.folded, .strip:has(.side-doc.side)) .sidebar { padding: 10px 8px 8px; align-items: stretch; overflow-x: hidden; }
 .electron-mac .app:is(.folded, .strip:has(.side-doc.side)) .sidebar { padding-top: 40px; }
-.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item > span:not(.dot-avatar):not(.nav-count):not(.live-fly):not(.unread-dot), .nav-kbd, .side-group:not(.side-proj), .side-proj-name, .side-proj-fold, .me-name, .me-scope, .side-running, .side-chats, .ct, .update-badge-label, .update-badge-v) { display: none; }
+.app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item > span:not(.dot-avatar):not(.nav-count):not(.live-fly):not(.unread-dot), .nav-kbd, .side-group:not(.side-proj), .side-proj-name, .side-proj-fold, .side-proj-new, .me-name, .me-scope, .side-running, .side-chats, .ct, .update-badge-label, .update-badge-v) { display: none; }
 .app:is(.folded, .strip:has(.side-doc.side)) :is(.nav-item, .side-proj, .side-proj-open) { justify-content: center; padding-left: 0; padding-right: 0; position: relative; }
 /* The Inbox count: a small badge on the icon's corner. */
 .app:is(.folded, .strip:has(.side-doc.side)) .nav-count { position: absolute; top: 1px; right: 2px; margin: 0; min-width: 16px; height: 16px; padding: 0 3px; }

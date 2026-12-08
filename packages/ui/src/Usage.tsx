@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CHATGPT_USAGE_URL, type ChatUsage, type Effort, type Model, type UsageSummary } from '@atlas/shared';
 import { api } from './api.ts';
 import { ago, QUOTA_WARN, resetLabel } from './PlanAccounts.tsx';
@@ -136,10 +136,15 @@ function Ring({ pct }: { pct: number }) {
   );
 }
 
+/** The app's default model (Settings → Models, #560), for the picker of a chat without a named agent. */
+export const AppDefaultModel = createContext<string | null>(null);
+
 export interface PickProps {
   models: Model[];
   /** The agent's own model, used when modelId is null. */
   agentModelId: string | null;
+  /** What « no pick » is called (default « Agent's model »): « Default model » in a chat without a named agent (#560). */
+  defaultLabel?: string;
   modelId: string | null;
   effort: Effort | null;
   /** The agent's default effort (#380), sent when `effort` is Auto; null = the model's default. */
@@ -198,7 +203,8 @@ function PickMenu(p: PickProps) {
   const own = p.models.find((m) => m.id === p.agentModelId);
   // Friendly names only (« Fable 5.2 », never plan-claude-fable-5-2): the exact id is on the agent's settings page.
   const picked = p.models.find((m) => m.id === p.modelId);
-  const current = picked ? friendlyModel(picked.name) : p.modelId ? 'Deleted model' : own ? friendlyModel(own.name) : "Agent's model";
+  const fallback = p.defaultLabel ?? "Agent's model";
+  const current = picked ? friendlyModel(picked.name) : p.modelId ? 'Deleted model' : own ? friendlyModel(own.name) : fallback;
   // An effort the menu doesn't know (or undefined from an older payload) must not crash the chat: show it as is.
   const effort = p.effort ?? null;
   const agentEffort = p.agentEffort ?? null;
@@ -227,7 +233,7 @@ function PickMenu(p: PickProps) {
         <div className="pick-pop" role="dialog" aria-label="Model and effort">
           <div className="pick-k">Model</div>
           <div className="pick-list" role="radiogroup" aria-label="Model">
-            <PickRow on={!p.modelId} label="Agent's model" sub={own ? friendlyModel(own.name) : 'not set'} onPick={() => p.onChange({ modelId: null })} />
+            <PickRow on={!p.modelId} label={fallback} sub={own ? friendlyModel(own.name) : 'not set'} onPick={() => p.onChange({ modelId: null })} />
             {missing && <PickRow on label="Deleted model" sub="pick another" onPick={() => {}} />}
             {models.map((m) => (
               <PickRow key={m.id} on={p.modelId === m.id} label={friendlyModel(m.name)} sub={SOURCE[m.provider] ?? m.provider} onPick={() => p.onChange({ modelId: m.id })} />

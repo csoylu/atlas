@@ -1,19 +1,19 @@
 import { rehypeSecrets } from './secretsView.ts';
 import { KidList, StartedBy, TreeDock, TreeNoteRow, TreeStoppedRow, useTreeActive } from './ChatTree.tsx';
 import { spawnedIn, treeNotes } from './chatTree.ts';
-import { Fragment, forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
+import { Fragment, forwardRef, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { MdCode, NoFileLinks } from './FileRefs.tsx';
 import { AgentFace } from './AgentFace.tsx';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { USER, isPaneLine, parseExchangeReply, opensInTab, paneLabel, parseDocRef, stallText, type Agent, type Card, type Message, type Model, type PaneSees, type Run, type Timeline, type ToolCallTiming } from '@atlas/shared';
+import { CHAT_AGENT, FREE_PROJECT, USER, isPaneLine, parseExchangeReply, opensInTab, paneLabel, parseDocRef, stallText, type Agent, type Card, type Message, type Model, type PaneSees, type Run, type Timeline, type ToolCallTiming } from '@atlas/shared';
 import { EyeIcon, PaneEye } from './PaneEye.tsx';
 import { api } from './api.ts';
 import { useMinute } from './useMinute.ts';
 import { stallAction } from './stallView.ts';
 import type { MessageStream } from './useMessages.ts';
 import { submitOnEnter } from './composerKeys.ts';
-import { ComposerMeta, useChatUsage } from './Usage.tsx';
+import { AppDefaultModel, ComposerMeta, useChatUsage } from './Usage.tsx';
 import { useProjects } from './projects.tsx';
 import { CARD_HREF, findCard, linkCardIds, linkCardRefsMd, proseRefLabel, withCard } from './cardModal.ts';
 import { StepRow, Turn } from './ChatActivity.tsx';
@@ -252,14 +252,14 @@ export function CardPanel(props: {
           newAfter={props.newAfter}
           comments={props.comments}
           onOpenPane={props.onOpenPane}
-          empty={`Ask @${card.assignee} anything`}
+          empty={card.assignee === CHAT_AGENT && !card.parentChat ? <NewChatNote card={card} /> : `Ask @${card.assignee} anything`}
           parent={props.parent}
         />
       </div>
       <RewindNote rw={rw} />
       {card.board === 'direct' && <TreeDock chatId={card.id} self={!rw.hideRun && convo.run?.status === 'running' ? convo.run.agentId : null} onError={onError} />}
       {!rw.hideRun && !treeActive && <RunLine run={convo.run} onStop={() => void rw.stopTurn()} />}
-      <CardComposer card={card} agents={props.agents} models={props.models} plan={!!props.plan} stream={stream} onError={onError} comments={props.comments} sees={props.sees} rewind={rw} />
+      <CardComposer card={card} agents={props.agents} models={props.models} plan={!!props.plan} stream={stream} onError={onError} comments={props.comments} sees={props.sees} rewind={rw} fresh={!convo.messages.some((m) => m.author === USER)} />
       <RewindConfirm rw={rw} />
     </aside>
   );
@@ -338,13 +338,36 @@ const AskMessage = forwardRef<HTMLDivElement, { card: Card; children?: ReactNode
   );
 });
 
+/**
+ * A new chat without a named agent (#560, mockup #556 §1): what it is and what it reads, before its first message. A
+ * repo project's chat works in its own worktree, a project without a repo in the project's folder, a free chat in its
+ * own scratch folder with only the global memory.
+ */
+function NewChatNote({ card }: { card: Card }) {
+  const project = useProjects().byId(card.projectId);
+  const free = card.projectId === FREE_PROJECT || !project;
+  const reads = free
+    ? 'It works in its own scratch folder, with the global memory only and no secrets.'
+    : project.repo
+      ? `It also reads ${project.name}'s instructions, memory and the repo's AGENTS.md, in its own worktree.`
+      : `It also reads ${project.name}'s instructions and memory, in ${project.name}'s shared folder.`;
+  return (
+    <EmptyState
+      className="center new-chat-note"
+      title={free ? 'New free chat' : `New chat in ${project.name}`}
+      action={<p>Your first message is its instruction. {reads} It can start sub-chats.</p>}
+    />
+  );
+}
+
 /** The conversation: messages, tool calls as quiet lines (dangerous ones red), system lines with card links. */
 export function Activity(props: {
   convo: Conversation;
   card: Card;
   stream: MessageStream;
   userName?: string | null;
-  empty: string;
+  /** What an empty chat shows: a title, or a whole empty state (a new chat without a named agent, #560). */
+  empty: ReactNode;
   onOpenCard?(id: string): void;
   onOpenRef?(ref: MessageRef): void;
   /** Board cards: #N references to them in messages become links that open the card. */
@@ -509,7 +532,10 @@ export function Activity(props: {
   return (
     <ExchangeContext.Provider value={exchanges}>
       <span ref={listBox} hidden />
-      {messages.length === 0 && !asking && <EmptyState className="center" title={props.empty} />}
+      {typeof props.empty === 'string'
+        ? messages.length === 0 && !asking && <EmptyState className="center" title={props.empty} />
+        : // A new chat's note (#560) stays until Master's first message, above a line like « its workspace could not be made ».
+          !asking && !messages.some((m) => m.author === USER) && props.empty}
       {fold > 0 && shown.length === 0 && !draft && !asking && <EmptyState className="center" title="Context cleared" />}
       {props.parent && <StartedBy parent={props.parent} />}
       {placed.before.map(sysRow)}
@@ -779,9 +805,21 @@ export function RunLine({ run, onStop, stop = true }: { run: Run | null; onStop(
 /** Message box for the card's agent, with usage and the model/effort chooser. */
 export const CardComposer = forwardRef<
   HTMLTextAreaElement,
-  { card: Card; agents: Agent[]; models: Model[]; plan: boolean; stream: MessageStream; onError(e: unknown): void; comments?: Comments; sees?: PaneSees | null; rewind?: Rewind }
+  {
+    card: Card;
+    agents: Agent[];
+    models: Model[];
+    plan: boolean;
+    stream: MessageStream;
+    onError(e: unknown): void;
+    comments?: Comments;
+    sees?: PaneSees | null;
+    rewind?: Rewind;
+    /** The chat has no message yet (a new chat's first message is its instruction, #560). */
+    fresh?: boolean;
+  }
 >(
-  function CardComposer({ card, agents, models, plan, stream, onError, comments, sees, rewind }, ref) {
+  function CardComposer({ card, agents, models, plan, stream, onError, comments, sees, rewind, fresh }, ref) {
     // The eye (#305): off for one message, back on for the next.
     const [eyeOff, setEyeOff] = useState(false);
     const draftId = draftKey('card', card.id);
@@ -809,6 +847,9 @@ export const CardComposer = forwardRef<
     }, [sendAsk]);
     const usage = useChatUsage(card.id, stream, onError);
     const agent = agents.find((a) => a.id === card.assignee);
+    const agentless = card.assignee === CHAT_AGENT;
+    const project = useProjects().byId(card.projectId);
+    const appDefault = useContext(AppDefaultModel);
     // Slash commands (#99): the popup while `/` starts the box; Esc hides it until the text changes.
     const [slashIndex, setSlashIndex] = useState(0);
     const [slashClosed, setSlashClosed] = useState<string | null>(null);
@@ -936,7 +977,7 @@ export const CardComposer = forwardRef<
           }}
           rows={1}
           value={text}
-          placeholder={card.assignee ? `Message @${card.assignee}` : 'Assign an agent, then write to it here…'}
+          placeholder={card.assignee === CHAT_AGENT ? (fresh ? 'What should this chat do?' : 'Message this chat') : card.assignee ? `Message @${card.assignee}` : 'Assign an agent, then write to it here…'}
           title="Enter to send · Shift+Enter for a new line"
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
@@ -968,7 +1009,9 @@ export const CardComposer = forwardRef<
           sees={sees ? <PaneEye sees={sees} off={eyeOff} onToggle={() => setEyeOff(!eyeOff)} /> : undefined}
           pick={{
             models,
-            agentModelId: agent?.modelId ?? null,
+            // A chat without a named agent (#560): its project's default model, else the app's.
+            agentModelId: agentless ? (project?.defaultModel ?? appDefault) : (agent?.modelId ?? null),
+            ...(agentless ? { defaultLabel: 'Default model' } : {}),
             modelId: card.modelId,
             effort: card.effort,
             agentEffort: agent?.effort ?? null,

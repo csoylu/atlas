@@ -165,6 +165,8 @@ export const api = {
   readChat: (id: string) => call<{ ok: true }>('POST', `/chats/${id}/read`),
   readAllChats: () => call<{ ok: true }>('POST', '/chats/read'),
   newChat: (agentId: string) => call<Card>('POST', `/agents/${agentId}/chats`),
+  /** A chat without a named agent (#560) in a project, or free (null). */
+  createChat: (project: string | null) => call<Card>('POST', '/chats', { project }),
   /** `project`: its main chat in that project (#214); omitted = the default project. */
   mainChat: (agentId: string, project?: string) => call<Card>('POST', `/agents/${agentId}/main-chat` + (project ? `?project=${encodeURIComponent(project)}` : '')),
   /** A fresh main chat; the previous one stays in History (the composer's /clear clears the context instead, #99). */
