@@ -287,9 +287,15 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const rewinds = new Rewinds(db, bus, kanban, agents, runner, opts.dataDir, fileLog, effects);
   const dispatcher = new Dispatcher(bus, kanban, agents, models, settings, runner);
   // The chat tree (#542): agent_run, message_parent, child results, the project limit and tree stops.
-  const children = new Children(db, bus, kanban, runner, { dataDir: opts.dataDir, env: () => shellEnv.engineEnv(), ...(opts.maxRunningChildren ? { maxRunning: opts.maxRunningChildren } : {}) });
+  const children = new Children(db, bus, kanban, runner, {
+    dataDir: opts.dataDir,
+    env: () => shellEnv.engineEnv(),
+    chatCheckout: (projectId) => projects.chatCheckout(projectId),
+    ...(opts.maxRunningChildren ? { maxRunning: opts.maxRunningChildren } : {}),
+  });
   runner.tree = children;
   dispatcher.tree = children;
+  kanban.onAgentlessChat = (id) => children.prepareSpace(id);
   kanban.onChatArchive = (id) => void children.stopTree(id, { why: 'stopped: its parent chat was archived', self: 'chat archived' });
   const slash = new Slash(db, bus, kanban, runner);
   const prs = new Prs(db, bus, kanban, runner, {

@@ -2206,7 +2206,8 @@ export class Workflows {
 
   /** The sub-agent chat `cardId` is (#542), not a review chat: a run on its PR reviews it in a fresh chat (#549). */
   private subAgentChat(cardId: string): boolean {
-    return !!this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NULL').get(cardId);
+    // A chat without a named agent (#560) links its PR the same way.
+    return !!this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NULL UNION ALL SELECT 1 FROM chat_spaces WHERE chat_id = ?').get(cardId, cardId);
   }
 
   /**

@@ -197,6 +197,11 @@ export const Card = z.object({
   originCard: z.string().nullable().default(null),
   /** A sub-agent chat (#542): the chat that started it with agent_run. null = a chat Master opened, or a task. */
   parentChat: z.string().nullable().default(null),
+  /**
+   * A chat opened by a workflow run (#560, decision 1a: a review chat, #549): kept out of the sidebar, shown in the
+   * workflow's Runs and in the Inbox when it needs Master.
+   */
+  runChat: z.boolean().default(false),
   /** Pictures attached to the task itself (#119): files in <data>/task-images/, shown to its assignee at each run. */
   images: z.array(ImageBlock).default([]),
   /** Other files attached to the task (#348), in <data>/task-images/ beside its pictures; the assignee gets a copy. */
@@ -623,6 +628,11 @@ export interface Settings {
    * (a Sonnet model if there is one, else the agent's own), 'off' = no review.
    */
   memoryReviewModel: string | null;
+  /**
+   * The app's default model (#560): what a chat runs on when it picked none and its project has no default model. null =
+   * none set (such a chat's run stops with a clear error).
+   */
+  defaultModel: string | null;
   /** #338, Settings → Appearance: a desktop notification when an agent replies in a chat not on screen (default on). */
   notifyReplies: boolean;
   /** #338: unread chats + the Inbox count on the Dock icon and in the window title, « (3) Atlas » (default on). */
@@ -630,6 +640,15 @@ export interface Settings {
 }
 /** Max length of Settings.userAbout. */
 export const USER_ABOUT_MAX = 200;
+/**
+ * Atlas v2 (#560): the id a chat without a named agent runs as (its runs, messages, workspace). Not a row of agents and
+ * never listed as one: each such chat is its own agent, its model picked in the chat and its first message its job.
+ */
+export const CHAT_AGENT = 'chat';
+/** The hidden project of free chats (#560, decision 5a): no repo, no secrets, only the global memory. Never listed. */
+export const FREE_PROJECT = 'free';
+/** POST /api/chats: a new chat without a named agent, in a project (its id) or free (null). */
+export const NewChat = z.object({ project: z.string().min(1).nullable().default(null) }).strict();
 /** Author id of the human's messages (and actor of their changes). */
 export const USER = 'user';
 /** Settings → About & data. */
@@ -722,6 +741,7 @@ export const UpdateSettings = z
     userName: z.string().trim().min(1, 'Enter your name').max(40),
     userAbout: z.string().trim().min(1, 'Say a few words about yourself').max(USER_ABOUT_MAX),
     memoryReviewModel: z.string().min(1).nullable(),
+    defaultModel: z.string().min(1).nullable(),
     notifyReplies: z.boolean(),
     countBadge: z.boolean(),
   })

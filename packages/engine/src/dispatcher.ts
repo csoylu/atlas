@@ -11,7 +11,7 @@ import { stopNote } from './loopGuard.ts';
 import type { Stalls } from './stalls.ts';
 import type { Children } from './children.ts';
 
-import { GONE_REASON, WORK_KICK } from '@atlas/shared';
+import { CHAT_AGENT, GONE_REASON, WORK_KICK } from '@atlas/shared';
 export { WORK_KICK };
 const TRANSIENT_RETRY_MS = 60_000;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -273,7 +273,8 @@ export class Dispatcher {
     // In Triage the Triage workflow's Wait « Your answer in the task » sees it and wakes its agent (#423).
     else if (c.status === 'triage') this.soon();
     // A sub-agent chat (#542) wakes through the tree's queue: its project's limit holds for Master's messages too.
-    else if (this.tree?.isChild(c.id)) this.tree.userWrote(c.id);
+    // A chat without a named agent (#560) too: its folder is made first.
+    else if (this.tree?.isChild(c.id) || this.tree?.hasSpace(c.id)) this.tree.userWrote(c.id);
     else this.runner.wake(c.id, { kind: c.status === 'running' ? 'work' : 'chat' });
   }
 
@@ -352,7 +353,7 @@ export class Dispatcher {
     // In Triage the workflow's agent step runs, not the assignee (#423): its Couldn't run says what fails.
     const agentId = c.status === 'triage' ? null : c.assignee;
     const own = this.kanban.modelOf(c);
-    const modelId = own ?? (agentId ? this.agents.list().find((a) => a.id === agentId)?.modelId : undefined);
+    const modelId = own ?? (agentId === CHAT_AGENT ? this.agents.get(agentId).modelId : agentId ? this.agents.list().find((a) => a.id === agentId)?.modelId : undefined);
     return modelId && this.models.list().find((m) => m.id === modelId)?.lastError ? modelId : null;
   }
 
@@ -392,7 +393,7 @@ export class Dispatcher {
 
   /** `modelId`: the card's own model, when it has one (else the agent's). */
   private agentUsable(id: string, modelId?: string | null): string | null {
-    const agent = this.agents.list().find((a) => a.id === id);
+    const agent = id === CHAT_AGENT ? this.agents.get(id) : this.agents.list().find((a) => a.id === id);
     if (!agent) return `agent @${id} does not exist`;
     if (!agent.enabled) return `@${id} is disabled`;
     try {

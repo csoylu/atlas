@@ -17,6 +17,7 @@ const card = (n: number, over: Partial<Card> = {}): Card => ({
   block: null,
   retry: null,
   waiting: null,
+  runChat: false,
   conversationId: `v_${n}`,
   createdBy: 'user',
   createdAt: '2026-11-14T10:00:00Z',

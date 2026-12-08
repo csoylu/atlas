@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { CreateProject, PROJECT_HUES, UpdateMember, UpdateProject, type CloneState, type NetworkLevel, type KeptWorkspace, type Project, type ProjectFile, type ProjectMember, type RepoCheck } from '@atlas/shared';
+import { CHAT_AGENT, CreateProject, FREE_PROJECT, PROJECT_HUES, UpdateMember, UpdateProject, type CloneState, type NetworkLevel, type KeptWorkspace, type Project, type ProjectFile, type ProjectMember, type RepoCheck } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanban.ts';
@@ -66,6 +66,11 @@ export const cloneDir = (dataDir: string, agentId: string, projectId: string) =>
  * Outside every agent's workdir and every clone (data/projects/<project>/<agent>), so no other project's run reaches it.
  */
 export const projectFilesDir = (dataDir: string, projectId: string) => resolve(dataDir, 'project-files', projectId);
+/**
+ * Free chats' folders (#560, decision 5a): each free chat's own scratch folder is inside it (atlas-chats/<chat>), outside
+ * every agent's workdir, every clone and every project's shared folder.
+ */
+export const freeChatsDir = (dataDir: string) => resolve(dataDir, 'free-chats');
 /** Where #214 put the clones, inside the home workdir: moved to cloneDir at start (Projects.relocateClones). */
 export const legacyCloneDir = (dataDir: string, agentId: string, projectId: string) => resolve(dataDir, 'workspaces', agentId, projectId);
 
@@ -90,6 +95,7 @@ function homeOverlapping(db: Db, dataDir: string, dir: string): string | null {
  * another project's folder, when the agent is not a member or the clone is not ready.
  */
 export function workspaceOf(db: Db, dataDir: string, agentId: string, projectId: string): string {
+  if (agentId === CHAT_AGENT) return chatBase(db, dataDir, projectId);
   const m = db.prepare('SELECT * FROM project_members WHERE project_id = ? AND agent_id = ?').get(projectId, agentId) as MemberRow | undefined;
   const name = () => projectRow(db, projectId).name;
   if (!m) throw new ConflictError(`@${agentId} is not a member of project ${name()}: it has no workspace there`);
@@ -103,10 +109,26 @@ export function workspaceOf(db: Db, dataDir: string, agentId: string, projectId:
 }
 
 /**
+ * The workspace of the chats without a named agent in a project (#560): the folder that holds their own folders
+ * (atlas-chats/<chat>) and what the sandbox lets them write. A repo project: the project's checkout for these chats
+ * (cloned once, before the first chat's worktree: Projects.chatCheckout); one without: its shared folder; free chats:
+ * freeChatsDir.
+ */
+export function chatBase(db: Db, dataDir: string, projectId: string): string {
+  if (projectId === FREE_PROJECT) return freeChatsDir(dataDir);
+  const p = projectRow(db, projectId);
+  if (!p.repo) return projectFilesDir(dataDir, p.id);
+  const dir = cloneDir(dataDir, CHAT_AGENT, p.id);
+  if (!existsSync(join(dir, '.git'))) throw new ConflictError(`${p.name}'s checkout for chats is not cloned yet: a new chat clones it`);
+  return dir;
+}
+
+/**
  * How a workspace is served (#214): `/api/files/<root>/<path>`. The agent's id for its home workspace (links made before
  * projects keep working), `<agent>@<project>` for its workspace in another project (agent ids have no @).
  */
 export function filesRoot(db: Db, agentId: string, projectId: string): string {
+  if (agentId === CHAT_AGENT) return `${CHAT_AGENT}@${projectId}`;
   const m = db.prepare('SELECT home FROM project_members WHERE project_id = ? AND agent_id = ?').get(projectId, agentId) as { home: number } | undefined;
   const k = m ? undefined : (db.prepare('SELECT home FROM kept_workspaces WHERE project_id = ? AND agent_id = ?').get(projectId, agentId) as { home: number } | undefined);
   const home = m ? m.home === 1 : k ? k.home === 1 : true;
@@ -139,7 +161,7 @@ export function defaultProjectId(db: Db): string {
 
 /** The default project, or null when every project is archived. */
 export function defaultProjectOrNull(db: Db): string | null {
-  const r = db.prepare("SELECT id FROM projects WHERE status = 'active' ORDER BY created_at, rowid LIMIT 1").get() as { id: string } | undefined;
+  const r = db.prepare(`SELECT id FROM projects WHERE status = 'active' AND id != '${FREE_PROJECT}' ORDER BY created_at, rowid LIMIT 1`).get() as { id: string } | undefined;
   return r?.id ?? null;
 }
 
@@ -282,6 +304,11 @@ function cloneMessage(repo: string, e: unknown): string {
   return `Cloning ${repo} failed: ${msg}`;
 }
 
+/** The free chats' project (#560) is not one Master edits, archives or adds members to: it has no page. */
+function notFree(id: string): void {
+  if (id === FREE_PROJECT) throw new InvalidError('free chats have no project settings');
+}
+
 const nonEmpty = (dir: string) => existsSync(dir) && readdirSync(dir).length > 0;
 
 interface Relocatable {
@@ -313,6 +340,9 @@ export class Projects {
   /** Clones in progress, by `project/agent`: aborted by stop() (the row stays 'cloning' and resumes at the next start). */
   private clones = new Map<string, { ctrl: AbortController; done: Promise<void> }>();
   private progress = new Map<string, number>();
+  /** Clones of a project's checkout for its chats (#560), by `project/chat`: one at a time per project. */
+  private chatClones = new Map<string, Promise<string>>();
+  private chatAborts = new Set<AbortController>();
   /** Cards whose run must stop after a member left (set by the engine: runner.stop). */
   onRelease: (cardIds: string[], why: string) => void = () => {};
 
@@ -326,7 +356,8 @@ export class Projects {
 
   /** Active projects (oldest first), archived ones too with `archived`. */
   list(opts: { archived?: boolean } = {}): Project[] {
-    const rows = this.db.prepare(`SELECT * FROM projects ${opts.archived ? '' : "WHERE status = 'active'"} ORDER BY created_at, rowid`).all() as ProjectRow[];
+    // The free chats' project (#560) is never listed: it has no page, no members and no settings.
+    const rows = this.db.prepare(`SELECT * FROM projects WHERE id != '${FREE_PROJECT}' ${opts.archived ? '' : "AND status = 'active'"} ORDER BY created_at, rowid`).all() as ProjectRow[];
     const def = defaultProjectOrNull(this.db);
     return rows.map((r) => this.toProject(r, def));
   }
@@ -378,6 +409,7 @@ export class Projects {
   update(id: string, patch: UpdateProject): Project {
     const p = UpdateProject.parse(patch);
     const before = this.get(id);
+    notFree(before.id);
     this.released = [];
     this.db
       .transaction(() => {
@@ -449,6 +481,7 @@ export class Projects {
    */
   archive(id: string): Project {
     const p = this.get(id);
+    notFree(p.id);
     if (p.status === 'archived') return p;
     this.db
       .transaction(() => {
@@ -456,7 +489,7 @@ export class Projects {
         this.db.prepare('UPDATE workflows SET enabled = 0, next_run_at = NULL, updated_at = ? WHERE project_id = ? AND enabled = 1').run(new Date().toISOString(), p.id);
         // Its running runs stop in the same transaction (#246); the caller aborts the live ones after.
         stopRunRows(this.db, 'c.project_id = ?', [p.id], `project ${p.name} archived`);
-        if (!this.db.prepare("SELECT 1 FROM projects WHERE status = 'active'").get()) throw new ConflictError(`${p.name} is the last active project: create or restore another one first`);
+        if (!this.db.prepare(`SELECT 1 FROM projects WHERE status = 'active' AND id != '${FREE_PROJECT}'`).get()) throw new ConflictError(`${p.name} is the last active project: create or restore another one first`);
       })
       .immediate();
     return this.emit(p.id);
@@ -527,7 +560,7 @@ export class Projects {
    */
   resume(): void {
     // The shared folder of each project without a repo (#559), made at creation and again at start if it went missing.
-    for (const r of this.db.prepare("SELECT id FROM projects WHERE repo IS NULL AND status = 'active'").all() as { id: string }[])
+    for (const r of this.db.prepare(`SELECT id FROM projects WHERE repo IS NULL AND status = 'active' AND id != '${FREE_PROJECT}'`).all() as { id: string }[])
       mkdirSync(projectFilesDir(this.o.dataDir, r.id), { recursive: true });
     const rows = this.db
       .prepare(
@@ -633,7 +666,8 @@ export class Projects {
   async stop(): Promise<void> {
     const running = [...this.clones.values()];
     for (const c of running) c.ctrl.abort(new Error('engine stopping'));
-    await Promise.all(running.map((c) => c.done));
+    for (const c of this.chatAborts) c.abort(new Error('engine stopping'));
+    await Promise.all([...running.map((c) => c.done), ...[...this.chatClones.values()].map((d) => d.catch(() => undefined))]);
   }
 
   /** Resolves when the member's clone in progress (if any) has finished. */
@@ -707,6 +741,44 @@ export class Projects {
       if (!this.member(projectId, agentId)) return;
       this.setState(projectId, agentId, 'failed', project.repo && !/^the folder /.test(e instanceof Error ? e.message : '') ? cloneMessage(project.repo, e) : e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /**
+   * The checkout the chats without a named agent of a repo project make their worktrees from (#560): one clone per
+   * project in data/projects/<project>/chat, made on the first chat's need (a partial clone is thrown away and made
+   * again). Resolves to its folder; rejects with a message for Master.
+   */
+  chatCheckout(projectId: string): Promise<string> {
+    const p = projectRow(this.db, projectId);
+    if (!p.repo) throw new ConflictError(`${p.name} has no repo: its chats use its shared folder`);
+    const dir = cloneDir(this.o.dataDir, CHAT_AGENT, p.id);
+    if (existsSync(join(dir, '.git'))) return Promise.resolve(dir);
+    const key = `${p.id}/${CHAT_AGENT}`;
+    const going = this.chatClones.get(key);
+    if (going) return going;
+    const repo = p.repo;
+    const partial = `${dir}.cloning`;
+    const ctrl = new AbortController();
+    this.chatAborts.add(ctrl);
+    const done = (async () => {
+      rmSync(partial, { recursive: true, force: true });
+      if (nonEmpty(dir)) throw new Error(`the folder ${dir} exists already and is not a git checkout: move it away, then try again`);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dirname(dir), { recursive: true });
+      try {
+        await this.o.clone(repo, partial, { env: await this.o.env(), signal: ctrl.signal, onProgress: () => {} });
+      } catch (e) {
+        rmSync(partial, { recursive: true, force: true });
+        throw new Error(cloneMessage(repo, e));
+      }
+      renameSync(partial, dir);
+      return dir;
+    })().finally(() => {
+      this.chatClones.delete(key);
+      this.chatAborts.delete(ctrl);
+    });
+    this.chatClones.set(key, done);
+    return done;
   }
 
   /** The New project form's check: does Master's gh login see the repo, its default branch, its instructions. */

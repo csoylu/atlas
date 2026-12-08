@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path';
-import { cardRef, CreateAgent, UpdateAgent, type Agent } from '@atlas/shared';
+import { CHAT_AGENT, cardRef, CreateAgent, UpdateAgent, type Agent } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import { ConflictError, NotFoundError } from './kanban.ts';
 import { triagersOf } from './triageFlow.ts';
@@ -36,7 +36,7 @@ export function workdirOf(agent: Pick<Agent, 'id' | 'workdir'>, dataDir: string)
 
 /** An agent with its main chat in the default project (#214: one main chat per project, on project_members). */
 const SELECT = `SELECT a.*, (SELECT m.main_chat FROM project_members m WHERE m.agent_id = a.id AND m.project_id =
-  (SELECT id FROM projects WHERE status = 'active' ORDER BY created_at, rowid LIMIT 1)) AS main_chat FROM agents a`;
+  (SELECT id FROM projects WHERE status = 'active' AND id != 'free' ORDER BY created_at, rowid LIMIT 1)) AS main_chat FROM agents a`;
 
 export class Agents {
   constructor(private db: Db) {}
@@ -46,13 +46,24 @@ export class Agents {
   }
 
   get(id: string): Agent {
+    if (id === CHAT_AGENT) return this.chatAgent();
     const row = this.db.prepare(`${SELECT} WHERE a.id = ?`).get(id) as AgentRow | undefined;
     if (!row) throw new NotFoundError(`agent ${id} does not exist`);
     return toAgent(row);
   }
 
+  /**
+   * What a chat without a named agent runs as (#560): no row, never listed. Its model is the app's default (Settings),
+   * '' when none is set: the run then stops with a clear error unless the chat or its project has one.
+   */
+  private chatAgent(): Agent {
+    const model = (this.db.prepare("SELECT value FROM settings WHERE key = 'default_model'").get() as { value: string } | undefined)?.value ?? '';
+    return { id: CHAT_AGENT, rolePrompt: '', modelId: model, effort: null, workdir: null, enabled: true, maxRuns: 1, mainChat: null };
+  }
+
   create(input: CreateAgent): Agent {
     const c = CreateAgent.parse(input);
+    if (c.id === CHAT_AGENT) throw new ConflictError(`${CHAT_AGENT} is reserved: chats without a named agent run as it`);
     if (this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(c.id)) throw new ConflictError(`agent ${c.id} already exists`);
     if (!this.db.prepare('SELECT 1 FROM models WHERE id = ?').get(c.modelId)) throw new ConflictError(`model ${c.modelId} does not exist`);
     this.db.transaction(() => {
@@ -63,7 +74,7 @@ export class Agents {
       this.db
         .prepare(
           `INSERT INTO project_members (project_id, agent_id, clone_state, home, joined_at)
-           SELECT id, ?, 'ready', 1, ? FROM projects WHERE status = 'active' ORDER BY created_at, rowid LIMIT 1`,
+           SELECT id, ?, 'ready', 1, ? FROM projects WHERE status = 'active' AND id != 'free' ORDER BY created_at, rowid LIMIT 1`,
         )
         .run(c.id, new Date().toISOString());
     })();
@@ -74,6 +85,7 @@ export class Agents {
    * triages in a Triage workflow that is on (#423: choose another agent there first), or while it leads a project.
    * Done, closed (cancelled) and archived cards don't count. */
   remove(id: string): void {
+    if (id === CHAT_AGENT) throw new ConflictError(`${CHAT_AGENT} is built in: it can't be deleted`);
     this.get(id);
     const cards = this.db
       .prepare("SELECT id, number FROM cards WHERE assignee = ? AND status NOT IN ('done', 'closed', 'archived') ORDER BY number")
@@ -106,6 +118,7 @@ export class Agents {
   }
 
   update(id: string, patch: UpdateAgent): Agent {
+    if (id === CHAT_AGENT) throw new ConflictError(`${CHAT_AGENT} is built in: its model is the app's default (Settings → Models)`);
     const p = UpdateAgent.parse(patch);
     this.get(id);
     const cols: Record<string, unknown> = {};

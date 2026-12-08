@@ -66,7 +66,7 @@ export const TREE_TOOLS = {
   }),
   pr_link: tool({
     description:
-      "In a sub-agent chat only: link your pull request(s) to this chat (after you pushed and opened them in the project's " +
+      "In a sub-agent chat or a chat of your own: link your pull request(s) to this chat (after you pushed and opened them in the project's " +
       'repo). Atlas reads their CI and QA (qa/validated) from GitHub and shows them as the proof on your result card; the ' +
       'user accepts (merges) from there once QA passed. Link again after a new push. `tests`: one line on the tests you ran.',
     input: z.object({
@@ -77,11 +77,15 @@ export const TREE_TOOLS = {
   }),
 } satisfies Record<string, TreeTool<z.ZodType>>;
 
-/** The tree tools a chat offers: agent_run above the depth limit; message_parent, ask_user and pr_link in a child. Tasks: none (phase 1). */
-export function treeToolSpecs(o: { direct: boolean; depth: number; child: boolean }): ToolSpec[] {
+/**
+ * The tree tools a chat offers: agent_run above the depth limit; message_parent, ask_user and pr_link in a child, and
+ * pr_link in a root chat without a named agent (`own`, #560: its PR goes through the project's Review workflow). Tasks:
+ * none (phase 1).
+ */
+export function treeToolSpecs(o: { direct: boolean; depth: number; child: boolean; own?: boolean }): ToolSpec[] {
   if (!o.direct) return [];
   const all = specsOf(TREE_TOOLS);
-  return all.filter((t) => (t.name === 'agent_run' ? o.depth < MAX_DEPTH : o.child));
+  return all.filter((t) => (t.name === 'agent_run' ? o.depth < MAX_DEPTH : o.child || (t.name === 'pr_link' && !!o.own)));
 }
 
 export const isTreeTool = (name: string) => currentToolName(name) in TREE_TOOLS;

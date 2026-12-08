@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type { Card, ChildChat, ChildChatState, ContentBlock, Notification, Run } from '@atlas/shared';
+import { CHAT_AGENT, FREE_PROJECT, type Card, type ChildChat, type ChildChatState, type ContentBlock, type Notification, type Run } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError, chatTitle, type Kanban } from './kanban.ts';
-import { assertActive, filesRoot, projectRow, workspaceOf } from './projects.ts';
+import { assertActive, filesRoot, freeChatsDir, projectFilesDir, projectRow, workspaceOf } from './projects.ts';
 import type { Runner } from './runner.ts';
 import { insertNotification } from './notifications.ts';
 import { lastAsk, openAsk } from './asks.ts';
@@ -61,6 +61,15 @@ export const childLink = (db: Db, chatId: string): LinkRow | undefined =>
  * worktree writes the checkout's .git there). Any other card: `dir` is `root` (#214).
  */
 export function runSpace(db: Db, dataDir: string, agentId: string, card: { id: string; projectId: string }): { dir: string; root: string; filesRoot: string; prefix: string } {
+  // A chat without a named agent (#560): its own folder, made before its first run.
+  const own = spaceRow(db, card.id);
+  if (own) {
+    if (own.state !== 'ready' || !own.workspace)
+      throw new ConflictError(own.state === 'failed' ? `this chat has no workspace: ${own.error ?? 'it could not be made'}` : "this chat's workspace is being made");
+    const base = workspaceOf(db, dataDir, CHAT_AGENT, card.projectId);
+    const rel = relative(base, own.workspace).split(sep).join('/');
+    return { dir: own.workspace, root: base, filesRoot: filesRoot(db, CHAT_AGENT, card.projectId), prefix: rel ? rel + '/' : '' };
+  }
   const root = workspaceOf(db, dataDir, agentId, card.projectId);
   const served = filesRoot(db, agentId, card.projectId);
   const link = childLink(db, card.id);
@@ -70,6 +79,18 @@ export function runSpace(db: Db, dataDir: string, agentId: string, card: { id: s
     throw new ConflictError(link.workspace_state === 'failed' ? `this sub-agent chat has no workspace: ${link.workspace_error ?? 'it could not be made'}` : 'this sub-agent chat has no workspace yet: it is being made');
   return { dir: link.workspace, root, filesRoot: served, prefix: relative(root, link.workspace).split(sep).join('/') + '/' };
 }
+
+/** The own folder of a root chat without a named agent (#560), if it is one. */
+export interface SpaceRow {
+  chat_id: string;
+  workspace: string | null;
+  branch: string | null;
+  state: 'pending' | 'ready' | 'failed';
+  error: string | null;
+  created_at: string;
+}
+export const spaceRow = (db: Db, chatId: string): SpaceRow | undefined =>
+  db.prepare('SELECT * FROM chat_spaces WHERE chat_id = ?').get(chatId) as SpaceRow | undefined;
 
 /** A child's folder (#542), inside its agent's workspace `dir`. */
 export function childFilesDir(dir: string, chatId: string): string {
@@ -88,6 +109,8 @@ export interface ChildrenOptions {
   env: () => Promise<NodeJS.ProcessEnv>;
   /** Tests: a lower limit. */
   maxRunning?: number;
+  /** A repo project's checkout for its chats without a named agent (#560: Projects.chatCheckout). */
+  chatCheckout?: (projectId: string) => Promise<string>;
 }
 
 export class Children {
@@ -246,6 +269,8 @@ export class Children {
     const now = new Date().toISOString();
     this.db.transaction(() => {
       this.db.prepare('INSERT INTO chat_wakes (chat_id, reason, at) VALUES (?, ?, ?)').run(chatId, 'user', now);
+      // Writing again in a chat whose folder could not be made (#560) tries again.
+      this.db.prepare("UPDATE chat_spaces SET state = 'pending', error = NULL WHERE chat_id = ? AND state = 'failed'").run(chatId);
       if (ask) {
         const said = this.kanban.messages(chatId).filter((m) => m.role === 'user' && m.author === 'user').at(-1);
         const text = said?.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n').trim() || '(an attachment)';
@@ -269,6 +294,16 @@ export class Children {
 
   isChild(chatId: string): boolean {
     return !!childLink(this.db, chatId);
+  }
+
+  /** A root chat without a named agent (#560): it wakes through the tree's outbox too, once its folder is made. */
+  hasSpace(chatId: string): boolean {
+    return !!spaceRow(this.db, chatId);
+  }
+
+  /** Its own folder, if it is a chat without a named agent (#560). */
+  space(chatId: string): SpaceRow | undefined {
+    return spaceRow(this.db, chatId);
   }
 
   /** A review chat (#549): made by a Review workflow's step, not by agent_run. */
@@ -378,6 +413,9 @@ export class Children {
   /** Start what a restart left owed, then again whenever a run ends (a project's slot frees, a parent's run ends). */
   start(): void {
     this.stopped = false;
+    // The folders a stop or a kill left half-made (#560): made again (a half-made worktree is thrown away first).
+    for (const r of this.db.prepare("SELECT s.chat_id FROM chat_spaces s JOIN cards c ON c.id = s.chat_id WHERE s.state = 'pending' AND c.status != 'archived'").all() as { chat_id: string }[])
+      this.prepareSpace(r.chat_id);
     this.unsubscribe = this.bus.on((e) => {
       if (e.type === 'run.updated' && e.run.status !== 'running') this.soon();
     });
@@ -419,6 +457,16 @@ export class Children {
           done(w.chat_id);
           continue;
         }
+        // A chat without a named agent (#560): its folder first; it is Master's chat, outside the sub-agent limit.
+        const own = spaceRow(this.db, w.chat_id);
+        if (own?.state === 'failed') {
+          done(w.chat_id);
+          continue;
+        }
+        if (own?.state === 'pending') {
+          this.prepareSpace(w.chat_id);
+          continue;
+        }
         const link = childLink(this.db, w.chat_id);
         if (link) {
           if (link.workspace_state === 'failed') {
@@ -455,6 +503,12 @@ export class Children {
 
   /** Why a child chat isn't running though it owes a turn (Card.waiting), or null. */
   reason(card: Card): string | null {
+    const own = spaceRow(this.db, card.id);
+    if (own && !this.runner.current(card.id)) {
+      if (own.state === 'failed') return `its workspace could not be made: ${own.error ?? 'unknown error'}. Write again to try again`;
+      if (own.state === 'pending') return 'making its workspace';
+      return null;
+    }
     const link = childLink(this.db, card.id);
     if (!link || this.runner.current(card.id)) return null;
     if (link.workspace_state === 'failed') return `its workspace could not be made: ${link.workspace_error ?? 'unknown error'}`;
@@ -584,6 +638,67 @@ export class Children {
       mkdirSync(dir, { recursive: true });
       return { dir, branch: null };
     }
+    return this.worktree(src, dir, chatId);
+  }
+
+  /**
+   * Make the own folder of a root chat without a named agent (#560), once, in the background (a restart starts it again):
+   * in a repo project a git worktree of the project's checkout for chats on its own branch, in one without a repo the
+   * project's shared folder, for a free chat its own scratch folder. A failure is a note in the chat itself.
+   */
+  prepareSpace(chatId: string): void {
+    if (this.stopped || this.preparing.has(chatId)) return;
+    this.preparing.add(chatId);
+    void this.makeSpace(chatId)
+      .then(
+        (made) => {
+          if (!this.db.open) return;
+          this.db.prepare("UPDATE chat_spaces SET workspace = ?, branch = ?, state = 'ready', error = NULL WHERE chat_id = ?").run(made.dir, made.branch, chatId);
+        },
+        (e: unknown) => {
+          if (this.stopped || !this.db.open) return; // engine stopping: still pending, made again at the next start
+          this.spaceFailed(chatId, e instanceof Error ? e.message : String(e));
+        },
+      )
+      .finally(() => {
+        this.preparing.delete(chatId);
+        if (this.db.open && this.db.prepare('SELECT 1 FROM cards WHERE id = ?').get(chatId)) this.kanban.emit(chatId);
+        this.soon();
+      });
+  }
+
+  private async makeSpace(chatId: string): Promise<{ dir: string; branch: string | null }> {
+    const card = this.kanban.get(chatId);
+    if (card.projectId === FREE_PROJECT) {
+      const dir = childFilesDir(freeChatsDir(this.o.dataDir), chatId);
+      mkdirSync(dir, { recursive: true });
+      return { dir, branch: null };
+    }
+    const p = projectRow(this.db, card.projectId);
+    if (!p.repo) {
+      const dir = projectFilesDir(this.o.dataDir, p.id);
+      mkdirSync(dir, { recursive: true });
+      return { dir, branch: null };
+    }
+    if (!this.o.chatCheckout) throw new Error(`no checkout of ${p.repo} for chats in this engine`);
+    const src = await this.o.chatCheckout(p.id);
+    return this.worktree(src, childFilesDir(src, chatId), chatId);
+  }
+
+  /** The folder could not be made (#560): the chat says so in a note; writing again tries again. */
+  private spaceFailed(chatId: string, error: string): void {
+    if (!this.db.prepare('SELECT 1 FROM cards WHERE id = ?').get(chatId)) return;
+    let note!: { id: string };
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE chat_spaces SET state = 'failed', error = ? WHERE chat_id = ?").run(error, chatId);
+      this.db.prepare('UPDATE chat_wakes SET woken_at = ? WHERE chat_id = ? AND woken_at IS NULL').run(new Date().toISOString(), chatId);
+      note = this.kanban.insertInTx(chatId, 'user', 'system', [{ type: 'text', text: `This chat could not start: its workspace could not be made (${error}). Write again to try again.` }]);
+    })();
+    this.kanban.emitStored(note.id, chatId);
+  }
+
+  /** A git worktree of `src` at `dir`, fresh from origin's default branch on `atlas/<chat>` (#542). */
+  private async worktree(src: string, dir: string, chatId: string): Promise<{ dir: string; branch: string }> {
     const branch = `atlas/${chatId}`;
     if (existsSync(join(dir, '.git'))) return { dir, branch }; // made before a restart
     rmSync(dir, { recursive: true, force: true }); // a half-made one

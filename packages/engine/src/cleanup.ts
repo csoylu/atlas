@@ -178,7 +178,7 @@ export class MemoryCleanup {
   /** The project of a cleanup card (the default project when the card is gone). */
   private projectOfCard(cardId: string): string {
     const r = this.db.prepare('SELECT project_id FROM cards WHERE id = ?').get(cardId) as { project_id: string | null } | undefined;
-    return r?.project_id ?? (this.db.prepare("SELECT id FROM projects WHERE status = 'active' ORDER BY created_at, rowid LIMIT 1").get() as { id: string }).id;
+    return r?.project_id ?? (this.db.prepare("SELECT id FROM projects WHERE status = 'active' AND id != 'free' ORDER BY created_at, rowid LIMIT 1").get() as { id: string }).id;
   }
 
   /**

@@ -50,7 +50,7 @@ describe('projects as briefs (#559)', () => {
     const before = db.prepare('SELECT id FROM projects').all() as { id: string }[];
     expect(before.length).toBeGreaterThan(0);
     expect(migrate(db)).toContain('0085_project_brief.sql');
-    expect(db.prepare('SELECT id, instructions, default_model FROM projects').all()).toEqual(before.map((p) => ({ id: p.id, instructions: '', default_model: null })));
+    expect(db.prepare("SELECT id, instructions, default_model FROM projects WHERE id != 'free'").all()).toEqual(before.map((p) => ({ id: p.id, instructions: '', default_model: null })));
     expect(db.prepare('SELECT * FROM secret_projects').all()).toEqual([]);
     db.close();
   });
