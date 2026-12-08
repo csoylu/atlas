@@ -35,11 +35,11 @@ async function setup(script: ContentBlock[][] = []) {
 }
 
 describe('projects as briefs (#559)', () => {
-  it('0084 adds instructions (empty), no default model and the project grants table to existing projects', () => {
+  it('0085 adds instructions (empty), no default model and the project grants table to existing projects', () => {
     const dir = join(dirname(fileURLToPath(import.meta.url)), 'store', 'migrations');
     const db = new Database(':memory:');
     db.exec('CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
-    for (const f of readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f) && f < '0084').sort()) {
+    for (const f of readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f) && f < '0085').sort()) {
       const sql = readFileSync(join(dir, f), 'utf8');
       const off = sql.startsWith('-- atlas: foreign_keys off');
       if (off) db.pragma('foreign_keys = OFF');
@@ -49,7 +49,7 @@ describe('projects as briefs (#559)', () => {
     }
     const before = db.prepare('SELECT id FROM projects').all() as { id: string }[];
     expect(before.length).toBeGreaterThan(0);
-    expect(migrate(db)).toContain('0084_project_brief.sql');
+    expect(migrate(db)).toContain('0085_project_brief.sql');
     expect(db.prepare('SELECT id, instructions, default_model FROM projects').all()).toEqual(before.map((p) => ({ id: p.id, instructions: '', default_model: null })));
     expect(db.prepare('SELECT * FROM secret_projects').all()).toEqual([]);
     db.close();
