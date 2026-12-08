@@ -52,6 +52,8 @@ import { isPrTool, prToolSpecs, runPrTool, type PrToolContext } from './prTools.
 import type { Browser } from './browser.ts';
 import { browserToolSpecs, isBrowserTool, runBrowserTool } from './browserTools.ts';
 import { filesRoot, isMember, projectRow, workspaceOf } from './projects.ts';
+import { childLink, runSpace, type Children } from './children.ts';
+import { isTreeTool, runTreeTool, treeToolSpecs } from './treeTools.ts';
 import type { Sandbox, SandboxScope } from './sandbox.ts';
 import { afterTools, ceilingReason, freshGuard, MAX_TURNS, stopNote, type GuardCall, type GuardState } from './loopGuard.ts';
 
@@ -198,6 +200,8 @@ export class Runner {
   onRunEnd: (end: RunEnd) => void = () => {};
   /** Set by the dispatcher: deliver a message an agent posted on another card. */
   deliver: (cardId: string) => void = (id) => void this.wake(id);
+  /** The chat tree (#542), set by startEngine: agent_run and message_parent, and a child's result at its run's end. */
+  tree: Children | null = null;
   /** Background shell processes (shell with background: true). */
   readonly background: Background;
 
@@ -362,7 +366,7 @@ export class Runner {
       // The view the agent's next turn would send, repeated with the instruction (#376: read from the cache) when it fits
       // the window with the summary's room; else the rendered text, in chunks.
       const agent = this.agents.get(card.assignee);
-      const workdir = workspaceOf(this.db, this.opts.dataDir, agent.id, card.projectId);
+      const workdir = this.space(agent.id, card, false).dir;
       const lastKind = this.db.prepare('SELECT id, kind FROM runs WHERE card_id = ? ORDER BY started_at DESC LIMIT 1').get(cardId) as { id: string; kind: RunKind } | undefined;
       const shape = this.turnShape(agent, card, lastKind?.kind ?? (card.board === 'direct' ? 'chat' : 'work'), workdir, this.toolsFor(card, agent.id), lastKind?.id ?? null);
       const view = compactedView(transcript, conv.summary, conv.uptoSeq, conv.pruneUpto, conv.todos, agent.id);
@@ -736,7 +740,9 @@ export class Runner {
       // A local server's context window is re-read once per run, after the first answer (#336).
       let windowChecked = false;
       // The workspace of the agent in the card's project (#214): never another project's folder; not ready = the run fails.
-      const workdir = workspaceOf(this.db, this.opts.dataDir, agent.id, first.projectId);
+      // A sub-agent chat (#542) works in its own folder inside it (`space.root`: what the sandbox lets it write).
+      const space = this.space(agent.id, first, true);
+      const workdir = space.dir;
       mkdirSync(workdir, { recursive: true });
       const cleanup = this.opts.cleanup && isCleanupCard(first) ? this.opts.cleanup : null;
       const tools = this.toolsFor(first, agent.id);
@@ -867,7 +873,8 @@ export class Runner {
               const c = runCardTool(u.name, u.input, { kanban: this.kanban, agentId: agent.id, cardId, ...(this.opts.secrets ? { secrets: this.opts.secrets } : {}) });
               if (c.terminal && !c.isError) terminal = c.terminal;
               r = c;
-            } else if (this.opts.documents && isDocTool(u.name))
+            } else if (this.tree && isTreeTool(u.name)) r = runTreeTool(u.name, u.input, { children: this.tree, agentId: agent.id, cardId, toolUseId: u.id });
+            else if (this.opts.documents && isDocTool(u.name))
               r = runDocTool(u.name, u.input, { documents: this.opts.documents, agentId: agent.id, chatId: panelChat, cardId: workCard, projectId: first.projectId, cardRef: (id) => this.kanban.ref(id), scope: (asked) => this.kanban.scope(agent.id, cardId, asked) });
             else if (this.opts.secrets && isSecretTool(u.name))
               r = await runSecretTool(u.name, u.input, {
@@ -878,7 +885,7 @@ export class Runner {
                 workdir,
                 signal,
                 env: (command) => this.shellEnvFor(agent.id, card.projectId, command),
-                sandbox: this.sandboxFor(agent.id, card.projectId, workdir),
+                sandbox: this.sandboxFor(agent.id, card.projectId, space.root),
               });
             else if (isPrTool(u.name))
               r = await runPrTool(u.name, u.input, { db: this.db, kanban: this.kanban, agentId: agent.id, cardId, env: () => this.shellEnvFor(agent.id, card.projectId, ''), ...this.opts.prTool });
@@ -914,10 +921,10 @@ export class Runner {
                   onSpawn: (pid) => this.db.prepare('UPDATE tool_calls SET pid = ? WHERE id = ?').run(pid, lastInsertRowid),
                   onDetail: (d) => (detail = d),
                   onOutput: live.push,
-                  ...(this.opts.engine ? { engine: { ...this.opts.engine(), agentId: agent.id, filesRoot: filesRoot(this.db, agent.id, first.projectId) } } : {}),
+                  ...(this.opts.engine ? { engine: { ...this.opts.engine(), agentId: agent.id, filesRoot: space.filesRoot, ...(space.prefix ? { filesBase: space.root } : {}) } } : {}),
                   ...(this.opts.shellEnv || this.opts.secrets ? { env: (command: string) => this.shellEnvFor(agent.id, card.projectId, command) } : {}),
                   ...(redactor ? { redact: redactor } : {}),
-                  sandbox: this.sandboxFor(agent.id, card.projectId, workdir),
+                  sandbox: this.sandboxFor(agent.id, card.projectId, space.root),
                   ...(this.webAllow(agent.id, card.projectId) ? { webAllow: this.webAllow(agent.id, card.projectId) } : {}),
                 });
               const log = this.opts.fileLog;
@@ -1043,7 +1050,21 @@ export class Runner {
       ...(this.opts.secrets ? secretToolSpecs() : []),
       ...prToolSpecs(card, agentId),
       ...(this.browserOn() ? browserToolSpecs() : []),
+      ...(this.tree ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id) }) : []),
     ];
+  }
+
+  /**
+   * Where a run of `agentId` on `card` works (#542: a sub-agent chat in its own folder). `strict`: its folder must be
+   * made (a run); else (a summary's prompt) the agent's workspace stands in until it is.
+   */
+  private space(agentId: string, card: Card, strict: boolean): ReturnType<typeof runSpace> {
+    const link = strict ? undefined : childLink(this.db, card.id);
+    if (link && link.workspace_state !== 'ready') {
+      const root = workspaceOf(this.db, this.opts.dataDir, agentId, card.projectId);
+      return { dir: root, root, filesRoot: filesRoot(this.db, agentId, card.projectId), prefix: '' };
+    }
+    return runSpace(this.db, this.opts.dataDir, agentId, card);
   }
 
   /** The request of a turn of `agent` on `card`, minus its messages (TurnShape). */
@@ -1086,7 +1107,11 @@ export class Runner {
         card.id,
         'user',
         'tool',
-        missing.map((id) => ({ type: 'tool_result' as const, tool_use_id: id, content: INTERRUPTED, is_error: true })),
+        missing.map((id) => {
+          // A tree call whose transaction committed (#542): its own result, so the agent doesn't start a twin.
+          const done = this.tree?.answered(id);
+          return done ? { type: 'tool_result' as const, tool_use_id: id, content: done } : { type: 'tool_result' as const, tool_use_id: id, content: INTERRUPTED, is_error: true };
+        }),
       );
   }
 
@@ -1152,6 +1177,12 @@ export class Runner {
       this.db.transaction(() => this.onRunEnd({ run, ...e }))();
     } catch (err) {
       console.error(`after run ${runId}`, err);
+    }
+    // A sub-agent chat's result goes up to its parent in the run end's transaction (#542): exactly once.
+    try {
+      if (this.tree) this.db.transaction(() => this.tree!.afterRun(run))();
+    } catch (err) {
+      console.error(`delivering the result of run ${runId} to the parent chat`, err);
     }
   }
 

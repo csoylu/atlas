@@ -15,6 +15,7 @@ const include = ['packages/*/src/**/*.test.ts', 'packages/*/test/**/*.test.ts', 
 const slow = [
   'packages/engine/test/crash.test.ts',
   'packages/engine/test/projects-crash.test.ts',
+  'packages/engine/test/tree-crash.test.ts',
   'packages/engine/test/screenshot.chrome.test.ts',
   'packages/engine/test/sandbox.isolation.test.ts',
   'packages/voice/**/*.test.ts',

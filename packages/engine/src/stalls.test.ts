@@ -34,6 +34,7 @@ const card = (over: Partial<Card> = {}): Card => ({
   unread: false,
   readSeq: 0,
   originCard: null,
+  parentChat: null,
   images: [],
   files: [],
   reviewer: 'zurich',

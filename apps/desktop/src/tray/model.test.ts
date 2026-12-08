@@ -27,7 +27,7 @@ const card = (n: number, over: Partial<Card> = {}): Card => ({
   working: false,
   unread: false,
   readSeq: 0,
-  originCard: null,
+  originCard: null, parentChat: null,
   images: [],
   files: [],
   reviewer: null,

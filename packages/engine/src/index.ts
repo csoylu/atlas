@@ -48,6 +48,7 @@ import { Favicons, type FaviconOptions } from './favicons.ts';
 import { ReviewFlow, openReviewRun } from './reviewFlow.ts';
 import { TriageFlow } from './triageFlow.ts';
 import { Browser, type BrowserHost } from './browser.ts';
+import { Children } from './children.ts';
 
 export interface EngineOptions {
   /** SQLite file, or ':memory:'. */
@@ -69,6 +70,8 @@ export interface EngineOptions {
   stopLimitMs?: number;
   /** Safety ceiling: turns per run before it stops (tests lower it; default MAX_TURNS, loopGuard.ts). */
   maxTurns?: number;
+  /** Sub-agent chats running at once per project (#542; default MAX_RUNNING_CHILDREN). Tests lower it. */
+  maxRunningChildren?: number;
   /** Background memory review after runs (v3); default on. Tests with a scripted provider turn it off. */
   memoryReview?: boolean;
   /** The stall checker's clock (#237 tests). */
@@ -173,6 +176,7 @@ export interface Engine {
   triageFlow: TriageFlow;
   secrets: Secrets;
   projects: Projects;
+  children: Children;
   sandbox: Sandbox;
   network: Network;
   browser: Browser;
@@ -277,6 +281,11 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   workflows.threads = { wake: (cardId, agentId, prompt) => runner.wake(cardId, { agentId, kind: 'work', kick: prompt, kickAlways: true }) };
   const rewinds = new Rewinds(db, bus, kanban, agents, runner, opts.dataDir, fileLog, effects);
   const dispatcher = new Dispatcher(bus, kanban, agents, models, settings, runner);
+  // The chat tree (#542): agent_run, message_parent, child results, the project limit and tree stops.
+  const children = new Children(db, bus, kanban, runner, { dataDir: opts.dataDir, env: () => shellEnv.engineEnv(), ...(opts.maxRunningChildren ? { maxRunning: opts.maxRunningChildren } : {}) });
+  runner.tree = children;
+  dispatcher.tree = children;
+  kanban.onChatArchive = (id) => void children.stopTree(id, { why: 'stopped: its parent chat was archived', self: 'chat archived' });
   const slash = new Slash(db, bus, kanban, runner);
   const prs = new Prs(db, bus, kanban, runner, {
     read: opts.prs?.read ?? ghReader(() => shellEnv.engineEnv()),
@@ -360,6 +369,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     env,
     auth,
     projects,
+    children,
     reviewFlow,
     triageFlow,
     sandbox,
@@ -378,6 +388,8 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   // Finish a rewind a stopped engine left half done, before any run resumes and touches the files (rule 2).
   await rewinds.recover().catch((e: unknown) => console.error('rewind recovery failed', e));
   runner.start();
+  // What the chat tree owes after a restart (a child's prompt, a result note) starts, within the project's limit.
+  children.start();
   // A removed member's runs in that project stop (#214); clones a stopped engine left half done start again.
   projects.onRelease = (ids, why) => {
     for (const id of ids) runner.stop(id, why);
@@ -403,6 +415,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     db,
     secrets,
     projects,
+    children,
     sandbox,
     network,
     browser,
@@ -460,6 +473,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
       await bounded('waiting for the workflow commands', workflows.commandsIdle());
       voice?.stop();
       dispatcher.stop();
+      children.stop();
       step('waiting for the pull request checks');
       await bounded('waiting for the pull request checks', prs.idle());
       step('stopping project clones');

@@ -189,6 +189,8 @@ export const Card = z.object({
   readSeq: z.number().int().default(0),
   /** The direct chat this card was created from (card_create in a chat): told when it finishes, closes, stops or needs the user. */
   originCard: z.string().nullable().default(null),
+  /** A sub-agent chat (#542): the chat that started it with agent_run. null = a chat Master opened, or a task. */
+  parentChat: z.string().nullable().default(null),
   /** Pictures attached to the task itself (#119): files in <data>/task-images/, shown to its assignee at each run. */
   images: z.array(ImageBlock).default([]),
   /** Other files attached to the task (#348), in <data>/task-images/ beside its pictures; the assignee gets a copy. */
@@ -469,6 +471,34 @@ export interface Exchange {
   answerSeq: number | null;
   /** The answer's note in the sender's chat (its seq there). */
   replySeq: number | null;
+}
+
+/**
+ * A sub-agent chat's state (#542): 'working' (a run is on it), 'waiting' (owes a turn that hasn't started: queued behind
+ * the project's limit, its workspace being made; `reason` says why), 'done' (its last turn ended with its result),
+ * 'failed' (its last run failed, or its workspace could not be made), 'stopped' (stopped, by Master or with its parent).
+ */
+export type ChildChatState = 'working' | 'waiting' | 'done' | 'failed' | 'stopped';
+/** A chat's child (GET /api/cards/:id/children), oldest first. */
+export interface ChildChat {
+  chatId: string;
+  title: string;
+  agentId: string;
+  /** The model it runs with (null = the agent's). */
+  modelId: string | null;
+  /** 1: a child of a chat Master opened; 2: a grandchild (the limit). */
+  depth: number;
+  state: ChildChatState;
+  /** Why it is waiting or failed; null otherwise. */
+  reason: string | null;
+  /** While working: the tool call running now, or the last one (« shell: npm test »); null before any. */
+  step: string | null;
+  /** Its own folder (a git worktree on `branch`, or a plain folder); null until made. */
+  workspace: string | null;
+  branch: string | null;
+  createdAt: string;
+  /** Its own children, if any. */
+  children: number;
 }
 /** A /clear in effect (#99): the agent forgets every message with seq ≤ uptoSeq; the chat folds them behind the row. */
 export interface ClearEvent {
@@ -1270,6 +1300,11 @@ export type ServerEvent =
   /** A message between agents was sent, answered or read (#441): these chats reload their exchanges. */
   | { type: 'exchange.updated'; cardIds: string[] }
   | { type: 'run.updated'; run: Run }
+  /**
+   * The chat tree (#542): a child chat started (`spawned`), a child's message_parent note landed in its parent (`message`),
+   * a child's turn ended and its result (or failure) landed in its parent (`finished`). GET /api/cards/:parent/children for the states.
+   */
+  | { type: 'chat.tree'; kind: 'spawned' | 'message' | 'finished'; parentId: string; chatId: string; state: ChildChatState }
   | { type: 'run.delta'; runId: string; conversationId: string; text: string }
   /** Thinking text as the model streams it (#80): shown live above the reply, not spoken. */
   | { type: 'run.thinking'; runId: string; conversationId: string; text: string }

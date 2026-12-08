@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { VOICE_MARK } from '@atlas/shared';
 import type { Agent, Card, ContentBlock, RunKind } from '@atlas/shared';
 import { workspaceName } from '../taskImages.ts';
 import { describeCard } from '../cardTools.ts';
 import { GLOBAL, renderMemory, SHARED } from '../memory.ts';
-import { filesRoot, projectRow } from '../projects.ts';
+import { filesRoot, projectRow, workspaceOf } from '../projects.ts';
+import { childLink, MAX_DEPTH } from '../children.ts';
 import type { Db } from '../store/db.ts';
 import type { Kanban } from '../kanban.ts';
 import type { Agents } from '../agents.ts';
@@ -24,6 +25,20 @@ export class Prompts {
     private memories: Memories,
     private opts: RunnerOptions,
   ) {}
+
+  /** A sub-agent chat's job (#542): who started it, its depth, how it reports. */
+  private childLines(name: string, card: Card, link: { parent_id: string; depth: number; branch: string | null }): string[] {
+    const parent = this.kanban.get(link.parent_id);
+    return [
+      `A sub-agent chat: the chat « ${parent.title} » (${parent.id}) started you with agent_run, at depth ${link.depth} of ${MAX_DEPTH} below ${name}'s chat.`,
+      `Its first message is your job, from the parent chat's agent. ${name} may also write here: answer them too.`,
+      `Your working directory is your own${link.branch ? ` git worktree of the project, fresh from origin, on branch ${link.branch} (rename it to the project's convention before you push)` : ' folder'}: other sub-agents work in parallel in theirs.`,
+      '- End your turn with your result as a short summary: what you did, the proof (PR link and CI, a screenshot, test',
+      "  output), what is left open. That final message goes up to the parent chat and wakes it: don't call a tool for it.",
+      '- A question or a report mid-way: message_parent; its answer comes back here as a new message.',
+      ...(link.depth < MAX_DEPTH ? ['- agent_run starts a sub-agent of your own (one more level at most).'] : ['- You are at the depth limit: you start no sub-agent.']),
+    ];
+  }
 
   /** What recall matches on (design §8): a card's title and body, a direct chat's first message from the user. */
   recallText(card: Card): string {
@@ -119,6 +134,7 @@ export class Prompts {
       .join('\n');
     const projectLine = `Project: ${project.name}${project.repo ? ` (github.com/${project.repo})` : ''}, led by ${project.lead ?? 'nobody yet'}${project.lead === agent.id ? ' (you: you may act on other projects by passing project explicitly)' : ''}.`;
     const step = kind === 'work' ? this.threadStep(card.id, agent.id, runId) : null;
+    const link = card.board === 'direct' ? childLink(this.db, card.id) : undefined;
     const conversation =
       kind === 'triage'
         ? [
@@ -155,6 +171,8 @@ export class Prompts {
               'task_request_review (your PR is open) or task_block (you need an answer, access or another task first).',
               `Stopping without one blocks the task with your last message as the question for ${name}.`,
             ]
+          : card.board === 'direct' && link
+            ? this.childLines(name, card, link)
           : card.board === 'direct'
             ? [
                 `A direct chat with ${name}, not a task: answer whatever ${name} asks. Work worth tracking goes in tasks`,
@@ -166,6 +184,8 @@ export class Prompts {
                       'history_search finds earlier messages here and in them.',
                     ]
                   : []),
+                `Sub-agents: agent_run starts one (a child chat in its own workspace, in parallel; it returns at once and its`,
+                'result wakes you here). Use it for separate pieces of work; end your turn after starting them.',
                 ...(this.opts.isVoiceChat?.(card.id)
                   ? [
                       `${name} also talks to you by voice here: messages starting with ${VOICE_MARK.trim()} are speech-to-text (often garbled:`,
@@ -205,7 +225,9 @@ export class Prompts {
       '# Workspace',
       `Working directory: ${workdir}. File tools and shell run there; file tools read it and the temp folders (/tmp, $TMPDIR) and write only in it.`,
       "Shell commands stay inside this working directory and the temp folders: the shell is not confined, so never read or write another project's workspace by path; a lead crosses projects through the tools' explicit `project` parameter, not by path.",
-      `Files there are served at /api/files/${filesRoot(this.db, agent.id, project.id)}/<path> (built apps in dist/, images).`,
+      link?.workspace && workdir === link.workspace
+        ? `Files there are served at /api/files/${filesRoot(this.db, agent.id, project.id)}/${relative(workspaceOf(this.db, this.opts.dataDir, agent.id, project.id), workdir).split(sep).join('/')}/<path> (built apps in dist/, images).`
+        : `Files there are served at /api/files/${filesRoot(this.db, agent.id, project.id)}/<path> (built apps in dist/, images).`,
       ...(this.opts.documents
         ? [
             `Artifacts: what you make for ${name}; artifact_create saves one (versioned, in the Library, shown in the chat).`,
