@@ -19,7 +19,10 @@ import {
   kindLine,
   NODE_W,
   RUN_LABEL,
+  runLabel,
   STATE_LABEL,
+  waitLabel,
+  waitSay,
   chipClass,
   draftPath,
   duration,
@@ -837,7 +840,7 @@ function NodeCard(props: {
             {st.state === 'couldnt' && last?.couldntRun ? (
               <span className="wf-couldnt">Couldn't run · {last.couldntRun.autoRetry ? 'retrying' : 'waiting for you'}</span>
             ) : (
-              <span className={'st-chip ' + chipClass(st.state)}>{STATE_LABEL[st.state]}</span>
+              <span className={'st-chip ' + chipClass(st.state)}>{st.state === 'waiting' ? waitLabel(last) : STATE_LABEL[st.state]}</span>
             )}
             {last && st.state === 'working' && <span className="muted">{duration(last.startedAt, new Date().toISOString())}</span>}
             {last?.cardId && (
@@ -896,7 +899,7 @@ function RunsPanel(props: { w: Workflow; g: Graph; runs: WorkflowRun[] | null; r
         {!listed.length && <EmptyState inline title="No failed or refused run" />}
         {listed.map((r) => (
           <button key={r.id} className={r.id === run?.id ? 'on' : ''} aria-current={r.id === run?.id || undefined} onClick={() => props.pick(r.id)}>
-            <span className={'st-chip ' + chipClass(r.state)}>{RUN_LABEL[r.state]}</span>
+            <span className={'st-chip ' + chipClass(r.state)}>{runLabel(r)}</span>
             <span className="nm">Run {r.number}</span>
             {r.subject && <span className="sj">{r.subject.prUrl ? prLabel(r.subject.prUrl) : refOf(r.subject.cardId, props.cards)}</span>}
             <span className="when">{r.state === 'running' || r.state === 'waiting' ? relative(r.startedAt).replace(' ago', '') : when(r.startedAt)}</span>
@@ -948,7 +951,7 @@ function StepLine({ s, g, cards, onOpenCard }: { s: WorkflowRunStep; g: Graph; c
       : s.state === 'running'
         ? `Working for ${duration(s.startedAt, new Date().toISOString())}`
         : s.state === 'waiting'
-          ? 'Waiting for you'
+          ? waitSay(s)
           : s.summary;
   return (
     <li>

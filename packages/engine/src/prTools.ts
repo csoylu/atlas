@@ -52,8 +52,18 @@ const SPECS = {
 
 export const isPrTool = (name: string): boolean => name in SPECS;
 
-/** The tool, offered in a run on a task In review whose reviewer is this agent. */
-export function prToolSpecs(card: Card, agentId: string): ToolSpec[] {
+/**
+ * A review chat (#549): the chat whose PR it reviews (its parent) and that PR's url, or null. Its verdict is on that PR
+ * only, recorded in the review chat (its Review step reads it there).
+ */
+export function reviewOf(db: Db, chatId: string): { builder: string; url: string } | null {
+  const r = db.prepare('SELECT parent_id, review_pr FROM chat_children WHERE chat_id = ? AND review_pr IS NOT NULL').get(chatId) as { parent_id: string; review_pr: string } | undefined;
+  return r ? { builder: r.parent_id, url: r.review_pr } : null;
+}
+
+/** The tool, offered in a run on a task In review whose reviewer is this agent, or in a review chat it runs (#549). */
+export function prToolSpecs(card: Card, agentId: string, review: { url: string } | null = null): ToolSpec[] {
+  if (review) return card.reviewer === agentId && review.url ? specsOf(SPECS) : [];
   if (card.status !== 'review' || card.reviewer !== agentId || !card.prs.length) return [];
   return specsOf(SPECS);
 }
@@ -64,14 +74,17 @@ export async function runPrTool(name: string, input: unknown, ctx: PrToolContext
     const parsed = Validate.safeParse(input);
     if (!parsed.success) return { output: `invalid input for pr_validate: ${parsed.error.issues.map((i) => i.message).join('; ')}`, isError: true };
     const i = parsed.data;
-    const card = ctx.kanban.get(ctx.cardId);
-    if (card.status !== 'review') throw new Error(`${ctx.kanban.ref(card.id)} is not in review: there is nothing to validate`);
-    if (card.reviewer !== ctx.agentId) throw new Error(`you are not the reviewer of ${ctx.kanban.ref(card.id)} (@${card.reviewer ?? 'nobody'} is)`);
-    if (card.assignee === ctx.agentId) throw new Error(`you built ${ctx.kanban.ref(card.id)}: someone else validates it`);
+    const here = ctx.kanban.get(ctx.cardId);
+    // A review chat (#549): the verdict is on its builder chat's PR, that one only.
+    const review = reviewOf(ctx.db, here.id);
+    const card = review ? ctx.kanban.get(review.builder) : here;
+    if (!review && card.status !== 'review') throw new Error(`${ctx.kanban.ref(card.id)} is not in review: there is nothing to validate`);
+    if (here.reviewer !== ctx.agentId) throw new Error(`you are not the reviewer of ${ctx.kanban.ref(here.id)} (@${here.reviewer ?? 'nobody'} is)`);
+    if (!review && card.assignee === ctx.agentId) throw new Error(`you built ${ctx.kanban.ref(card.id)}: someone else validates it`);
     const project = projectRow(ctx.db, card.projectId);
     if (!project.repo) throw new Error(`project ${project.name} has no GitHub repo: set it in Settings → Projects`);
-    const pr = card.prs.find((p) => p.number === i.pr && p.repo.toLowerCase() === project.repo!.toLowerCase());
-    if (!pr) throw new Error(`PR #${i.pr} of ${project.repo} is not linked to this task (its PRs: ${card.prs.map((p) => `${p.repo}#${p.number}`).join(', ')})`);
+    const pr = card.prs.find((p) => p.number === i.pr && p.repo.toLowerCase() === project.repo!.toLowerCase() && (!review || p.url === review.url));
+    if (!pr) throw new Error(review ? `this chat reviews ${review.url} only` : `PR #${i.pr} of ${project.repo} is not linked to this task (its PRs: ${card.prs.map((p) => `${p.repo}#${p.number}`).join(', ')})`);
 
     const env = await ctx.env();
     const gh = ctx.gh ?? ghClient({ bin: ghBinary(), env });
@@ -81,7 +94,7 @@ export async function runPrTool(name: string, input: unknown, ctx: PrToolContext
       gh,
     );
     // The verdict, in the task's history: a workflow review step in this thread takes its exit from it (#273).
-    ctx.kanban.event(card.id, 'pr_verdict', { by: ctx.agentId, verdict: i.verdict, pr: pr.number, sha: i.sha ?? null, reason: i.reason });
+    ctx.kanban.event(here.id, 'pr_verdict', { by: ctx.agentId, verdict: i.verdict, pr: pr.number, sha: i.sha ?? null, reason: i.reason });
     return { output: out.join('\n'), isError: false };
   } catch (e) {
     return { output: e instanceof Error ? e.message : String(e), isError: true };

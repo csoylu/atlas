@@ -6,7 +6,8 @@ export type InboxTab = 'all' | 'needs';
 export type InboxItem = { key: string; need: InboxNeed; update?: undefined } | { key: string; update: Notification; need?: undefined };
 
 /** Keys in the URL (#/inbox/<key>): a card id for « Needs you », n<id> for an update. */
-export const needKey = (n: InboxNeed) => n.card.id;
+/** A need's key: its card, or its card and PR for a PR waiting for Accept (#549: a task can need both). */
+export const needKey = (n: InboxNeed) => (n.accept ? `${n.card.id}:pr${n.accept.pr.number}` : n.card.id);
 export const updateKey = (u: Notification) => 'n' + u.id;
 
 /** A link from a task note in the chat (#143): #/inbox/task:<card id>, the task's entry whatever its kind. */
@@ -84,6 +85,7 @@ export function kindOf(item: InboxItem): { label: string; icon: IconStatus } {
   if (item.need) {
     const { card, failed } = item.need;
     if (item.need.ask) return { label: 'asked', icon: 'blocked' };
+    if (item.need.accept) return { label: 'accept', icon: 'review' };
     if (card.status === 'review') return { label: 'review', icon: 'review' };
     if (failed) return { label: 'failed', icon: 'failed' };
     if (card.block?.reason.startsWith('Stopped by you')) return { label: 'stopped', icon: 'blocked' };
@@ -115,6 +117,8 @@ export function lineOf(item: InboxItem): string {
   const text = item.need
     ? item.need.ask
       ? item.need.ask.question
+      : item.need.accept
+      ? `PR #${item.need.accept.pr.number} reviewed: ${item.need.accept.review ?? 'waits for your Accept'}`
       : item.need.card.status === 'review'
       ? (item.need.summary ?? 'Ready for your review')
       : (item.need.card.block?.reason ?? '')

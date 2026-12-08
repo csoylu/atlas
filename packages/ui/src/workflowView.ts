@@ -299,7 +299,7 @@ export function nodeRunState(run: WorkflowRun, nodeId: string): { state: NodeRun
 export const STATE_LABEL: Record<NodeRunState, string> = {
   couldnt: "Couldn't run",
   working: 'Working',
-  waiting: 'Waiting for you',
+  waiting: 'Waiting',
   done: 'Done',
   failed: 'Failed',
   approved: 'Approved',
@@ -333,7 +333,27 @@ export function chipClass(s: NodeRunState | WorkflowRun['state']): string {
   }
 }
 
-export const RUN_LABEL: Record<WorkflowRun['state'], string> = { running: 'Running', waiting: 'Waiting for you', done: 'Done', failed: 'Failed', stopped: 'Stopped', skipped: 'Skipped' };
+export const RUN_LABEL: Record<WorkflowRun['state'], string> = { running: 'Running', waiting: 'Waiting', done: 'Done', failed: 'Failed', stopped: 'Stopped', skipped: 'Skipped' };
+
+/**
+ * A waiting step's label (#549): « Waiting for you » only when Master moves it on, « Waiting for your Accept » for a
+ * merge held for Accept; else plain « Waiting » (a Wait step: its title says what for).
+ */
+export function waitLabel(s: Pick<WorkflowRunStep, 'waitsFor'> | null | undefined): string {
+  if (s?.waitsFor === 'accept') return 'Waiting for your Accept';
+  if (s?.waitsFor === 'you') return 'Waiting for you';
+  return 'Waiting';
+}
+/** The line under a waiting step: who or what it waits for. */
+export function waitSay(s: Pick<WorkflowRunStep, 'waitsFor'>): string {
+  if (s.waitsFor === 'you' || s.waitsFor === 'accept') return waitLabel(s);
+  return s.waitsFor ? `Waiting until: ${s.waitsFor}` : 'Waiting';
+}
+/** A run's state chip: a waiting run says what its current step waits for. */
+export function runLabel(run: WorkflowRun): string {
+  if (run.state !== 'waiting') return RUN_LABEL[run.state];
+  return waitLabel((run.steps ?? []).filter((s) => s.state === 'waiting' && !s.endedAt).at(-1));
+}
 
 /** The node border class in Runs mode, from its latest state. */
 export function nodeClass(s: NodeRunState): string {

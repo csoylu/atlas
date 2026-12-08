@@ -1,4 +1,4 @@
-import type { Inbox, InboxNeed, Notification, NotificationKind, NotificationLink } from '@atlas/shared';
+import type { AcceptWait, Card, Inbox, InboxNeed, Notification, NotificationKind, NotificationLink } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import { openAsks } from './asks.ts';
 import type { Bus } from './events.ts';
@@ -67,6 +67,9 @@ export class Notifications {
     return created;
   }
 
+  /** Set by the engine (#549): merge steps waiting for Master's Accept (Workflows.acceptWaits). */
+  acceptWaits: () => { cardId: string; number: number; runId: string; workflowId: string; runNumber: number; since: string; review: string | null }[] = () => [];
+
   list(limit = 50): Notification[] {
     return (this.db.prepare(`${ROW_SELECT} ORDER BY n.id DESC LIMIT ?`).all(limit) as Row[]).map(toNotification);
   }
@@ -78,11 +81,10 @@ export class Notifications {
   inbox(): Inbox {
     const latest = this.db.prepare(`SELECT * FROM notifications WHERE card_id = ? AND kind IN ${LIVE} ORDER BY id DESC LIMIT 1`);
     const lastRun = this.db.prepare('SELECT status FROM runs WHERE card_id = ? ORDER BY started_at DESC LIMIT 1');
-    const needsYou: InboxNeed[] = this.kanban
-      .list()
+    const needsYou: InboxNeed[] = (this.kanban.list() as Card[])
       // In review waits for QA, not the user (#189).
       .filter((c) => c.status === 'blocked' && c.block?.kind !== 'transient')
-      .map((card) => {
+      .map((card): InboxNeed => {
         const entered = this.enteredAt(card.id, card.status);
         const row = latest.get(card.id) as Row | undefined;
         // A row from an earlier wait (before the card moved on and came back) doesn't describe this one.
@@ -99,17 +101,38 @@ export class Notifications {
       })
       .concat(
         // A sub-agent chat's open question (#544): its row (ask_user) gives the unread mark.
-        openAsks(this.db).map(({ chatId, ask }) => {
+        openAsks(this.db).map(({ chatId, ask }): InboxNeed => {
           const row = latest.get(chatId) as Row | undefined;
           const own = row && row.kind === 'card.blocked' && row.at >= ask.at ? row : undefined;
           return { card: this.kanban.get(chatId), since: ask.at, failed: false, notificationId: own?.id ?? null, unread: !!own && !own.read_at, summary: null, ask };
         }),
       )
+      .concat(this.accepts(latest))
       .sort((a, b) => b.since.localeCompare(a.since));
     const updates = (
       this.db.prepare(`${ROW_SELECT} WHERE n.archived_at IS NULL AND n.kind NOT IN ${LIVE} AND (c.project_id IS NULL OR c.project_id IN (SELECT id FROM projects WHERE status = 'active')) ORDER BY n.id DESC LIMIT ?`).all(UPDATES_SHOWN) as Row[]
     ).map(toNotification);
     return { needsYou, updates, badge: needsYou.length + updates.filter((u) => !u.readAt).length };
+  }
+
+  /**
+   * PRs waiting for Master's Accept (#549): their Review workflow reviewed them and holds the merge. The proof: the PR as
+   * last read from GitHub (CI, QA), the reviewer's verdict, and the builder's handoff (a task's) or tests line (a chat's).
+   */
+  private accepts(latest: { get(id: string): unknown }): InboxNeed[] {
+    const handoff = this.db.prepare("SELECT payload FROM card_events WHERE card_id = ? AND kind = 'review_requested' ORDER BY id DESC LIMIT 1");
+    return this.acceptWaits().flatMap((w) => {
+      const card = this.kanban.get(w.cardId);
+      if (card.status === 'archived') return [];
+      const pr = card.prs.find((p) => p.number === w.number);
+      if (!pr) return [];
+      const row = latest.get(w.cardId) as Row | undefined;
+      const own = row && row.kind === 'card.review' && row.at >= w.since ? row : undefined;
+      const h = handoff.get(w.cardId) as { payload: string } | undefined;
+      const summary = h ? ((JSON.parse(h.payload) as { summary?: string | null }).summary ?? null) : null;
+      const accept: AcceptWait = { pr, workflowId: w.workflowId, runId: w.runId, runNumber: w.runNumber, review: w.review, summary };
+      return [{ card, since: w.since, failed: false, notificationId: own?.id ?? null, unread: !!own && !own.read_at, summary, accept }];
+    });
   }
 
   /** When the card last entered this status ('' if no event says so). */

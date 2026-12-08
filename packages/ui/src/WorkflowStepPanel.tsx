@@ -625,6 +625,11 @@ function WaitFields({ n, g, set }: { n: Extract<WorkflowNode, { kind: 'wait' }>;
 
 const DO_LABEL: Record<ActionConfig['do'], string> = { setStatus: 'Set the task status', setAssignee: 'Set the assignee', mergePr: 'Validate + merge the PR', notify: 'Notify Master', command: 'Run a command' };
 const DOS = ['setStatus', 'setAssignee', 'mergePr', 'notify', 'command'] as const;
+/** The merge step's choice (#549): it holds for every PR this workflow handles, a task's or a chat's. */
+const MERGE_WHEN = [
+  ['self', 'By itself', 'Right after the review passes, CI green.'],
+  ['accept', "After Master's Accept", 'Waits in Inbox → Needs you with its proof: Accept merges it, « Send back… » returns it.'],
+] as const;
 
 /** An action (#262, mockup « Action »): Atlas does it, no model. « Run a command » needs Master's OK. */
 function ActionFields({ n, g, w, agents, fields, set }: { n: Extract<WorkflowNode, { kind: 'action' }>; g: Graph; w: Workflow; agents: Agent[]; fields: FieldsOf; set: SetConfig }) {
@@ -635,7 +640,7 @@ function ActionFields({ n, g, w, agents, fields, set }: { n: Extract<WorkflowNod
     const title = c.title;
     if (d === 'setStatus') set({ do: d, title, status: 'ready', note: '' });
     else if (d === 'setAssignee') set({ do: d, title, assignee: null, note: '' });
-    else if (d === 'mergePr') set({ do: d, title });
+    else if (d === 'mergePr') set({ do: d, title, when: 'self' });
     else if (d === 'notify') set({ do: d, title, text: 'Run {{run.number}} of {{workflow.name}}' });
     else set({ do: d, title, command: 'echo "$TASK_REF"', secrets: [], limitMin: 10 });
   };
@@ -695,7 +700,26 @@ function ActionFields({ n, g, w, agents, fields, set }: { n: Extract<WorkflowNod
           <PromptField fields={fields} label="Note" value={c.note} placeholder="Optional: a note in the task's thread" onChange={(v) => set({ ...c, note: v }, 'note')} />
         </>
       )}
-      {c.do === 'mergePr' && <p className="wf-sum">Validates and merges the run's pull request with the project's gate, the same as pr_validate. GitHub saying no (a conflict, red CI) is the « refused » exit.</p>}
+      {c.do === 'mergePr' && (
+        <>
+          <div className="field">
+            Merge
+            <div className="wf-tks compact" role="radiogroup" aria-label="Merge">
+              {MERGE_WHEN.map(([v, label, help]) => (
+                <button key={v} type="button" role="radio" aria-checked={c.when === v} className={'wf-tk' + (c.when === v ? ' on' : '')} onClick={() => c.when !== v && set({ ...c, when: v })}>
+                  <span className="tkx">
+                    <span className="tkt">
+                      <b>{label}</b>
+                    </span>
+                    <span className="help">{help}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="wf-sum">Validates and merges the run's pull request with the project's gate, the same as pr_validate. GitHub saying no (a conflict, red CI) or « Send back… » is the « refused » exit.</p>
+        </>
+      )}
       {c.do === 'notify' && <PromptField fields={fields} label="Text" value={c.text} placeholder="What you read in the Inbox" onChange={(v) => v.trim() && set({ ...c, text: v }, 'text')} />}
       {c.do === 'command' && (
         <>

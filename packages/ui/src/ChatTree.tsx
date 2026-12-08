@@ -144,6 +144,8 @@ function TreeNodeView({ node, depth, ...row }: TreeRowProps & { node: TreeNode; 
   useSpawn(ref, store, c.id, 'ct-spawn');
   const word = STATE_WORD[state];
   const why = state === 'queued' || state === 'failed' ? info?.reason : null;
+  // Two levels below a root (#549): a deeper chat (the review chat of a grandchild's PR) shows on its parent's card only.
+  const kids = depth < 2 ? node.kids : [];
   return (
     <div className="ct-node" data-id={c.id} data-state={state} ref={ref}>
       {depth > 0 && (
@@ -158,7 +160,7 @@ function TreeNodeView({ node, depth, ...row }: TreeRowProps & { node: TreeNode; 
         role="treeitem"
         aria-selected={row.selected === c.id}
         aria-current={row.selected === c.id ? 'page' : undefined}
-        aria-expanded={node.kids.length ? true : undefined}
+        aria-expanded={kids.length ? true : undefined}
         title={`${c.title}${c.assignee ? ' · @' + c.assignee : ''}${word ? ' · ' + word : ''}${why ? ': ' + why : ''}${c.unread ? ' · unread reply' : ''}`}
         {...row.bind(c)}
         onClick={() => row.clicked() && row.onSelect(c.id)}
@@ -169,9 +171,9 @@ function TreeNodeView({ node, depth, ...row }: TreeRowProps & { node: TreeNode; 
         <span className="ct-t">{c.naming ? <span className="chat-naming">Generating chat name…</span> : c.title}</span>
         {c.unread && state !== 'working' && <span className="unread-dot" aria-label="unread reply" />}
       </button>
-      {node.kids.length > 0 && (
+      {kids.length > 0 && (
         <div className="ct-kids" role="group">
-          {node.kids.map((k) => (
+          {kids.map((k) => (
             <TreeNodeView key={k.chat.id} node={k} depth={depth + 1} {...row} />
           ))}
         </div>
