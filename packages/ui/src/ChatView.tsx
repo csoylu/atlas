@@ -215,6 +215,7 @@ function ChatWithPanel(props: Parameters<typeof ChatView>[0] & { chat: Card }) {
           plan={chat.modelId ? props.models.find((m) => m.id === chat.modelId)?.provider === 'chatgpt' : props.planAgents.has(chat.assignee ?? '')}
           models={props.models}
           card={chat}
+          parent={chat.parentChat ? props.chats.find((c) => c.id === chat.parentChat) : undefined}
           onOpen={openCard}
           agents={props.agents}
           stream={stream}

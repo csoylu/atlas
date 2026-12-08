@@ -102,7 +102,7 @@ test('create Datinel from a repo: check, cloning, ready; then an agent of Atlas 
     // 3. Two projects: one agent group per project in the sidebar; munih's chat in Datinel is a second one.
     await expect(page.locator('.side-group')).toHaveText(['Atlas', 'Datinel']);
     const datinelGroup = page.locator('section.side-agents[aria-label=Datinel]');
-    await expect(datinelGroup.locator('.agent-item')).toHaveText(['munih']);
+    await expect(datinelGroup.locator('.ct-row')).toHaveText(['@munih']);
 
     // 4. Add an agent that is already in Atlas (zurich): its clone, then its chat appears in the Datinel group.
     await page.goto(`${atlas.url}/#/settings/projects/datinel`);
@@ -110,15 +110,15 @@ test('create Datinel from a repo: check, cloning, ready; then an agent of Atlas 
     await page.getByLabel('Add a member').selectOption('zurich');
     await page.getByRole('button', { name: 'Add zurich' }).click();
     await expect.poll(async () => (await member(atlas, 'datinel', 'zurich'))?.cloneState).toBe('ready');
-    await expect(datinelGroup.locator('.agent-item')).toHaveText(['munih', 'zurich']);
+    await expect(datinelGroup.locator('.ct-row')).toHaveText(['@munih', '@zurich']);
     await page.screenshot({ path: join(SHOTS, '3-members.png') });
     // zurich's chat in Atlas (as the user opens it), then its second one in Datinel.
-    await page.locator('section.side-agents[aria-label=Atlas] .agent-item', { hasText: 'zurich' }).click();
+    await page.locator('section.side-agents[aria-label=Atlas] .ct-row', { hasText: '@zurich' }).click();
     await expect(page.getByPlaceholder(/Message @zurich/)).toBeVisible();
     const atlasChat = { body: { id: (await project(atlas, 'atlas')).members.find((x) => x.agentId === 'zurich')!.mainChat! } };
     expect(atlasChat.body.id).toBeTruthy();
     atlas.model.next(say('Hello from Datinel.'));
-    await datinelGroup.locator('.agent-item', { hasText: 'zurich' }).click();
+    await datinelGroup.locator('.ct-row', { hasText: '@zurich' }).click();
     await expect(page.locator('.proj-crumb')).toContainText('Datinel'); // its chat in Datinel, not the Atlas one still on screen
     await expect(page.getByPlaceholder(/Message @zurich/)).toBeVisible();
     await page.getByPlaceholder(/Message @zurich/).fill('where am I?');
@@ -191,7 +191,7 @@ test('create Datinel from a repo: check, cloning, ready; then an agent of Atlas 
     expect((await call<Card>(atlas, 'GET', `/cards/${dChat}`)).body.status).toBe('archived');
     expect((await call<Card>(atlas, 'GET', `/cards/${atlasChat.body.id}`)).body.status).not.toBe('archived');
     expect((await project(atlas, 'atlas')).members.map((x) => x.agentId)).toContain('zurich');
-    await expect(datinelGroup.locator('.agent-item')).toHaveText(['munih']);
+    await expect(datinelGroup.locator('.ct-row')).toHaveText(['@munih']);
 
     // 8. Archive Datinel: read-only, hidden, nothing deleted; the app is back to one project's look.
     await page.getByRole('button', { name: 'Archive…' }).click();

@@ -96,10 +96,8 @@ export const SPEC_AUDIT = (W, scale, exceptions, minContrast) => `((W, SCALE, EX
   };
   // The sidebar narrows to an icon rail beside a side panel (styles.css @media 901–1280 + .app:has(.side-doc.side)).
   if (!phone && !document.querySelector('.side-doc.side')) want('.sidebar', 'w', 244, 'sidebar width');
-  want('.nav-item:not(.agent-item)', 'h', phone ? 40 : 32, 'nav row height');
-  want('.nav-item.agent-item', 'h', phone ? 44 : 36, 'agent row height');
-  want('.nav-item.agent-item .dot-avatar', 'w', 22, 'sidebar avatar');
-  want('.chat-hist-item .dot-avatar', 'w', 18, 'history avatar');
+  want('.nav-item', 'h', phone ? 40 : 32, 'nav row height');
+  want('.ct-row', 'h', phone ? 40 : 30, 'chat tree row height (#543)');
   want('.screen-head', 'h', 48, 'screen header height');
   want('.crumb .dot-avatar', 'w', 24, 'chat header avatar');
   want('.msg .who .dot-avatar', 'w', 20, 'message avatar');
