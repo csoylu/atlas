@@ -241,7 +241,7 @@ export class Kanban {
       images: JSON.parse(r.images || '[]') as ImageBlock[],
       files: JSON.parse(r.files || '[]') as TaskFile[],
       reviewer: r.reviewer,
-      prs: r.board === 'main' ? cardPrs(this.db, r.id) : [],
+      prs: cardPrs(this.db, r.id), // a sub-agent chat's too (pr_link, #544)
       projectId: r.project_id,
       statusSince: r.status_since,
       stall: r.board === 'main' ? stallOf(this.db, r.id) : null,
@@ -671,6 +671,36 @@ export class Kanban {
       this.event(id, 'review_requested', { by, summary, prs: prs.map((p) => p.url) });
       // « opened » for workflows (#258): a PR becomes known to Atlas when a task links it.
       for (const pr of linked) recordPrEvent(this.db, id, 'opened', { url: pr.url, repo: pr.repo, number: pr.number, branch: null, base: null, head: null, state: 'open', ci: null }, { by });
+    });
+    return this.emit(id);
+  }
+
+  /**
+   * pr_link (#544): a sub-agent chat links its pull requests, the proof on its result card. Read from GitHub like a
+   * task's (prs.ts), with no review flow and no PR events: Master accepts (merges) once QA passed. Linking again (after
+   * a push) reads it afresh. `tests`: the chat's own line on its tests, shown as such.
+   */
+  linkChatPrs(id: string, urls: string[], tests: string | null): Card {
+    const before = this.get(id);
+    if (before.board !== 'direct' || !before.parentChat) throw new InvalidError('pr_link works only in a sub-agent chat (one started by agent_run)');
+    if (before.status === 'archived') throw new ConflictError('this chat is archived');
+    const prs = urls.map(parsePrUrl);
+    const project = projectRow(this.db, before.projectId);
+    if (!project.repo) throw new InvalidError(`project ${project.name} has no GitHub repo: Accept can't merge a PR there`);
+    const stray = prs.filter((p) => p.repo.toLowerCase() !== project.repo!.toLowerCase());
+    if (stray.length) throw new InvalidError(`${stray.map((p) => p.url).join(', ')} ${stray.length > 1 ? 'are' : 'is'} not in ${project.repo}, the repo of project ${project.name}: open the PR there`);
+    const now = new Date().toISOString();
+    this.tx(() => {
+      assertActive(this.db, before.projectId, 'this chat');
+      for (const pr of prs)
+        this.db
+          .prepare(
+            `INSERT INTO card_prs (card_id, repo, number, url, linked_at, tests) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (card_id, repo, number) DO UPDATE SET tests = COALESCE(excluded.tests, tests), ci = NULL, ci_failed_name = NULL,
+               ci_failed_url = NULL, mergeable = NULL, qa = NULL, qa_description = NULL, checked_at = NULL`,
+          )
+          .run(id, pr.repo, pr.number, pr.url, now, tests);
+      this.event(id, 'prs_linked', { by: before.assignee, prs: prs.map((p) => p.url) });
     });
     return this.emit(id);
   }

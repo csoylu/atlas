@@ -113,6 +113,12 @@ export const CardPr = z.object({
   errorSince: z.string().nullable(),
   /** The head sha the reviewer was started on (once per head). */
   reviewedSha: z.string().nullable(),
+  /** Lines added and removed, files changed (GitHub's count, #544): null until read. */
+  additions: z.number().int().nullable().default(null),
+  deletions: z.number().int().nullable().default(null),
+  files: z.number().int().nullable().default(null),
+  /** A sub-agent chat's own word on its tests (pr_link `tests`, #544: « 22 passed · browserTools.test.ts »), else null. */
+  tests: z.string().nullable().default(null),
 });
 export type CardPr = z.infer<typeof CardPr>;
 
@@ -478,7 +484,36 @@ export interface Exchange {
  * the project's limit, its workspace being made; `reason` says why), 'done' (its last turn ended with its result),
  * 'failed' (its last run failed, or its workspace could not be made), 'stopped' (stopped, by Master or with its parent).
  */
-export type ChildChatState = 'working' | 'waiting' | 'done' | 'failed' | 'stopped';
+/** `waiting`: queued or making its workspace (not Master's turn); `asking`: it asked Master (ask_user) and waits for the answer. */
+export type ChildChatState = 'working' | 'waiting' | 'asking' | 'done' | 'failed' | 'stopped';
+/** A sub-agent chat's question to Master (#544, ask_user): open until Master's next message in the chat answers it. */
+export interface ChildAsk {
+  id: number;
+  question: string;
+  /** Recommended first. */
+  options: string[];
+  /** The artifact to look at, if any (null when it was deleted since). */
+  artifact: { docId: string; title: string; kind: string; version: number } | null;
+  at: string;
+  /** What Master answered (the option tapped, or their words); null while open. */
+  answer: string | null;
+  answeredAt: string | null;
+}
+
+/**
+ * Why Accept can't merge a sub-agent chat's PR yet (#544), or null when it can: open, read from GitHub, no conflict, CI
+ * green and qa/validated passed on its head. The engine checks GitHub again before merging.
+ */
+export function acceptRefusal(pr: CardPr): string | null {
+  if (pr.state === 'merged') return `PR #${pr.number} is merged`;
+  if (pr.state === 'closed') return `PR #${pr.number} was closed without merging`;
+  if (pr.error) return `Atlas can't read PR #${pr.number} from GitHub: ${pr.error}`;
+  if (!pr.checkedAt || !pr.headSha) return `Atlas has not read PR #${pr.number} from GitHub yet`;
+  if (pr.mergeable === false) return `PR #${pr.number} conflicts with ${pr.base ?? 'its base'}: the chat rebases it first`;
+  if (pr.ci !== 'success') return pr.ci === 'failure' ? `CI failed on PR #${pr.number}${pr.ciFailed ? ` (${pr.ciFailed.name})` : ''}` : `CI has not passed on PR #${pr.number} yet`;
+  if (pr.qa !== 'success') return pr.qa === 'failure' ? `QA failed PR #${pr.number}${pr.qaDescription ? `: ${pr.qaDescription}` : ''}` : `QA has not validated PR #${pr.number} yet`;
+  return null;
+}
 /** A chat's child (GET /api/cards/:id/children), oldest first. */
 export interface ChildChat {
   chatId: string;
@@ -499,6 +534,10 @@ export interface ChildChat {
   createdAt: string;
   /** Its own children, if any. */
   children: number;
+  /** Its latest question to Master (#544): open (state `asking`), or answered since. null: it never asked. */
+  ask: ChildAsk | null;
+  /** The pull requests it linked (pr_link, #544), read from GitHub like a task's: the proof on its result card. */
+  prs: CardPr[];
 }
 /** A /clear in effect (#99): the agent forgets every message with seq ≤ uptoSeq; the chat folds them behind the row. */
 export interface ClearEvent {
@@ -1304,7 +1343,7 @@ export type ServerEvent =
    * The chat tree (#542): a child chat started (`spawned`), a child's message_parent note landed in its parent (`message`),
    * a child's turn ended and its result (or failure) landed in its parent (`finished`). GET /api/cards/:parent/children for the states.
    */
-  | { type: 'chat.tree'; kind: 'spawned' | 'message' | 'finished'; parentId: string; chatId: string; state: ChildChatState }
+  | { type: 'chat.tree'; kind: 'spawned' | 'message' | 'finished' | 'asked'; parentId: string; chatId: string; state: ChildChatState }
   | { type: 'run.delta'; runId: string; conversationId: string; text: string }
   /** Thinking text as the model streams it (#80): shown live above the reply, not spoken. */
   | { type: 'run.thinking'; runId: string; conversationId: string; text: string }
@@ -1530,6 +1569,8 @@ export interface InboxNeed {
   unread: boolean;
   /** The handoff of card_request_review (review only), else null. */
   summary: string | null;
+  /** A sub-agent chat's open question (#544): `card` is the chat, the options answer it in one tap. */
+  ask?: ChildAsk | null;
 }
 
 /** The Inbox (design §16): « Needs you » on top, then « Updates » (not archived, newest first). */

@@ -5,7 +5,7 @@ import { taskNow } from './taskNow.ts';
 const NOW = Date.parse('2026-11-19T14:10:00Z');
 const pr = (over: Partial<CardPr> = {}): CardPr => ({
   repo: 'csoylu/atlas', number: 74, url: 'https://github.com/csoylu/atlas/pull/74', branch: 'feat/237-stall-visibility', base: 'main', headSha: '0433c17aaaa',
-  state: 'open', mergeSha: null, mergeable: true, ci: 'pending', ciFailed: null, qa: null, qaDescription: null, checkedAt: '2026-11-19T14:09:00Z', error: null, errorSince: null, reviewedSha: null,
+  state: 'open', mergeSha: null, mergeable: true, ci: 'pending', ciFailed: null, qa: null, qaDescription: null, checkedAt: '2026-11-19T14:09:00Z', error: null, errorSince: null, reviewedSha: null, additions: null, deletions: null, files: null, tests: null,
   ...over,
 });
 type C = Parameters<typeof taskNow>[0];

@@ -7,14 +7,15 @@ import type { Card, ChildChat, ChildChatState, Message } from '@atlas/shared';
 
 /**
  * What a chat shows: the engine's ChildChatState, with its `waiting` read as « queued » (queued behind the project's
- * limit or its workspace being made: not Master's turn, so not the red « waits for you » of the mockup, which comes with
- * questions in #544); « idle » is a chat with nothing going on (a chat Master opened, between turns).
+ * limit or its workspace being made: not Master's turn) and `asking` as the red « waits for you » (it asked Master with
+ * ask_user, #544); « idle » is a chat with nothing going on (a chat Master opened, between turns).
  */
-export type TreeState = 'working' | 'queued' | 'done' | 'failed' | 'stopped' | 'idle';
+export type TreeState = 'working' | 'queued' | 'asking' | 'done' | 'failed' | 'stopped' | 'idle';
 
 export const STATE_WORD: Record<TreeState, string> = {
   working: 'working',
   queued: 'queued',
+  asking: 'waits for you',
   done: 'done',
   failed: 'failed',
   stopped: 'stopped',
@@ -138,13 +139,13 @@ export function spawnedIn(messages: Message[], results: Map<string, { content: s
   return out;
 }
 
-/** Chats under `chatId` that still owe work (working or queued), every level. */
+/** Chats under `chatId` that still owe work (working, queued, or waiting for Master's answer), every level. */
 export function activeBelow(kidsOf: (id: string) => ChildChat[] | undefined, chatId: string): number {
   let n = 0;
   const walk = (id: string, depth: number) => {
     if (depth > 3) return;
     for (const k of kidsOf(id) ?? []) {
-      if (k.state === 'working' || k.state === 'waiting') n++;
+      if (k.state === 'working' || k.state === 'waiting' || k.state === 'asking') n++;
       walk(k.chatId, depth + 1);
     }
   };

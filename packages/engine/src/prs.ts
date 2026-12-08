@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import type { Card, CardPr } from '@atlas/shared';
+import { acceptRefusal, type Card, type CardPr } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import type { Kanban } from './kanban.ts';
-import { InvalidError } from './kanban.ts';
+import { ConflictError, InvalidError, NotFoundError } from './kanban.ts';
+import { refusal, type Gh } from '../../../scripts/pr/validate.mjs';
 import type { Runner } from './runner.ts';
 import { insertNotification } from './notifications.ts';
 import { openReviewRun } from './reviewFlow.ts';
@@ -38,6 +39,10 @@ export interface GhPr {
   qaDescription: string | null;
   /** The failing check when ci is failure (#238): its name and link. Omitted = not known. */
   ciFailed?: CardPr['ciFailed'];
+  /** The size of the change (#544, the proof on a sub-agent chat's card). Omitted = not known. */
+  additions?: number | null;
+  deletions?: number | null;
+  files?: number | null;
 }
 export type GhRead = (repo: string, number: number) => Promise<GhPr>;
 
@@ -85,6 +90,10 @@ interface PrRow {
   ci_failed_name: string | null;
   ci_failed_url: string | null;
   failed_sha: string | null;
+  additions: number | null;
+  deletions: number | null;
+  changed_files: number | null;
+  tests: string | null;
 }
 
 const toPr = (r: PrRow): CardPr => ({
@@ -105,6 +114,10 @@ const toPr = (r: PrRow): CardPr => ({
   error: r.error,
   errorSince: r.error_since,
   reviewedSha: r.reviewed_sha,
+  additions: r.additions,
+  deletions: r.deletions,
+  files: r.changed_files,
+  tests: r.tests,
 });
 
 export function cardPrs(db: Db, cardId: string): CardPr[] {
@@ -119,6 +132,8 @@ export interface PrsOptions {
   /** false: no timer (tests call poll()). */
   intervalMs?: number | false;
   now?: () => number;
+  /** The GitHub client of Accept's merge (#544): the user's gh login. None: Accept says so. */
+  gh?: () => Gh | Promise<Gh>;
 }
 
 export class Prs {
@@ -146,7 +161,7 @@ export class Prs {
     }
     // Read right away when a task is handed to review (its PRs never read yet) and when a reviewer's run ends.
     this.unsubscribe = this.bus.on((e) => {
-      if (e.type === 'card.updated' && e.card.status === 'review' && e.card.prs.some((p) => !p.checkedAt && !p.error)) void this.poll();
+      if (e.type === 'card.updated' && (e.card.status === 'review' || e.card.board === 'direct') && e.card.prs.some((p) => !p.checkedAt && !p.error)) void this.poll();
       if (e.type === 'run.updated' && e.run.status !== 'running') {
         const c = this.cardOrNull(e.run.cardId);
         if (c?.status === 'review' && c.reviewer === e.run.agentId) void this.poll();
@@ -207,6 +222,19 @@ export class Prs {
         console.error(`pull requests of ${card.id}: deciding failed`, e);
       }
     }
+    // Sub-agent chats' PRs (#544): read for their result card's proof and Accept; nothing moves on them here.
+    for (const id of this.chatsWithOpenPrs()) for (const pr of cardPrs(this.db, id).filter((p) => p.state === 'open')) await this.read(id, pr);
+  }
+
+  /** Chats (not archived, in an active project) with an open pull request linked (pr_link). */
+  private chatsWithOpenPrs(): string[] {
+    return this.db
+      .prepare(
+        `SELECT DISTINCT c.id FROM cards c JOIN card_prs p ON p.card_id = c.id WHERE c.board = 'direct' AND c.status != 'archived' AND p.state = 'open'
+           AND c.project_id IN (SELECT id FROM projects WHERE status = 'active') ORDER BY c.id`,
+      )
+      .pluck()
+      .all() as string[];
   }
 
   private async read(cardId: string, pr: CardPr): Promise<void> {
@@ -228,16 +256,20 @@ export class Prs {
       this.db
         .prepare(
           `UPDATE card_prs SET state = ?, merge_sha = ?, head_sha = ?, branch = ?, base = ?, mergeable = ?, ci = ?, ci_failed_name = ?,
-             ci_failed_url = ?, qa = ?, qa_description = ?, checked_at = ?, error = NULL, error_since = NULL WHERE card_id = ? AND repo = ? AND number = ?`,
+             ci_failed_url = ?, qa = ?, qa_description = ?, checked_at = ?, error = NULL, error_since = NULL,
+             additions = COALESCE(?, additions), deletions = COALESCE(?, deletions), changed_files = COALESCE(?, changed_files)
+           WHERE card_id = ? AND repo = ? AND number = ?`,
         )
         .run(
           got.state, got.mergeSha, got.headSha, got.branch, got.base, got.mergeable === null ? null : got.mergeable ? 1 : 0, got.ci,
           got.ci === 'failure' ? (got.ciFailed?.name ?? null) : null, got.ci === 'failure' ? (got.ciFailed?.url ?? null) : null,
-          got.qa, got.qaDescription, at, cardId, pr.repo, pr.number,
+          got.qa, got.qaDescription, at, got.additions ?? null, got.deletions ?? null, got.files ?? null, cardId, pr.repo, pr.number,
         );
-      // What changed since the last read, as PR events for workflows (#258), in this same transaction.
+      // What changed since the last read, as PR events for workflows (#258), in this same transaction. A chat's PR
+      // (#544) has none: workflows act on tasks.
+      const chat = (this.db.prepare('SELECT board FROM cards WHERE id = ?').pluck().get(cardId) as string) === 'direct';
       const snap: PrSnapshot = { url: pr.url, repo: pr.repo, number: pr.number, branch: got.branch, base: got.base, head: got.headSha, state: got.state, ci: got.ci };
-      for (const e of prEvents(pr, got)) recordPrEvent(this.db, cardId, e.name, snap, { result: e.result ?? null });
+      if (!chat) for (const e of prEvents(pr, got)) recordPrEvent(this.db, cardId, e.name, snap, { result: e.result ?? null });
       // GitHub reads again: its « can't read » item leaves the Inbox.
       const { changes } = this.db
         .prepare("UPDATE notifications SET archived_at = ?, read_at = COALESCE(read_at, ?) WHERE kind = 'github.unreadable' AND card_id = ? AND archived_at IS NULL")
@@ -305,6 +337,51 @@ export class Prs {
     return this.reviewNow(card.id) ?? 'no Review run is going on it: Retry starts one';
   }
 
+  /**
+   * Accept on a sub-agent chat's result card (#544): merge its PR, Master's action only (the HTTP route calls it, no agent
+   * tool does). Only once QA passed: Atlas's last read says CI green and qa/validated success on `sha` (the head Master
+   * saw), then GitHub is read again (the same gate as pr_validate: open, base = default branch, no conflict, the head
+   * still `sha`, CI green, and qa/validated success on it) and the merge is pinned to that sha.
+   */
+  async accept(cardId: string, number: number, sha: string): Promise<{ merged: string; card: Card }> {
+    const card = this.kanban.get(cardId);
+    if (card.board !== 'direct' || !card.parentChat) throw new InvalidError('Accept merges a sub-agent chat\'s pull request; a task merges through its Review workflow');
+    const pr = card.prs.find((p) => p.number === number);
+    if (!pr) throw new NotFoundError(`PR #${number} is not linked to this chat`);
+    const gate = acceptRefusal(pr);
+    if (gate) throw new ConflictError(`${gate}: Accept merges only once QA passed`);
+    if (pr.headSha !== sha) throw new ConflictError(`PR #${number}'s head is ${short(pr.headSha)}, not ${short(sha)}: a commit was pushed since you looked. Look at it again`);
+    if (!this.opts.gh) throw new ConflictError('this engine has no GitHub client: merge it on GitHub');
+    const project = this.db.prepare('SELECT ci_job FROM projects WHERE id = ?').get(card.projectId) as { ci_job: string | null } | undefined;
+    // GitHub now, not the last read: QA and CI on the head as it is.
+    const now = await this.ghNow(() => this.opts.read(pr.repo, pr.number));
+    if (now.headSha !== sha) throw new ConflictError(`PR #${number}'s head is now ${short(now.headSha)}: a commit was pushed since you looked. Look at it again`);
+    const fresh = acceptRefusal({ ...pr, ...now, ciFailed: now.ciFailed ?? null, checkedAt: 'now', error: null });
+    if (fresh) throw new ConflictError(`${fresh}: Accept merges only once QA passed`);
+    const gh = await this.opts.gh();
+    const o = { pr: number, sha, repo: pr.repo, ciJob: project?.ci_job ?? null, base: null, as: 'master' };
+    const raw: unknown = await this.ghNow(async () => JSON.parse(await gh(['api', `repos/${pr.repo}/pulls/${number}`])));
+    const why = await this.ghNow(() => refusal(o, raw, gh));
+    if (why) throw new ConflictError(why);
+    const merged = await this.ghNow(async () => JSON.parse(await gh(['api', `repos/${pr.repo}/pulls/${number}/merge`, '-X', 'PUT', '-f', `sha=${sha}`, '-f', 'merge_method=merge'])) as { sha?: string });
+    const text = `PR #${number} merged into ${now.base} (${short(merged.sha ?? null)}): accepted by you`;
+    this.db.transaction(() => {
+      this.kanban.event(cardId, 'pr_merged', { by: 'user', pr: number, sha, merge: merged.sha ?? null });
+    })();
+    await this.read(cardId, pr); // its state is merged now
+    return { merged: text, card: this.kanban.get(cardId) };
+  }
+
+  /** A GitHub call of Accept: its refusal (HTTP 405/409/422) and any failure as a 409 with GitHub's words. */
+  private async ghNow<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      const msg = (e instanceof Error ? e.message : String(e)).trim().split('\n')[0] || 'unknown error';
+      throw new ConflictError(/HTTP (405|409|422)/.test(msg) ? `GitHub refused the merge: ${msg}` : `GitHub can't be read: ${msg}`);
+    }
+  }
+
   /** Set by the engine: where the task's open Review run is, in words, or null. */
   reviewNow: (cardId: string) => string | null = () => null;
 
@@ -341,6 +418,9 @@ export function ghReader(env: () => Promise<NodeJS.ProcessEnv>, gh = 'gh'): GhRe
       mergeable: boolean | null;
       head: { sha: string; ref: string };
       base: { ref: string };
+      additions?: number;
+      deletions?: number;
+      changed_files?: number;
     };
     const state = pr.merged ? 'merged' : pr.state === 'open' ? 'open' : 'closed';
     let ci: CardPr['ci'] = null;
@@ -358,7 +438,10 @@ export function ghReader(env: () => Promise<NodeJS.ProcessEnv>, gh = 'gh'): GhRe
         qaDescription = v.description;
       }
     }
-    return { state, mergeSha: pr.merged ? pr.merge_commit_sha : null, headSha: pr.head.sha, branch: pr.head.ref, base: pr.base.ref, mergeable: pr.mergeable, ci, ciFailed, qa, qaDescription };
+    return {
+      state, mergeSha: pr.merged ? pr.merge_commit_sha : null, headSha: pr.head.sha, branch: pr.head.ref, base: pr.base.ref, mergeable: pr.mergeable, ci, ciFailed, qa, qaDescription,
+      additions: pr.additions ?? null, deletions: pr.deletions ?? null, files: pr.changed_files ?? null,
+    };
   };
 }
 

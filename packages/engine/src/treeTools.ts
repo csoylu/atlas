@@ -5,7 +5,7 @@ import { MAX_DEPTH } from './children.ts';
 import type { ToolSpec } from './providers/types.ts';
 import { specsOf } from './toolSpec.ts';
 
-/** The chat tree's tools (#542): agent_run in any direct chat above the depth limit, message_parent in a child. */
+/** The chat tree's tools (#542, #544): agent_run in any direct chat above the depth limit; message_parent, ask_user, pr_link in a child. */
 export interface TreeToolContext {
   children: Children;
   agentId: string;
@@ -51,9 +51,33 @@ export const TREE_TOOLS = {
     input: z.object({ text: z.string().trim().min(1) }),
     run: ({ text }, ctx) => ctx.children.messageParent(ctx.cardId, text, ctx.toolUseId),
   }),
+  ask_user: tool({
+    description:
+      'In a sub-agent chat only: ask the user a question that needs their decision. It shows on your card in the parent ' +
+      'chat and in their Inbox, with your options as buttons (the one you recommend first) and, if given, the artifact ' +
+      'to look at (its doc_… id). Then end your turn: their answer (an option, or their own words) comes back here as a ' +
+      'new message and wakes you. Questions your parent chat can answer go by message_parent instead.',
+    input: z.object({
+      question: z.string().trim().min(1).describe('the situation and the question, in a few plain sentences'),
+      options: z.array(z.string().trim().min(1).max(80)).min(2).max(4).describe('2 to 4 short answers, recommended first'),
+      artifact: z.string().trim().regex(/^doc_[\w-]+$/).optional().describe('the doc_… id of an artifact to look at (a mockup, a report)'),
+    }),
+    run: ({ question, options, artifact }, ctx) => ctx.children.ask(ctx.cardId, question, options, artifact ?? null, ctx.toolUseId),
+  }),
+  pr_link: tool({
+    description:
+      "In a sub-agent chat only: link your pull request(s) to this chat (after you pushed and opened them in the project's " +
+      'repo). Atlas reads their CI and QA (qa/validated) from GitHub and shows them as the proof on your result card; the ' +
+      'user accepts (merges) from there once QA passed. Link again after a new push. `tests`: one line on the tests you ran.',
+    input: z.object({
+      prs: z.array(z.string().trim().min(1)).min(1).describe('GitHub pull request urls'),
+      tests: z.string().trim().min(1).max(200).optional().describe('e.g. « 22 passed · browserTools.test.ts »'),
+    }),
+    run: ({ prs, tests }, ctx) => ctx.children.linkPrs(ctx.cardId, prs, tests ?? null),
+  }),
 } satisfies Record<string, TreeTool<z.ZodType>>;
 
-/** The tree tools a chat offers: agent_run above the depth limit, message_parent in a child. Tasks: none (phase 1). */
+/** The tree tools a chat offers: agent_run above the depth limit; message_parent, ask_user and pr_link in a child. Tasks: none (phase 1). */
 export function treeToolSpecs(o: { direct: boolean; depth: number; child: boolean }): ToolSpec[] {
   if (!o.direct) return [];
   const all = specsOf(TREE_TOOLS);

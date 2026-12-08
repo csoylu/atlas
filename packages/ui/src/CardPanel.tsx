@@ -577,7 +577,7 @@ export function Activity(props: {
               {isAgent(m) ? (
                 <>
                   {renderTurn(ms, running && last, last)}
-                  {spawned[i]!.length > 0 && <KidList chatId={card.id} ids={spawned[i]!} notes={notes} renderText={(t) => text(t)} onError={props.onError} />}
+                  {spawned[i]!.length > 0 && <KidList chatId={card.id} ids={spawned[i]!} notes={notes} renderText={(t) => text(t)} onError={props.onError} onOpenDoc={props.onOpenRef} />}
                 </>
               ) : (
                 <>

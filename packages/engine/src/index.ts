@@ -290,6 +290,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const prs = new Prs(db, bus, kanban, runner, {
     read: opts.prs?.read ?? ghReader(() => shellEnv.engineEnv()),
     intervalMs: opts.prs?.intervalMs,
+    gh: ghFor,
   });
   // The review is each project's Review workflow (#263): prs.ts reads GitHub, reviewFlow.ts seeds and watches it.
   const reviewFlow = new ReviewFlow(db, bus, kanban, workflows, { gh: ghFor });
@@ -370,6 +371,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     auth,
     projects,
     children,
+    prs,
     reviewFlow,
     triageFlow,
     sandbox,

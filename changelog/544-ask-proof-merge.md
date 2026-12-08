@@ -1,0 +1,1 @@
+## Added · #544 · A sub-agent chat can ask you a question with one-tap options (on its card and in the Inbox), show its pull request with CI, QA and tests on its result, and Accept merges that PR once QA has passed.

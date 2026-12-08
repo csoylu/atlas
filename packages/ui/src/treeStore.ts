@@ -1,9 +1,9 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { ChildChat, ChildChatState } from '@atlas/shared';
 
-/** A `chat.tree` event (#542): a child started, wrote up, or finished. */
+/** A `chat.tree` event (#542): a child started, wrote up, finished, or asked Master (#544). */
 export interface TreeEvent {
-  kind: 'spawned' | 'message' | 'finished';
+  kind: 'spawned' | 'message' | 'finished' | 'asked';
   parentId: string;
   chatId: string;
   state: ChildChatState;

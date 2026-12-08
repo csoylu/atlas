@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type { Card, ChildChat, ChildChatState, ContentBlock, Run } from '@atlas/shared';
+import type { Card, ChildChat, ChildChatState, ContentBlock, Notification, Run } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError, chatTitle, type Kanban } from './kanban.ts';
 import { assertActive, filesRoot, projectRow, workspaceOf } from './projects.ts';
 import type { Runner } from './runner.ts';
+import { insertNotification } from './notifications.ts';
+import { lastAsk, openAsk } from './asks.ts';
 
 /**
  * The chat tree (#542, Atlas v2 phase 1, design §19). A direct chat starts sub-agents with agent_run: each is a child chat
@@ -38,6 +40,9 @@ interface LinkRow {
   workspace_error: string | null;
   created_at: string;
 }
+/** What ask_user answers (and a replay of it after a kill). */
+export const ASKED = 'asked the user: your question is in their Inbox and on your card in the parent chat. End your turn now; their answer comes here as a new message and wakes you';
+
 interface WakeRow {
   id: number;
   chat_id: string;
@@ -144,6 +149,7 @@ export class Children {
   answered(toolUseId: string): string | null {
     const child = this.db.prepare('SELECT chat_id FROM chat_children WHERE tool_use_id = ?').pluck().get(toolUseId) as string | undefined;
     if (child) return this.spawnedText(child) + '.';
+    if (this.db.prepare('SELECT 1 FROM chat_asks WHERE tool_use_id = ?').get(toolUseId)) return ASKED;
     const wake = this.db.prepare("SELECT chat_id, from_chat, reason FROM chat_wakes WHERE tool_use_id = ? AND reason IN ('prompt', 'message')").get(toolUseId) as { chat_id: string; from_chat: string; reason: string } | undefined;
     if (!wake) return null;
     return wake.reason === 'prompt' ? this.sentText(wake.chat_id) : this.notedText(wake.chat_id);
@@ -197,10 +203,65 @@ export class Children {
     return this.notedText(parent.id);
   }
 
-  /** Master wrote in a child chat: it wakes as any chat, through the queue (the project's limit holds for it too). */
+  /**
+   * ask_user (#544): a sub-agent chat asks Master. The question, its options (recommended first) and an artifact to look
+   * at, with its Inbox row, in one transaction. The chat « waits for you » once its turn ends (no result goes up while it
+   * does); Master's next message in it is the answer (userWrote), which wakes it.
+   */
+  ask(chatId: string, question: string, options: string[], docId: string | null, toolUseId: string | null = null): string {
+    const link = childLink(this.db, chatId);
+    if (!link) throw new InvalidError('ask_user works only in a sub-agent chat (one started by agent_run): here, just ask in your reply');
+    const child = this.kanban.get(chatId);
+    if (child.status === 'archived') throw new ConflictError('this chat is archived: nobody reads it');
+    if (openAsk(this.db, chatId)) throw new ConflictError('you already asked the user and the question is still open: end your turn, the answer comes here as a new message');
+    const opts = [...new Set(options.map((o) => o.trim()).filter(Boolean))];
+    if (opts.length < 2) throw new InvalidError('options: at least two distinct answers, the one you recommend first');
+    if (docId && !this.db.prepare('SELECT 1 FROM documents WHERE id = ?').get(docId)) throw new InvalidError(`artifact ${docId} does not exist (give the doc_… id artifact_create returned)`);
+    const now = new Date().toISOString();
+    let note!: Notification;
+    this.db.transaction(() => {
+      assertActive(this.db, child.projectId, 'it asks nothing');
+      this.db
+        .prepare('INSERT INTO chat_asks (chat_id, question, options, doc_id, tool_use_id, at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(chatId, question, JSON.stringify(opts), docId, toolUseId, now);
+      // Its Inbox row (unread mark, the desktop notification): the item itself is the live question (notifications.ts).
+      note = insertNotification(this.db, { kind: 'card.blocked', title: child.title, body: question, cardId: chatId }, new Date());
+    })();
+    this.bus.emit({ type: 'notification.created', notification: note });
+    this.bus.emit({ type: 'inbox.changed' });
+    this.kanban.emit(chatId);
+    this.told('asked', link.parent_id, chatId, 'asking');
+    return ASKED;
+  }
+
+  /**
+   * Master wrote in a child chat: it wakes as any chat, through the queue (the project's limit holds for it too). An open
+   * question is answered by that message (#544), in the same transaction.
+   */
   userWrote(chatId: string): void {
-    this.db.prepare('INSERT INTO chat_wakes (chat_id, reason, at) VALUES (?, ?, ?)').run(chatId, 'user', new Date().toISOString());
+    const ask = openAsk(this.db, chatId);
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db.prepare('INSERT INTO chat_wakes (chat_id, reason, at) VALUES (?, ?, ?)').run(chatId, 'user', now);
+      if (ask) {
+        const said = this.kanban.messages(chatId).filter((m) => m.role === 'user' && m.author === 'user').at(-1);
+        const text = said?.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n').trim() || '(an attachment)';
+        this.db.prepare('UPDATE chat_asks SET answer = ?, answered_at = ? WHERE id = ?').run(text, now, ask.id);
+        this.db.prepare("UPDATE notifications SET read_at = COALESCE(read_at, ?) WHERE kind = 'card.blocked' AND card_id = ? AND read_at IS NULL").run(now, chatId);
+      }
+    })();
+    if (ask) {
+      this.bus.emit({ type: 'inbox.changed' });
+      const link = childLink(this.db, chatId);
+      if (link) this.told('asked', link.parent_id, chatId, 'waiting');
+    }
     this.soon();
+  }
+
+  /** pr_link (#544): the chat's PRs, the proof on its result card (Kanban.linkChatPrs). */
+  linkPrs(chatId: string, urls: string[], tests: string | null): string {
+    const card = this.kanban.linkChatPrs(chatId, urls, tests);
+    return `linked ${card.prs.map((p) => `PR #${p.number}`).join(', ')}: Atlas reads CI and QA from GitHub; the user accepts (merges) from your result card once QA passed. Put the link in your result too.`;
   }
 
   isChild(chatId: string): boolean {
@@ -219,6 +280,13 @@ export class Children {
     const parent = this.db.prepare("SELECT id FROM cards WHERE id = ? AND status != 'archived'").get(link.parent_id);
     if (!parent) return;
     if (this.db.prepare('SELECT 1 FROM chat_wakes WHERE run_id = ?').get(run.id)) return;
+    // It asked Master (#544) and ended its turn: no result yet, it waits for the answer (a failure still goes up).
+    if (run.status === 'done' && !run.limit && openAsk(this.db, run.cardId)) {
+      setImmediate(() => {
+        if (this.db.open) this.told('asked', link.parent_id, run.cardId, 'asking');
+      });
+      return;
+    }
     const child = this.kanban.get(run.cardId);
     const text =
       run.status === 'failed'
@@ -394,8 +462,12 @@ export class Children {
       const open = !!this.db.prepare('SELECT 1 FROM chat_wakes WHERE chat_id = ? AND woken_at IS NULL').get(l.chat_id);
       let state: ChildChatState;
       let reason: string | null = null;
+      const asking = !!openAsk(this.db, l.chat_id);
       if (last?.status === 'running') state = 'working';
-      else if (l.workspace_state === 'failed') {
+      else if (asking && !open) {
+        state = 'asking';
+        reason = 'waits for your answer';
+      } else if (l.workspace_state === 'failed') {
         state = 'failed';
         reason = `its workspace could not be made: ${l.workspace_error ?? 'unknown error'}`;
       } else if (open || last?.status === 'interrupted' || !last) {
@@ -418,6 +490,8 @@ export class Children {
         branch: l.branch,
         createdAt: l.created_at,
         children: this.db.prepare('SELECT COUNT(*) FROM chat_children WHERE parent_id = ?').pluck().get(l.chat_id) as number,
+        ask: lastAsk(this.db, l.chat_id),
+        prs: card.prs,
       };
     });
   }
@@ -454,7 +528,7 @@ export class Children {
     return m;
   }
 
-  private told(kind: 'spawned' | 'message' | 'finished', parentId: string, chatId: string, state?: ChildChatState): void {
+  private told(kind: 'spawned' | 'message' | 'finished' | 'asked', parentId: string, chatId: string, state?: ChildChatState): void {
     const s = state ?? this.list(parentId).find((c) => c.chatId === chatId)?.state ?? 'waiting';
     this.bus.emit({ type: 'chat.tree', kind, parentId, chatId, state: s });
   }

@@ -23,6 +23,7 @@ import {
   kindOf,
   lineOf,
   groupsOf,
+  needBlock,
   parseTab,
   refOf,
   rowTime,
@@ -131,9 +132,11 @@ export function Inbox(props: {
         if (!replyRef.current) return;
         replyRef.current.focus();
       } else {
-        const b = item?.need?.card.block;
-        if (!b || item.need!.failed || !b.options[k.index]) return;
-        void answer(item.need!.card.id, b.options[k.index]!);
+        const b = item?.need ? needBlock(item.need) : null;
+        if (!b || !item?.need || item.need.failed || !b.options[k.index]) return;
+        // « Changes… »: an option that ends with « … » asks for Master's own words (#544), so it opens the reply.
+        if (b.options[k.index]!.endsWith('…')) replyRef.current?.focus();
+        else void answer(item.need.card.id, b.options[k.index]!);
       }
       e.preventDefault();
     };
@@ -287,10 +290,16 @@ function Detail(props: {
           {titleOf(item)}
         </h1>
         <div className="head-actions">
-          {cardId && (
-            <button type="button" className="btn" onClick={() => props.onOpenCard(cardId)}>
-              Open task
-            </button>
+          {cardId && item.need?.ask ? (
+            <a className="btn" href={`#/chat/${cardId}`}>
+              Open the chat
+            </a>
+          ) : (
+            cardId && (
+              <button type="button" className="btn" onClick={() => props.onOpenCard(cardId)}>
+                Open task
+              </button>
+            )
           )}
           {item.update && (
             <button type="button" className="btn" onClick={() => props.onArchive(item.update!)}>
@@ -361,7 +370,7 @@ function NeedBody(props: Parameters<typeof Detail>[0] & { need: InboxNeed }) {
     </form>
   );
 
-  if (card.status === 'review')
+  if (card.status === 'review' && !need.ask)
     return (
       <>
         <div className="ibx-q review">
@@ -390,7 +399,7 @@ function NeedBody(props: Parameters<typeof Detail>[0] & { need: InboxNeed }) {
       </>
     );
 
-  const b = card.block ?? { kind: 'needs_input' as const, reason: 'Blocked, with no reason given.', options: [] as string[] };
+  const b = needBlock(need) ?? { kind: 'needs_input' as const, reason: 'Blocked, with no reason given.', options: [] as string[] };
   if (need.failed)
     return (
       <>
@@ -420,7 +429,7 @@ function NeedBody(props: Parameters<typeof Detail>[0] & { need: InboxNeed }) {
         {b.options.length > 0 && (
           <div className="ibx-opts">
             {b.options.map((o, i) => (
-              <button key={o} type="button" className={'btn ibx-opt' + (i === 0 ? ' primary' : '')} title={i === 0 ? 'Recommended' : undefined} disabled={busy} onClick={() => void send(o)}>
+              <button key={o} type="button" className={'btn ibx-opt' + (i === 0 ? ' primary' : '')} title={i === 0 ? 'Recommended' : undefined} disabled={busy} onClick={() => (o.endsWith('…') ? props.replyRef.current?.focus() : void send(o))}>
                 {i < 4 && <span className="ibx-optn">{i + 1} ·</span>}
                 <span className="ibx-optt">{o}</span>
               </button>
@@ -429,7 +438,7 @@ function NeedBody(props: Parameters<typeof Detail>[0] & { need: InboxNeed }) {
         )}
         {reply(b.options.length ? 'Or reply in your own words…' : `Reply to ${agent}…`)}
       </div>
-      <p className="ibx-note">Answering unblocks the task and {agent} carries on. The item leaves the inbox by itself.</p>
+      <p className="ibx-note">{need.ask ? 'Your answer goes to the sub-agent chat and it carries on.' : `Answering unblocks the task and ${agent} carries on.`} The item leaves the inbox by itself.</p>
     </>
   );
 }
@@ -520,6 +529,7 @@ const BLOCK_LABEL: Record<string, string> = { needs_input: 'Needs your input', d
 function verbOf(item: InboxItem): string {
   if (item.need) {
     const { card, failed } = item.need;
+    if (item.need.ask) return 'asks';
     if (card.status === 'review') return 'asks for your review';
     if (failed) return 'could not finish';
     if (card.block?.reason.startsWith('Stopped by you')) return 'was stopped';
@@ -530,6 +540,7 @@ function verbOf(item: InboxItem): string {
 
 function metaOf(item: InboxItem): string {
   if (item.need) {
+    if (item.need.ask) return 'waits for you';
     if (item.need.card.status === 'review') return 'sent for review';
     if (item.need.failed) return 'failed';
     return 'blocked';

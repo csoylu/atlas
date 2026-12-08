@@ -69,3 +69,28 @@ export function readAgo(pr: CardPr, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - at.getTime()) / 1000));
   return s < 60 ? `read ${s} s ago` : s < 3600 ? `read ${Math.round(s / 60)} min ago` : `read ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`;
 }
+
+/**
+ * A sub-agent chat's PR on its result card (#544, paris's #541 mockup): « PR #195 · ✓ CI · ✓ QA », CI and QA both said,
+ * in the tone of the worst; merged, closed or unreadable alone.
+ */
+export function proofPill(pr: CardPr): { text: string; tone: PillTone } {
+  const t = (s: string, tone: PillTone) => ({ text: `PR #${pr.number} · ${s}`, tone });
+  if (pr.state === 'merged') return t('merged', 'ok');
+  if (pr.state === 'closed') return t('closed unmerged', 'bad');
+  if (pr.error) return t("can't read GitHub", 'warn');
+  if (!pr.checkedAt) return t('reading…', 'wait');
+  const ci = pr.ci === 'success' ? '✓ CI' : pr.ci === 'failure' ? '✗ CI' : '○ CI running';
+  const qa = pr.qa === 'success' ? '✓ QA' : pr.qa === 'failure' ? '✗ QA' : '○ QA';
+  const bad = pr.ci === 'failure' || pr.qa === 'failure' || pr.mergeable === false;
+  const ok = pr.ci === 'success' && pr.qa === 'success' && pr.mergeable !== false;
+  return t([ci, ...(pr.mergeable === false ? ['✗ conflicts'] : []), qa].join(' · '), bad ? 'bad' : ok ? 'ok' : 'wait');
+}
+
+/** « +94 −9 · 5 files » (what GitHub said; empty before the first read). */
+export function prSize(pr: CardPr): string {
+  const bits: string[] = [];
+  if (pr.additions !== null && pr.deletions !== null) bits.push(`+${pr.additions} −${pr.deletions}`);
+  if (pr.files !== null) bits.push(pr.files === 1 ? '1 file' : `${pr.files} files`);
+  return bits.join(' · ');
+}

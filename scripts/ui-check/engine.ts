@@ -229,6 +229,28 @@ for (const [title, status, body, assignee] of tasks) await call('POST', '/cards'
   k.appendMessage(parent.id, 'user', 'system', text(`${label(w)} writes (answer with agent_run, chat: "${w.card.id}"):\n\nThe store suite is green; now the 50-kill run on the kanban and the scheduler.`));
   k.appendMessage(parent.id, 'user', 'system', text(`${label(made[1]!)} finished its turn. Its result:\n\n${made[1]!.reply}`));
   k.appendMessage(parent.id, 'user', 'system', text(`${label(made[2]!)} failed: the model returned 529 (overloaded) three times. Continue it with agent_run (chat: "${made[2]!.card.id}"), or start another.`));
+
+  // #544: the done child linked its PR (CI green, QA validated: Accept is live) with its tests; a sixth child asked
+  // Master with ask_user (« waits for you »: the question, its artifact, the options) and is in Inbox → Needs you.
+  db.prepare(
+    `INSERT INTO card_prs (card_id, repo, number, url, linked_at, branch, base, head_sha, state, mergeable, ci, qa, qa_description, checked_at, additions, deletions, changed_files, tests)
+     VALUES (?, 'csoylu/atlas', 195, 'https://github.com/csoylu/atlas/pull/195', ?, 'fix/539-browser-pane', 'main', ?, 'open', 1, 'success', 'success', 'zurich: validated', ?, 94, 9, 5, '22 passed · browserTools.test.ts')`,
+  ).run(made[1]!.card.id, at(5), 'a'.repeat(40), at(1));
+  const asker = k.insertChildChat('atlas', 'atlas', null, 'atlas');
+  k.renameChat(asker.id, 'Mockup: release notes page');
+  link.run(asker.id, parent.id, 1, 'tu_tree_ask', at(3));
+  k.appendMessage(parent.id, 'assistant', 'atlas', [use('tu_tree_ask', 'agent_run', { prompt: 'Mockup: release notes page. Draw it and ask Master.' })]);
+  k.appendMessage(parent.id, 'user', 'tool', [result('tu_tree_ask', `started sub-agent chat ${asker.id} ("Mockup: release notes page", depth 1). Its result comes back here as a note and wakes you: end your turn now unless you have other work.`)]);
+  k.appendMessage(asker.id, 'user', 'atlas', text('Mockup: release notes page. Draw it and ask Master.'));
+  run.run('r_tree_ask', asker.id, 'atlas', 'done', null, at(3), at(2));
+  const mock = engine.documents.create('atlas', { kind: 'html', title: 'Release notes page', content: '<!doctype html><title>Release notes</title><body><h1>Release notes</h1></body>' }, 'atlas');
+  db.prepare("INSERT INTO chat_asks (chat_id, question, options, doc_id, tool_use_id, at) VALUES (?, ?, ?, ?, 'tu_ask_fixture', ?)").run(
+    asker.id,
+    'The mockup is ready: one page per release, newest first, each entry with its task link. Build it as shown?',
+    JSON.stringify(['OK, build it', 'Changes…']),
+    mock.id,
+    at(2),
+  );
 }
 
 // Documents of every kind (the Library lists, the panel opens them).

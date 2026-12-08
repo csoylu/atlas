@@ -25,3 +25,5 @@ export function gateOf(o: Partial<ValidateOptions>): { repo: string; ciJob: stri
 export function ghBinary(): string;
 export function ghClient(o?: { bin?: string; env?: NodeJS.ProcessEnv }): (args: string[]) => Promise<string>;
 export function validate(o: ValidateOptions, gh?: Gh): Promise<string[]>;
+/** Why the PR (GitHub's pulls/N JSON) may not be validated as OK at `sha`, or null (#544: Accept's gate too). */
+export function refusal(o: Pick<ValidateOptions, 'pr' | 'repo' | 'ciJob' | 'base' | 'as'> & { sha: string }, pr: unknown, gh: Gh): Promise<string | null>;
