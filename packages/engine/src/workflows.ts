@@ -1331,7 +1331,10 @@ export class Workflows {
       ? `${on.how}${on_}`
       : trigger === 'manual'
         ? `run by hand${on_}`
-        : trigger === 'task' || trigger === 'pr'
+        : trigger === 'task' && subject && this.cardOrNull(subject.cardId)?.board === 'direct'
+          ? // #561: a chat's event is said as one (« chat « Fix login » asks for review »), never a « task event ».
+            `${this.subjectText(subject)} ${on.event?.name === 'review_requested' ? 'asks for review' : `event « ${on.event?.name ?? '?'} »`}${change}`
+          : trigger === 'task' || trigger === 'pr'
           ? `${trigger === 'task' ? 'task' : 'PR'} event « ${on.event?.name ?? '?'} »${on_}${change}`
           : trigger === 'webhook'
             ? 'a webhook call'
@@ -2557,7 +2560,7 @@ export class Workflows {
   }
 
   /** Every merge step waiting for Master's Accept (#549): Inbox → Needs you. */
-  acceptWaits(): { cardId: string; number: number; runId: string; workflowId: string; runNumber: number; since: string; review: string | null }[] {
+  acceptWaits(): { cardId: string; number: number; runId: string; workflowId: string; runNumber: number; since: string; review: string | null; reviewChat: { id: string; title: string } | null }[] {
     const rows = this.db
       .prepare(
         `SELECT s.*, r.subject_card AS card, r.workflow_id AS wf, r.number AS run_number FROM workflow_run_steps s JOIN workflow_runs r ON r.id = s.run_id
@@ -2567,8 +2570,11 @@ export class Workflows {
     return rows.map((x) => {
       const number = (JSON.parse(x.data!) as MergeData).number;
       // « @zurich on PR #195: … » → « @zurich: … »: the item shows the PR already.
-      const review = this.steps(x.run_id).filter((s) => s.kind === 'agent' && s.exit === 'approved').at(-1)?.summary?.replace(` on PR #${number}: `, ': ') ?? null;
-      return { cardId: x.card, number, runId: x.run_id, workflowId: x.wf, runNumber: x.run_number, since: x.started_at, review };
+      const approved = this.steps(x.run_id).filter((s) => s.kind === 'agent' && s.exit === 'approved').at(-1);
+      const review = approved?.summary?.replace(` on PR #${number}: `, ': ') ?? null;
+      // #561: the review's own chat (« Review · PR N », under the asking one), linked from the item.
+      const reviewChat = approved?.card_id && approved.card_id !== x.card ? ((this.db.prepare("SELECT id, title FROM cards WHERE id = ? AND board = 'direct'").get(approved.card_id) as { id: string; title: string } | undefined) ?? null) : null;
+      return { cardId: x.card, number, runId: x.run_id, workflowId: x.wf, runNumber: x.run_number, since: x.started_at, review, reviewChat };
     });
   }
 
@@ -2774,6 +2780,8 @@ export class Workflows {
     if (run.trigger === 'time') return 'by its time trigger';
     if (run.trigger === 'manual') return run.subject_card ? `by hand on ${this.subjectText({ cardId: run.subject_card, prUrl: run.subject_pr })}` : 'by hand, on no task';
     if (run.trigger === 'webhook') return 'by a webhook call';
+    if (run.trigger === 'task' && run.subject_card && this.cardOrNull(run.subject_card)?.board === 'direct')
+      return run.event === 'review_requested' ? `when ${this.subjectText({ cardId: run.subject_card, prUrl: null })} asked for review` : `by an event « ${run.event} » of ${this.subjectText({ cardId: run.subject_card, prUrl: null })}`;
     return `by the ${run.trigger === 'pr' ? 'PR' : 'task'} event « ${run.event} »`;
   }
 

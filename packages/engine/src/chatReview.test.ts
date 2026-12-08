@@ -132,7 +132,7 @@ describe("a sub-agent chat's PR goes through the Review workflow (#549)", () => 
     expect(step.waitsFor).toBe('accept');
     expect(lastRun(e, kid)!.state).toBe('waiting');
     expect(e.workflows.runs(lastRun(e, kid)!.workflowId)[0]).toMatchObject({ state: 'waiting', waitsFor: 'accept' }); // the runs list says it too
-    expect(lastRun(e, kid)!.steps![0]!.summary).toMatch(/ on chat « .+ »/); // a chat by its title, not its id
+    expect(lastRun(e, kid)!.steps![0]!.summary).toMatch(/^chat « .+ » asks for review$/); // a chat by its title, not its id; no « task event » (#561)
     expect(gh.merges()).toHaveLength(0);
     await e.prs.poll(); // qa/validated read
     const need = (await s.inbox()).needsYou.find((n) => n.accept);

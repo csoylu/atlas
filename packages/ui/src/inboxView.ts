@@ -1,9 +1,13 @@
-import { cardRef, type Inbox, type InboxNeed, type Notification } from '@atlas/shared';
+import { cardRef, type Inbox, type InboxNeed, type Notification, type WorkflowNeed } from '@atlas/shared';
 import type { IconStatus } from './StatusIcon.tsx';
 
 /** The Inbox (design §16): pure rules, tested in inboxView.test.ts; Inbox.tsx draws them. */
 export type InboxTab = 'all' | 'needs';
-export type InboxItem = { key: string; need: InboxNeed; update?: undefined } | { key: string; update: Notification; need?: undefined };
+/** #561: `wf` is a workflow's item in « Needs you » (an approval, a command step to approve, a failed run), with no task. */
+export type InboxItem =
+  | { key: string; need: InboxNeed; update?: undefined; wf?: undefined }
+  | { key: string; update: Notification; need?: undefined; wf?: undefined }
+  | { key: string; wf: WorkflowNeed; need?: undefined; update?: undefined };
 
 /** Keys in the URL (#/inbox/<key>): a card id for « Needs you », n<id> for an update. */
 /** A need's key: its card, or its card and PR for a PR waiting for Accept (#549: a task can need both). */
@@ -25,9 +29,11 @@ export function taskEntry(inbox: Inbox, cardId: string): { key: string; tab: Inb
   return update ? { key: updateKey(update), tab: 'all' } : null;
 }
 
-/** In list order: « Needs you » first, then the updates (none on the Needs you tab). */
+/** In list order: « Needs you » first (chats' and workflows' items, newest first), then the updates (none on the Needs you tab). */
 export function itemsOf(inbox: Inbox, tab: InboxTab): InboxItem[] {
-  const needs = inbox.needsYou.map((need) => ({ key: needKey(need), need }));
+  const needs: InboxItem[] = [...inbox.needsYou.map((need) => ({ key: needKey(need), need })), ...(inbox.workflowNeeds ?? []).map((wf) => ({ key: wf.key, wf }))].sort((a, b) =>
+    timeOf(b).localeCompare(timeOf(a)),
+  );
   return tab === 'needs' ? needs : [...needs, ...inbox.updates.map((update) => ({ key: updateKey(update), update }))];
 }
 
@@ -82,6 +88,7 @@ export function needBlock(need: InboxNeed): { kind: string; reason: string; opti
 
 /** The word on an item's first line and its status icon. */
 export function kindOf(item: InboxItem): { label: string; icon: IconStatus } {
+  if (item.wf) return item.wf.kind === 'failed' ? { label: 'failed', icon: 'failed' } : { label: 'approval', icon: 'blocked' };
   if (item.need) {
     const { card, failed } = item.need;
     if (item.need.ask) return { label: 'asked', icon: 'blocked' };
@@ -114,6 +121,9 @@ export function kindOf(item: InboxItem): { label: string; icon: IconStatus } {
 
 /** The item's third line: the first line of the question, summary, error or body (markdown marks removed). */
 export function lineOf(item: InboxItem): string {
+  if (item.wf) return `Workflow · ${item.wf.workflowName}`;
+  // #561 mockup: a chat's question and a PR waiting for Accept are the row's title; the chat's title is its line.
+  if (item.need?.ask || item.need?.accept) return item.need.card.title;
   const text = item.need
     ? item.need.ask
       ? item.need.ask.question
@@ -127,14 +137,25 @@ export function lineOf(item: InboxItem): string {
   return first.replace(/^#+\s*/, '').replace(/[*_`]/g, '');
 }
 
-export const titleOf = (item: InboxItem) => (item.need ? item.need.card.title : item.update.title);
-export const timeOf = (item: InboxItem) => (item.need ? item.need.since : item.update.at);
-export const unreadOf = (item: InboxItem) => (item.need ? item.need.unread : !item.update.readAt);
+export const titleOf = (item: InboxItem) =>
+  item.wf
+    ? item.wf.title
+    : item.need?.ask
+      ? firstLine(item.need.ask.question)
+      : item.need?.accept
+        ? `PR ${item.need.accept.pr.number} waits for your Accept`
+        : item.need
+          ? item.need.card.title
+          : item.update.title;
+const firstLine = (t: string) => (t.split('\n').map((l) => l.trim()).find((l) => l && !/^[-|:#\s]+$/.test(l)) ?? '').replace(/^#+\s*/, '').replace(/[*_`]/g, '');
+export const timeOf = (item: InboxItem) => (item.wf ? item.wf.since : item.need ? item.need.since : item.update.at);
+export const unreadOf = (item: InboxItem) => (item.wf ? item.wf.unread : item.need ? item.need.unread : !item.update.readAt);
 /** The notification row opening this item marks read, if it is unread. */
 export const toRead = (item: InboxItem): number | null =>
-  item.need ? (item.need.unread ? item.need.notificationId : null) : item.update.readAt ? null : item.update.id;
+  item.wf ? (item.wf.unread ? item.wf.notificationId : null) : item.need ? (item.need.unread ? item.need.notificationId : null) : item.update.readAt ? null : item.update.id;
 /** « #12 » for the card the item is about, if it has a number. */
 export const refOf = (item: InboxItem, numbers: Map<string, number | null>): string => {
+  if (item.wf) return '';
   const id = item.need ? item.need.card.id : item.update.cardId;
   if (!id) return '';
   const n = item.need ? item.need.card.number : numbers.get(id);
@@ -177,7 +198,7 @@ export function dayLabel(iso: string, now = Date.now()): string {
  */
 export function groupsOf(items: InboxItem[], now = Date.now()): { label: string; items: InboxItem[] }[] {
   const out: { label: string; items: InboxItem[] }[] = [];
-  const needs = items.filter((i) => i.need);
+  const needs = items.filter((i) => i.need || i.wf);
   if (needs.length) out.push({ label: 'Needs you', items: needs });
   for (const i of items) {
     if (!i.update) continue;

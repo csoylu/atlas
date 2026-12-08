@@ -1645,6 +1645,8 @@ export interface AcceptWait {
   runNumber: number;
   /** The reviewer's verdict (its step's summary), if any. */
   review: string | null;
+  /** #561: the chat the review ran in (« Review · PR N »), if it had its own. */
+  reviewChat?: { id: string; title: string } | null;
   /** The builder's own words: a task's handoff, a chat's last result. */
   summary: string | null;
 }

@@ -1,4 +1,5 @@
-import { cardRef, workflowExits, type Card, WORKFLOW_FAILING_EXITS, type TriggerConfig, type Workflow, type WorkflowEdge, type WorkflowNode, type WorkflowNodeKind, type WorkflowRun, type WorkflowRunStep } from '@atlas/shared';
+import { friendlyModel } from './modelNames.ts';
+import { cardRef, chatModeOf, isModelStep, workflowExits, type Card, WORKFLOW_FAILING_EXITS, type TriggerConfig, type Workflow, type WorkflowEdge, type WorkflowNode, type WorkflowNodeKind, type WorkflowRun, type WorkflowRunStep } from '@atlas/shared';
 
 /**
  * Pure helpers of the Workflows page and canvas (#171, mockup /api/files/paris/pages/workflows-165.html): titles and
@@ -6,7 +7,32 @@ import { cardRef, workflowExits, type Card, WORKFLOW_FAILING_EXITS, type Trigger
  * the SVG path of an edge, and the trigger form's cron patterns (moved from the Schedules page).
  */
 
-export const KIND_LABEL: Record<WorkflowNodeKind, string> = { trigger: 'Trigger', agent: 'Agent step', approval: 'Approval', condition: 'Condition', action: 'Action', wait: 'Wait' };
+export const KIND_LABEL: Record<WorkflowNodeKind, string> = { trigger: 'Trigger', agent: 'Chat step', approval: 'Approval', condition: 'Condition', action: 'Action', wait: 'Wait' };
+/** A step's kind as shown (#561): a step that still names an agent (until task 4) stays « Agent step ». */
+export const kindLabel = (n: WorkflowNode): string => (n.kind === 'agent' && !isModelStep(n.config) ? 'Agent step' : KIND_LABEL[n.kind]);
+
+/**
+ * Model names for the workflow views (#561), by id: filled by useModelNames (ModelNames.tsx) from GET /models, so the
+ * pure helpers here can name a step's model. Unknown (not loaded yet, or deleted): « a deleted model ».
+ */
+const modelNames = new Map<string, string>();
+export function setModelNames(list: { id: string; name: string }[]): void {
+  modelNames.clear();
+  for (const m of list) modelNames.set(m.id, m.name);
+}
+export const modelName = (id: string): string => modelNames.get(id) ?? (modelNames.size ? 'a deleted model' : id);
+
+/** How a model step's chat lives (#561), as its list row and node say it. */
+export function chatModeText(c: { newTaskEachRun?: boolean; inThread?: boolean }, threadTrigger: boolean): string {
+  const m = chatModeOf(c);
+  if (m === 'thread') return c.newTaskEachRun || !threadTrigger ? 'a new chat under the asking one' : 'in the asking chat';
+  return m === 'new' ? 'a new chat each run' : 'one chat keeps its history';
+}
+
+/** « Merge after your Accept », « Merge by itself », « Merge: not picked » (#561). */
+export function mergeText(when: 'self' | 'accept' | null): string {
+  return when === 'accept' ? 'Merge after your Accept' : when === 'self' ? 'Merge by itself' : 'Merge: not picked';
+}
 /** Width of a node on the canvas (px at 100 %), as in the mockup. */
 export const NODE_W = 176;
 
@@ -103,6 +129,8 @@ const EVENT_WORDS: Record<string, string> = {
 /** « When a task is done », « When a PR is merged » (#258; the editor for these comes in 2/6). */
 export function eventText(t: Extract<TriggerConfig, { kind: 'task' | 'pr' }>): string {
   if (t.kind === 'pr' && t.event === 'ci_finished' && t.result) return `When CI turns ${t.result === 'failure' ? 'red' : 'green'} on a PR`;
+  // #561: a chat asks for review (pr_link); it still fires for tasks until task 4.
+  if (t.kind === 'task' && t.event === 'review_requested') return 'When a chat asks for review';
   return `When a ${t.kind === 'task' ? 'task' : 'PR'} ${EVENT_WORDS[t.event] ?? t.event}`;
 }
 
@@ -156,7 +184,7 @@ export function nodeTitle(n: WorkflowNode, nodes: WorkflowNode[] = []): string {
     case 'trigger':
       return describeTrigger(n.config);
     case 'agent':
-      return n.config.title || firstLine(n.config.prompt).slice(0, 80) || 'New agent step';
+      return n.config.title || firstLine(n.config.prompt).slice(0, 80) || (isModelStep(n.config) ? 'New chat step' : 'New agent step');
     case 'approval':
       return n.config.title || firstLine(n.config.question).slice(0, 80) || 'Approval';
     case 'condition':
@@ -174,7 +202,7 @@ const OP_TEXT = { is: 'is', isNot: 'is not', contains: 'contains', notContains: 
 function actionText(c: Extract<WorkflowNode, { kind: 'action' }>['config']): string {
   if (c.do === 'setStatus') return `Task → ${c.status}`;
   if (c.do === 'setAssignee') return c.assignee ? `Assign to @${c.assignee}` : 'Unassign the task';
-  if (c.do === 'mergePr') return 'qa/validated on the head, then merge';
+  if (c.do === 'mergePr') return c.when === null ? 'How: not picked' : c.when === 'accept' ? 'After your Accept' : 'By itself';
   if (c.do === 'command') return firstLine(c.command).slice(0, 80) || 'Run a command';
   return firstLine(c.text).slice(0, 80) || 'Notify Master';
 }
@@ -198,6 +226,12 @@ export function nodeMeta(n: WorkflowNode, nodes: WorkflowNode[] = []): string {
             ? ['Webhook', ...(n.config.filters.length ? n.config.filters.map((f) => `${f.field} ${OP_TEXT[f.op]} ${f.value}`.trim()) : ['any call'])].join(' · ')
             : 'Run now, from here or a chat';
     case 'agent':
+      if (isModelStep(n.config)) {
+        if (!n.config.modelId) return 'Model: not picked';
+        const t = nodes.find((x) => x.kind === 'trigger');
+        const thread = t?.kind === 'trigger' && (t.config.kind === 'task' || t.config.kind === 'pr');
+        return `${friendlyModel(modelName(n.config.modelId))} · ${chatModeText(n.config, thread)}`;
+      }
       return [n.config.agentId ? `@${n.config.agentId}` : 'No agent', n.config.inThread ? 'in the task thread' : n.config.newTaskEachRun ? 'new task' : 'one task', n.config.inThread && n.config.verdict && 'verdict']
         .filter(Boolean)
         .join(' · ');
@@ -207,6 +241,7 @@ export function nodeMeta(n: WorkflowNode, nodes: WorkflowNode[] = []): string {
       return n.config.title ? conditionText(n.config, nodes) : n.config.test === 'ranFewer' ? 'Counts the rounds' : n.config.test === 'fields' ? 'Tests the run’s fields' : 'Reads the previous summary';
     case 'action':
       if (n.config.do === 'command') return `Clean checkout · at most ${n.config.limitMin} min`;
+      if (n.config.do === 'mergePr') return actionText(n.config);
       return n.config.title ? actionText(n.config) : 'Atlas does it, no model';
     case 'wait':
       return `At most ${n.config.limitMin % 60 === 0 ? `${n.config.limitMin / 60} h` : `${n.config.limitMin} min`}`;
@@ -463,7 +498,8 @@ export function wire(g: Pick<Workflow, 'nodes' | 'edges'>, from: string, exit: s
 /** « #12 » for a task id, from the cards the UI has (the id itself when unknown). */
 export function refOf(id: string, cards: Card[]): string {
   const c = cards.find((x) => x.id === id);
-  return c ? cardRef(c) : "its task";
+  // A chat (#561) is named by its title, a task by its number.
+  return c ? (c.board === 'direct' ? c.title : cardRef(c)) : 'its chat';
 }
 
 /* ── The list page (#234, mockup /api/files/paris/pages/workflows-234.html) ── */
@@ -506,7 +542,8 @@ export interface Template {
   build(agents: string[]): { name: string; nodes: WorkflowNode[]; edges: WorkflowEdge[] };
 }
 
-const tplAgent = (id: string, x: number, title: string, agentId: string | null, prompt: string): WorkflowNode => ({ id, kind: 'agent', x, y: 80, config: { title, agentId, prompt, newTaskEachRun: true } });
+/** A chat step (#561): it picks a model, not an agent; none yet (Master picks it on the canvas before turning it on). */
+const tplAgent = (id: string, x: number, title: string, _agentId: string | null, prompt: string): WorkflowNode => ({ id, kind: 'agent', x, y: 80, config: { title, agentId: null, modelId: null, prompt, newTaskEachRun: true } });
 const tplTime = (cron: string): WorkflowNode => ({ id: 'trigger', kind: 'trigger', x: 40, y: 80, config: { kind: 'time', repeat: 'cron', cron, at: null, timezone: BROWSER_TZ } });
 
 /** The empty page's three examples (#234). Time ones are created off: Master reads them on the canvas, then turns them on. */
@@ -514,29 +551,29 @@ export const TEMPLATES: Template[] = [
   {
     key: 'morning',
     name: 'Morning report',
-    description: 'An agent writes a short report of what happened since yesterday.',
+    description: 'A chat writes a short report of what happened since yesterday.',
     build: ([a = null]) => ({
       name: 'Morning report',
-      nodes: [tplTime('0 9 * * 1-5'), tplAgent('step1', 300, 'Morning report', a, 'Write a short report of what happened since yesterday: tasks finished, tasks blocked, anything that needs me.')],
+      nodes: [tplTime('0 9 * * 1-5'), tplAgent('step1', 300, 'Morning report', a, 'Write a short report of what happened since yesterday: work finished, work stuck, anything that needs me.')],
       edges: [{ from: 'trigger', exit: 'start', to: 'step1' }],
     }),
   },
   {
     key: 'weekly',
     name: 'Weekly check',
-    description: 'An agent checks something every week (dependencies, costs, memory) and opens a task if it finds a problem.',
+    description: 'A chat checks something every week (dependencies, costs, memory) and tells you if it finds a problem.',
     build: ([a = null]) => ({
       name: 'Weekly check',
-      nodes: [tplTime('0 9 * * 1'), tplAgent('step1', 300, 'Weekly check', a, 'Check the project dependencies for updates and security advisories. If something needs work, open a task for it.')],
+      nodes: [tplTime('0 9 * * 1'), tplAgent('step1', 300, 'Weekly check', a, 'Check the project dependencies for updates and security advisories. If something needs work, tell me what and why.')],
       edges: [{ from: 'trigger', exit: 'start', to: 'step1' }],
     }),
   },
   {
     key: 'approve',
-    name: 'Task with your OK',
-    description: 'One agent does the work, you approve it, then a second agent finishes it.',
+    name: 'Work with your OK',
+    description: 'A chat does the work, you approve it in the Inbox, then a second chat finishes it.',
     build: ([a = null, b = a]) => ({
-      name: 'Task with your OK',
+      name: 'Work with your OK',
       nodes: [
         { id: 'trigger', kind: 'trigger', x: 40, y: 80, config: { kind: 'manual' } },
         tplAgent('step1', 300, 'Do the work', a, 'Describe the work here.'),
@@ -639,7 +676,8 @@ export function filterKeys(t: EventTrigger): FilterKey[] {
 /** An event trigger's line on the canvas: its kind and its filters in short (« Pull request event · base main »). */
 export function eventMeta(t: EventTrigger): string {
   const rows = filterRows(t).map((r) => `${FILTER_LABEL[r.key].split(' › ')[1]!.toLowerCase()} ${r.key === 'assignee' ? '@' + r.value : r.value}`);
-  return [t.kind === 'task' ? 'Task event' : 'Pull request event', ...(rows.length ? rows : [t.kind === 'task' ? (t.event === 'review_requested' ? 'the task has a PR' : 'any task') : 'any PR'])].join(' · ');
+  if (t.kind === 'task' && t.event === 'review_requested' && !rows.length) return 'A chat in the project links a PR';
+  return [t.kind === 'task' ? 'Task event' : 'Pull request event', ...(rows.length ? rows : [t.kind === 'task' ? 'any task' : 'any PR'])].join(' · ');
 }
 
 export function filterRows(t: EventTrigger): FilterRow[] {
@@ -750,7 +788,7 @@ export function loopGuardHit(w: Pick<Workflow, 'enabled' | 'lastError'>): boolea
 export type AddKind = Exclude<WorkflowNodeKind, 'trigger'>;
 /** The « Add step » menu: each kind says its exits, so the wiring is known before adding. */
 export const ADD_STEPS: { kind: AddKind; label: string; help: string; isNew?: boolean }[] = [
-  { kind: 'agent', label: 'Agent step', help: 'An agent works, in the task thread (new) or as a new task. Exits: done, not done.' },
+  { kind: 'agent', label: 'Chat step', help: 'A chat on the model you pick works on its prompt: a new chat each run, one chat, or the asking chat. Exits: done, failed.' },
   { kind: 'approval', label: 'Approval', help: 'A question to you, in the Inbox. Exits: approved, rejected.' },
   { kind: 'condition', label: 'Condition', help: 'An exact test on task, PR or payload fields (new), a summary, or rounds. Exits: yes, no.' },
   { kind: 'action', label: 'Action', help: 'Atlas does it, no model: set status or assignee, merge a PR, notify you, run a command. Exits name the outcome: merged / refused, exit 0 / other exit…', isNew: true },
@@ -769,7 +807,8 @@ export function blankStep(kind: AddKind, id: string, at: { x: number; y: number 
   const thread = hasRunTask(g);
   switch (kind) {
     case 'agent':
-      return { ...pos, kind, config: { title: '', agentId: null, prompt: '', newTaskEachRun: !thread, ...(thread ? { inThread: true } : {}) } };
+      // #561: a chat step, its model picked in the panel; on a chat's event it works in the asking chat.
+      return { ...pos, kind, config: { title: '', agentId: null, modelId: null, prompt: '', newTaskEachRun: !thread, ...(thread ? { inThread: true } : {}) } };
     case 'approval':
       return { ...pos, kind, config: { title: '', question: '' } };
     case 'condition': {
@@ -840,7 +879,7 @@ const TRIGGER_SHORT: Record<string, string> = { time: 'At set times', task: 'Tas
 export function kindLine(n: WorkflowNode): string {
   if (n.kind === 'action') return n.config.do === 'command' ? `${KIND_LABEL.action} · Command` : KIND_LABEL.action;
   if (n.kind === 'trigger') return `${KIND_LABEL.trigger} · ${TRIGGER_SHORT[n.config.kind]}`;
-  return KIND_LABEL[n.kind];
+  return kindLabel(n);
 }
 
 /**

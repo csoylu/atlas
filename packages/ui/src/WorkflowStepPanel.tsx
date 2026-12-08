@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ACTION_STATUSES,
   CARD_STATUSES,
+  Effort,
+  isModelStep,
+  type Model,
   FIELD_TEST_OPS,
   WAIT_FOR,
   workflowExits,
@@ -49,6 +52,10 @@ import {
 } from './workflowView.ts';
 import { BROWSER_TZ, DAYS, KIND_LABEL, cronOf, exitTarget, exitsOf, freeSpot, newNodeId, nodeMeta, nodeTitle, timeDraftOf, triggerOf, when, wire, withoutNode, type Repeat, type TimeDraft } from './workflowView.ts';
 import { EmptyState } from './Kit.tsx';
+import { friendlyModel } from './modelNames.ts';
+import { effortName } from './Usage.tsx';
+import { useModels } from './useModels.ts';
+import { kindLabel } from './workflowView.ts';
 
 /** The canvas's right panel in Edit mode: the selected step's settings and exits (#171). */
 
@@ -58,12 +65,8 @@ type SetConfig = (c: WorkflowNode['config'], key?: string | null) => void;
 
 const ICON: Record<WorkflowNodeKind, React.ReactNode> = {
   trigger: <path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z" />,
-  agent: (
-    <>
-      <circle cx="8" cy="5.5" r="2.5" />
-      <path d="M3 14c.6-2.8 2.6-4.2 5-4.2s4.4 1.4 5 4.2" />
-    </>
-  ),
+  // #561: a chat step (a step that still names an agent keeps it until task 4).
+  agent: <path d="M2.5 3.5h11v7.5H7l-3 2.5v-2.5H2.5z" />,
   approval: (
     <>
       <circle cx="8" cy="8" r="6" />
@@ -103,7 +106,7 @@ export function StepPanel(props: { n: WorkflowNode; g: Graph; w: Workflow; agent
     <aside className="wf-side" aria-label="Step">
       <div className="sd-head">
         <KindIcon kind={n.kind} />
-        <b>{KIND_LABEL[n.kind]}</b>
+        <b>{kindLabel(n)}</b>
         <span className="sd-sp" />
         <button className="sd-btn" aria-label="Close" onClick={props.onClose}>
           ✕
@@ -111,7 +114,7 @@ export function StepPanel(props: { n: WorkflowNode; g: Graph; w: Workflow; agent
       </div>
       <div className="wf-side-body">
         {n.kind === 'trigger' && <TriggerFields n={n} w={props.w} agents={props.agents} set={set} />}
-        {n.kind === 'agent' && <AgentFields n={n} g={g} w={props.w} agents={props.agents} fields={fields} set={set} />}
+        {n.kind === 'agent' && (isModelStep(n.config) ? <ModelFields n={n} g={g} w={props.w} fields={fields} set={set} onError={props.onError} /> : <AgentFields n={n} g={g} w={props.w} agents={props.agents} fields={fields} set={set} />)}
         {n.kind === 'approval' && <ApprovalFields n={n} fields={fields} set={set} />}
         {n.kind === 'condition' && <ConditionFields n={n} g={g} w={props.w} set={set} onError={props.onError} />}
         {n.kind === 'action' && <ActionFields n={n} g={g} w={props.w} agents={props.agents} fields={fields} set={set} />}
@@ -252,6 +255,100 @@ function FieldPicker({ of, q, setQ, onPick, onClose }: { of: FieldsOf; q: string
       </div>
       {fields.list && <span className="help">Values from the last run.</span>}
     </div>
+  );
+}
+
+/** One choice of a two-way pick, as a box with its line of help (#561 mockup: « Works », « Each run »). */
+function Choice(props: { on: boolean; label: string; help: string; onPick(): void }) {
+  return (
+    <button type="button" role="radio" aria-checked={props.on} className={'wf-choice' + (props.on ? ' on' : '')} onClick={() => !props.on && props.onPick()}>
+      <b>{props.label}</b>
+      <span>{props.help}</span>
+    </button>
+  );
+}
+
+/**
+ * A chat step (#561, Atlas v2): it picks a model (and effort) and keeps its prompt; its chat runs like a chat of #560 in
+ * the workflow's project. On a run about a chat (a chat or PR event) it works in a new chat under the asking one, or in
+ * the asking chat; else each run opens a new chat or continues one chat.
+ */
+function ModelFields({ n, g, w, fields, set, onError }: { n: Extract<WorkflowNode, { kind: 'agent' }>; g: Graph; w: Workflow; fields: FieldsOf; set: SetConfig; onError(e: unknown): void }) {
+  const c = n.config;
+  const models = useModels(onError);
+  const { byId } = useProjects();
+  const threadTrigger = hasRunTask(g);
+  const thread = !!c.inThread;
+  const picked = c.modelId ? models?.find((m) => m.id === c.modelId) : undefined;
+  const where = w.projectId ? (byId(w.projectId)?.name ?? w.projectId) : 'Free chats';
+  const title = c.title || nodeTitle(n, g.nodes);
+  const day = new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
+  return (
+    <>
+      <label className="field">
+        Title
+        <input value={c.title} placeholder={c.prompt.trim().split('\n')[0]?.slice(0, 80) || 'Review the PR'} onChange={(e) => set({ ...c, title: e.target.value }, 'title')} />
+      </label>
+      <label className="field">
+        Model
+        <select aria-label="Model" className={c.modelId && (picked || !models) ? undefined : 'bad'} value={c.modelId ?? ''} onChange={(e) => set({ ...c, modelId: e.target.value || null })}>
+          {!c.modelId && <option value="">Pick a model</option>}
+          {(models ?? []).map((m: Model) => (
+            <option key={m.id} value={m.id}>
+              {friendlyModel(m.name)}
+            </option>
+          ))}
+          {c.modelId && models && !picked && <option value={c.modelId}>A deleted model</option>}
+        </select>
+        {!c.modelId && <span className="help bad">Needed before the workflow can be turned on.</span>}
+        {c.modelId && models && !picked && <span className="help bad">This model was deleted: runs stop here until you pick another.</span>}
+      </label>
+      {c.modelId && (
+        <label className="field">
+          Effort
+          <select aria-label="Effort" value={c.effort ?? ''} onChange={(e) => set({ ...c, effort: e.target.value ? Effort.parse(e.target.value) : null })}>
+            <option value="">Model default</option>
+            {Effort.options.map((x) => (
+              <option key={x} value={x}>
+                {effortName(x)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <PromptField
+        fields={fields}
+        label="Prompt"
+        value={c.prompt}
+        placeholder={thread && c.verdict ? 'How to review here, e.g. « Check it against AGENTS.md. Never approve a change to the prod Terraform. »' : 'What the chat should do, e.g. « Write 3 post ideas, ask Master to pick one, then post it. »'}
+        onChange={(v) => set({ ...c, prompt: v }, 'prompt')}
+      />
+      {threadTrigger ? (
+        <div className="field" role="radiogroup" aria-label="Works">
+          Works
+          <Choice on={thread && !!c.newTaskEachRun} label="In a new chat under the one that asked" help="« Review · PR N », with no earlier context." onPick={() => set({ ...c, inThread: true, newTaskEachRun: true })} />
+          <Choice on={thread && !c.newTaskEachRun} label="In the asking chat" help="With its history and its model." onPick={() => set({ ...c, inThread: true, newTaskEachRun: false })} />
+        </div>
+      ) : (
+        <div className="field" role="radiogroup" aria-label="Each run">
+          Each run
+          <Choice on={!!c.newTaskEachRun} label="Opens a new chat" help={`« ${title} · ${day} », in ${where}. Earlier runs keep their own chats.`} onPick={() => set({ ...c, inThread: undefined, verdict: undefined, newTaskEachRun: true })} />
+          <Choice on={!c.newTaskEachRun} label="Continues one chat" help="The same chat each time: it sees what earlier runs said." onPick={() => set({ ...c, inThread: undefined, verdict: undefined, newTaskEachRun: false })} />
+        </div>
+      )}
+      {thread && (
+        <label className="wf-switch-row">
+          <span className="tkx">
+            <b>Verdict on the PR</b>
+            <span className="help">{c.verdict ? 'The chat gets pr_validate. Exits: approved / changes asked.' : 'On: the chat gets pr_validate, and the exits become approved / changes asked.'}</span>
+          </span>
+          <span className="switch">
+            <input type="checkbox" aria-label="Verdict on the PR" checked={!!c.verdict} onChange={(e) => set({ ...c, verdict: e.target.checked || undefined })} />
+            <span />
+          </span>
+        </label>
+      )}
+    </>
   );
 }
 
@@ -628,7 +725,7 @@ const DOS = ['setStatus', 'setAssignee', 'mergePr', 'notify', 'command'] as cons
 /** The merge step's choice (#549): it holds for every PR this workflow handles, a task's or a chat's. */
 const MERGE_WHEN = [
   ['self', 'By itself', 'Right after the review passes, CI green.'],
-  ['accept', "After Master's Accept", 'Waits in Inbox → Needs you with its proof: Accept merges it, « Send back… » returns it.'],
+  ['accept', 'After your Accept', 'Waits in your Inbox with its proof: Accept merges it, « Send back… » returns it to its chat.'],
 ] as const;
 
 /** An action (#262, mockup « Action »): Atlas does it, no model. « Run a command » needs Master's OK. */
@@ -703,7 +800,7 @@ function ActionFields({ n, g, w, agents, fields, set }: { n: Extract<WorkflowNod
       {c.do === 'mergePr' && (
         <>
           <div className="field">
-            Merge
+            How
             <div className="wf-tks compact" role="radiogroup" aria-label="Merge">
               {MERGE_WHEN.map(([v, label, help]) => (
                 <button key={v} type="button" role="radio" aria-checked={c.when === v} className={'wf-tk' + (c.when === v ? ' on' : '')} onClick={() => c.when !== v && set({ ...c, when: v })}>
@@ -716,6 +813,7 @@ function ActionFields({ n, g, w, agents, fields, set }: { n: Extract<WorkflowNod
                 </button>
               ))}
             </div>
+            {c.when === null && <span className="help bad">Needed before the workflow can be turned on.</span>}
           </div>
           <p className="wf-sum">Validates and merges the run's pull request with the project's gate, the same as pr_validate. GitHub saying no (a conflict, red CI) or « Send back… » is the « refused » exit.</p>
         </>
@@ -1131,6 +1229,11 @@ function Exits({ n, g, change }: { n: WorkflowNode; g: Graph; change: Change }) 
 /** What each exit of an agent step means, one line under Exits (#334: it replaced the « Exit from the verdict » box). */
 function exitMeaning(n: WorkflowNode): string | null {
   if (n.kind !== 'agent') return null;
+  if (isModelStep(n.config)) {
+    if (!n.config.inThread) return 'done: the chat finished. failed: it stopped or its run failed.';
+    if (n.config.verdict) return "approved: pr_validate ok on the PR's head. changes asked: fail; its reason becomes the note.";
+    return 'done: the chat finished the work. not done: it stopped or gave up.';
+  }
   if (!n.config.inThread) return 'done: its task reached Done. failed: the task was closed, or its run failed.';
   if (n.config.verdict) return "approved: pr_validate ok on the PR's head. changes asked: fail; its reason becomes the note.";
   return 'done: the agent finished the work. not done: it stopped or gave up.';

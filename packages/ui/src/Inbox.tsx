@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AgentFace } from './AgentFace.tsx';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { acceptRefusal, cardRef, type AcceptWait, type Agent, type Card, type Inbox as InboxData, type InboxNeed, type Notification } from '@atlas/shared';
+import { acceptRefusal, cardRef, type AcceptWait, type Agent, type Card, type Inbox as InboxData, type InboxNeed, type Notification, type Workflow, type WorkflowNeed } from '@atlas/shared';
 import { proofPill, prSize, readAgo } from './prView.ts';
 import { api } from './api.ts';
 import { Icon } from './ScreenHeader.tsx';
@@ -56,6 +56,8 @@ export function Inbox(props: {
   selected: string | null;
   onSelect(key: string | null): void;
   onOpenCard(id: string): void;
+  /** #561: a failed run's « Run again » needs its workflow's trigger. */
+  workflows?: Workflow[];
   stream: MessageStream;
   /** The daily memory digest (#82): its row is in `inbox` already (withDigest), read and archived here. */
   digest: MemoryDigestState;
@@ -127,6 +129,8 @@ export function Inbox(props: {
         const next = step(items, item?.key ?? null, k.kind === 'next' ? 1 : -1);
         if (next) onSelect(next);
       } else if (k.kind === 'archive') {
+        // #561: E dismisses a failed run's item too.
+        if (item?.wf?.kind === 'failed' && item.wf.runId) return void api.dismissWorkflowRun(item.wf.runId).catch(onError);
         if (!item?.update) return;
         void archive(item.update);
       } else if (k.kind === 'reply') {
@@ -145,7 +149,7 @@ export function Inbox(props: {
     return () => window.removeEventListener('keydown', key);
   });
 
-  const needCount = inbox?.needsYou.length ?? 0;
+  const needCount = (inbox?.needsYou.length ?? 0) + (inbox?.workflowNeeds?.length ?? 0);
   const allCount = inbox ? itemsOf(inbox, 'all').length : 0;
   const readCount = inbox?.updates.filter((u) => u.readAt).length ?? 0;
   const pushed = !wide && !!item;
@@ -214,6 +218,7 @@ export function Inbox(props: {
               onOpenCard={props.onOpenCard}
               onArchive={archive}
               onAnswer={answer}
+              workflows={props.workflows ?? []}
               digest={digest}
               onError={onError}
             />
@@ -227,7 +232,7 @@ export function Inbox(props: {
 
   function row(i: InboxItem) {
     const k = kindOf(i);
-    const card = i.need ? i.need.card : i.update.cardId ? props.cards.find((c) => c.id === i.update!.cardId) : undefined;
+    const card = i.wf ? undefined : i.need ? i.need.card : i.update.cardId ? props.cards.find((c) => c.id === i.update!.cardId) : undefined;
     const agent = card?.assignee ?? null;
     const unread = unreadOf(i);
     const ref = refOf(i, numbers);
@@ -241,15 +246,15 @@ export function Inbox(props: {
         className={'ni' + (item?.key === i.key ? ' on' : '') + (unread ? ' unread' : ' read')}
         onClick={() => onSelect(i.key)}
       >
-        <StatusIcon status={k.icon} title={k.label} />
+        {i.wf && i.wf.kind !== 'failed' ? <LockMark /> : <StatusIcon status={k.icon} title={k.label} />}
         <span className="ni-l2">{titleOf(i)}</span>
         <span className="ni-when" title={new Date(timeOf(i)).toLocaleString('en-GB')}>
           {rowTime(i)}
         </span>
         <span className="ni-l1">
-          {agent && <AgentFace id={agent} />}
+          {agent && card?.board !== 'direct' && <AgentFace id={agent} />}
           {ref && <span className="ni-ref">{ref}</span>}
-          <ProjTag id={card?.projectId} />
+          <ProjTag id={i.wf ? i.wf.projectId : card?.projectId} />
           <span className="ni-l3">{lineOf(i) || k.label}</span>
         </span>
       </button>
@@ -269,11 +274,13 @@ function Detail(props: {
   onOpenCard(id: string): void;
   onArchive(u: Notification): void;
   onAnswer(cardId: string, text: string): Promise<boolean>;
+  workflows: Workflow[];
   digest: MemoryDigestState;
   onError(e: unknown): void;
 }) {
   const { item } = props;
   const k = kindOf(item);
+  if (item.wf) return <WorkflowDetail {...props} wf={item.wf} />;
   const cardId = item.need ? item.need.card.id : item.update.cardId;
   const card = item.need?.card ?? props.cards.find((c) => c.id === cardId);
   const who = card?.assignee ?? null;
@@ -311,8 +318,9 @@ function Detail(props: {
       </header>
       <div className="ibx-det">
         <div className="ibx-meta">
-          {card?.assignee && <AgentFace id={card.assignee} />}
-          {who && <b>{(who + ' ' + verbOf(item)).trim()}</b>}
+          {card?.assignee && card.board !== 'direct' && <AgentFace id={card.assignee} />}
+          {/* #561: a chat says its title, not its model's agent. */}
+          {card?.board === 'direct' ? <b>{(card.title + ' ' + verbOf(item)).trim()}</b> : who && <b>{(who + ' ' + verbOf(item)).trim()}</b>}
           <span>
             {ago(timeOf(item))} · {metaOf(item)}
             {card && card.parents.length > 0 && <> · child of {card.parents.map((p) => refName(p, props.cards)).join(', ')}</>}
@@ -321,7 +329,7 @@ function Detail(props: {
         </div>
         {item.need ? (
           <NeedBody need={item.need} {...props} />
-        ) : item.update.id === DIGEST_ID ? (
+        ) : !item.update ? null : item.update.id === DIGEST_ID ? (
           <DigestBody digest={props.digest} onError={props.onError} />
         ) : item.update.kind === 'memory.cleanup' && item.update.cardId ? (
           <CleanupBody cardId={item.update.cardId} summary={item.update.body} stream={props.stream} onError={props.onError} />
@@ -330,6 +338,205 @@ function Detail(props: {
         )}
       </div>
     </>
+  );
+}
+
+/** The lock of an approval item (#561 mockup): a workflow step waits for Master's Approve or Reject. */
+function LockMark() {
+  return (
+    <span className="ibx-lock" role="img" aria-label="approval" title="approval">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
+        <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+      </svg>
+    </span>
+  );
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * A workflow's item in « Needs you » (#561, mockup §3), with no task card: an approval step (Approve / Reject), a command
+ * step to approve (exactly its command, secrets and network), or a failed run (its reason; Run again, Open the run,
+ * Dismiss; a word to its chat). Each links to its chat or its workflow, never to a #N.
+ */
+function WorkflowDetail(props: Parameters<typeof Detail>[0] & { wf: WorkflowNeed }) {
+  const { wf, onError } = props;
+  const [busy, setBusy] = useState(false);
+  const act = (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    fn().then(
+      () => setBusy(false),
+      (e: unknown) => {
+        setBusy(false);
+        onError(e);
+      },
+    );
+  };
+  const runHash = wf.runId ? `#/workflows/${wf.workflowId}/runs/${wf.runId}` : `#/workflows/${wf.workflowId}`;
+  const w = props.workflows.find((x) => x.id === wf.workflowId);
+  const trigger = w?.nodes.find((n) => n.kind === 'trigger');
+  // A failed run is run again only when its trigger needs no chat, PR or payload (time, by hand).
+  const again = wf.kind === 'failed' && trigger?.kind === 'trigger' && (trigger.config.kind === 'time' || trigger.config.kind === 'manual');
+  const step = wf.kind === 'approval' ? ` · step « ${wf.title} »` : wf.kind === 'command' && wf.commands?.length === 1 ? ` · step « ${wf.commands[0]!.title} »` : '';
+  return (
+    <>
+      <header className="screen-head ibx-dh">
+        {!props.wide && (
+          <button type="button" className="head-back" aria-label="Back to the inbox" title="Back to the inbox" onClick={props.onBack}>
+            <Icon.back />
+          </button>
+        )}
+        {wf.kind === 'failed' ? <StatusIcon status="failed" title="failed" /> : <LockMark />}
+        <h1 className="ibx-title" title={wf.title}>
+          {wf.title}
+        </h1>
+        <div className="head-actions">
+          {wf.chat ? (
+            <a className="btn" href={`#/chat/${wf.chat.id}`}>
+              Open the chat
+            </a>
+          ) : (
+            <a className="btn" href={`#/workflows/${wf.workflowId}`}>
+              Open the workflow
+            </a>
+          )}
+        </div>
+      </header>
+      <div className="ibx-det">
+        <div className="ibx-meta">
+          <b>
+            {wf.workflowName}
+            {step}
+          </b>
+          <span>
+            {ago(wf.since)}
+            {wf.runNumber ? ` · run ${wf.runNumber}` : ''}
+          </span>
+          <ProjTag id={wf.projectId} />
+        </div>
+        {wf.kind === 'approval' && (
+          <>
+            <div className="ibx-q ask" role="group" aria-label="Approval">
+              {wf.text ? (
+                <div className="md ibx-ask">
+                  <Markdown remarkPlugins={[remarkGfm]}>{wf.text}</Markdown>
+                </div>
+              ) : (
+                <p className="muted">Approve or reject: the workflow goes on by the exit you pick.</p>
+              )}
+              <div className="ibx-actions">
+                <button type="button" className="btn primary" disabled={busy} onClick={() => act(() => api.answerWorkflowRun(wf.runId!, 'approve'))}>
+                  Approve
+                </button>
+                <button type="button" className="btn" disabled={busy} onClick={() => act(() => api.answerWorkflowRun(wf.runId!, 'reject'))}>
+                  Reject
+                </button>
+              </div>
+            </div>
+            <p className="ibx-note">
+              Approve and Reject are the step's two exits: the run goes on by the one you pick. <a href={runHash}>Open the run</a>
+            </p>
+          </>
+        )}
+        {wf.kind === 'command' && (
+          <>
+            <div className="ibx-q ask" role="group" aria-label="Command approval">
+              {(wf.commands ?? []).map((c) => (
+                <dl key={c.nodeId} className="ibx-kv">
+                  {(wf.commands?.length ?? 0) > 1 && (
+                    <>
+                      <dt>Step</dt>
+                      <dd>{c.title}</dd>
+                    </>
+                  )}
+                  <dt>Command</dt>
+                  <dd>
+                    <code className="mono">{c.command}</code>
+                  </dd>
+                  <dt>Secrets</dt>
+                  <dd>{c.secrets.length ? <span className="mono">{c.secrets.join(', ')}</span> : 'None'}</dd>
+                  <dt>Network</dt>
+                  <dd>{capital(wf.network ?? 'on')}</dd>
+                </dl>
+              ))}
+              {wf.text && <p className="muted">{wf.text}</p>}
+              <div className="ibx-actions">
+                <button type="button" className="btn primary" disabled={busy || !wf.revision} onClick={() => act(() => api.approveWorkflow(wf.workflowId, wf.revision!))}>
+                  Approve
+                </button>
+                <button type="button" className="btn" disabled={busy} onClick={() => act(() => api.rejectWorkflow(wf.workflowId))}>
+                  Reject
+                </button>
+              </div>
+            </div>
+            <p className="ibx-note">An approval holds for this version of the step; editing the step asks again.</p>
+          </>
+        )}
+        {wf.kind === 'failed' && (
+          <>
+            <div className="ibx-q failed">
+              <div className="ibx-k">
+                <StatusIcon status="failed" /> The run stopped
+              </div>
+              <pre className="ibx-error">{wf.text}</pre>
+              <div className="ibx-actions">
+                {again && (
+                  <button type="button" className="btn primary" disabled={busy} onClick={() => act(() => api.runWorkflow(wf.workflowId, {}).then(() => api.dismissWorkflowRun(wf.runId!)))}>
+                    Run again
+                  </button>
+                )}
+                <a className={'btn' + (again ? '' : ' primary')} href={runHash}>
+                  Open the run
+                </a>
+                <button type="button" className="btn" disabled={busy} onClick={() => act(() => api.dismissWorkflowRun(wf.runId!))}>
+                  Dismiss <span className="kbd">E</span>
+                </button>
+              </div>
+              {wf.chat && <ChatReply chatId={wf.chat.id} placeholder="Or tell the chat what to do instead…" replyRef={props.replyRef} onAnswer={props.onAnswer} />}
+            </div>
+            <p className="ibx-note">Dismiss takes it out of the Inbox; the run stays in the workflow's Runs.</p>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** A reply to a chat from an item (#561): it goes to the chat, which carries on. */
+function ChatReply(props: { chatId: string; placeholder: string; replyRef: React.RefObject<HTMLTextAreaElement | null>; onAnswer(cardId: string, text: string): Promise<boolean> }) {
+  const draftId = draftKey('card', props.chatId);
+  const [text, setText] = useDraft(draftId);
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    const t = text.trim();
+    if (!t || busy) return;
+    setBusy(true);
+    const ok = await props.onAnswer(props.chatId, t);
+    setBusy(false);
+    if (!ok) return;
+    setText('');
+    clearDraft(draftId);
+  };
+  return (
+    <form
+      className="ibx-reply"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <textarea ref={props.replyRef} rows={text.includes('\n') ? 4 : 1} value={text} placeholder={props.placeholder} aria-label={props.placeholder} onChange={(e) => setText(e.target.value)} onKeyDown={submitOnEnter} />
+      {text.trim() ? (
+        <button type="submit" className="btn primary" disabled={busy}>
+          Send
+        </button>
+      ) : (
+        <span className="kbd" aria-hidden="true">
+          R
+        </span>
+      )}
+    </form>
   );
 }
 
@@ -435,13 +642,14 @@ function NeedBody(props: Parameters<typeof Detail>[0] & { need: InboxNeed }) {
               <button key={o} type="button" className={'btn ibx-opt' + (i === 0 ? ' primary' : '')} title={i === 0 ? 'Recommended' : undefined} disabled={busy} onClick={() => (o.endsWith('…') ? props.replyRef.current?.focus() : void send(o))}>
                 {i < 4 && <span className="ibx-optn">{i + 1} ·</span>}
                 <span className="ibx-optt">{o}</span>
+                {i === 0 && need.ask && <span className="ibx-rec">recommended</span>}
               </button>
             ))}
           </div>
         )}
-        {reply(b.options.length ? 'Or reply in your own words…' : `Reply to ${agent}…`)}
+        {reply(b.options.length ? (need.ask ? 'Or answer in your own words…' : 'Or reply in your own words…') : need.ask ? 'Answer the chat…' : `Reply to ${agent}…`)}
       </div>
-      <p className="ibx-note">{need.ask ? 'Your answer goes to the sub-agent chat and it carries on.' : `Answering unblocks the task and ${agent} carries on.`} The item leaves the inbox by itself.</p>
+      <p className="ibx-note">{need.ask ? 'One tap answers the chat and it carries on; the item leaves the Inbox.' : `Answering unblocks the task and ${agent} carries on. The item leaves the inbox by itself.`}</p>
     </>
   );
 }
@@ -483,10 +691,20 @@ function AcceptBody(props: Parameters<typeof NeedBody>[0] & { accept: AcceptWait
             </a>
             {prSize(pr) && <span className="k-pt">{prSize(pr)}</span>}
           </li>
-          {accept.review && (
+          {(accept.review || accept.reviewChat) && (
             <li>
               <span className="k-pk">Review</span>
-              <span className="k-pt">{accept.review}</span>
+              <span className="k-pt">
+                {accept.review ?? 'Approved'}
+                {accept.reviewChat && (
+                  <>
+                    {' in '}
+                    <a className="ibx-chatlink" href={`#/chat/${accept.reviewChat.id}`}>
+                      {accept.reviewChat.title}
+                    </a>
+                  </>
+                )}
+              </span>
             </li>
           )}
         </ul>
@@ -504,7 +722,7 @@ function AcceptBody(props: Parameters<typeof NeedBody>[0] & { accept: AcceptWait
               title={refusal ? `${refusal}: Accept merges once CI and QA passed` : `Merge PR #${pr.number} into ${pr.base ?? 'main'} at ${pr.headSha?.slice(0, 7) ?? 'its head'}`}
               onClick={() => act(() => api.accept(card.id, pr.number, pr.headSha!))}
             >
-              {busy ? 'Merging…' : 'Accept'}
+              {busy ? 'Merging…' : 'Accept and merge'}
             </button>
             <button type="button" className="btn" disabled={busy} onClick={() => setBack('')}>
               Send back…
@@ -617,6 +835,7 @@ const BLOCK_LABEL: Record<string, string> = { needs_input: 'Needs your input', d
 
 /** What the agent did, after its name on the detail's first line (« munih asks »). */
 function verbOf(item: InboxItem): string {
+  if (!item.need && !item.update) return '';
   if (item.need) {
     const { card, failed } = item.need;
     if (item.need.ask) return 'asks';
@@ -630,6 +849,7 @@ function verbOf(item: InboxItem): string {
 }
 
 function metaOf(item: InboxItem): string {
+  if (!item.need && !item.update) return '';
   if (item.need) {
     if (item.need.ask) return 'waits for you';
     if (item.need.accept) return `reviewed by run ${item.need.accept.runNumber}`;

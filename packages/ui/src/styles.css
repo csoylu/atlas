@@ -2005,6 +2005,15 @@ button.msg-quote:hover { color: var(--text); }
 .btn.ibx-opt { height: auto; min-height: 34px; padding: 6px 12px; white-space: normal; text-align: left; justify-content: flex-start; gap: 4px; max-width: 100%; line-height: var(--lh-normal); }
 .ibx-optn { flex: none; font-variant-numeric: tabular-nums; }
 .ibx-optt { min-width: 0; overflow-wrap: anywhere; }
+.ibx-rec { margin-left: auto; padding-left: 8px; font-size: var(--fs-small); font-weight: var(--fw-regular); opacity: 0.85; }
+/* #561: a workflow approval's lock, a command step's key/value list, the review chat's link. */
+.ibx-lock { width: 14px; height: 14px; display: grid; place-items: center; color: var(--bk-ink); flex: none; }
+.ibx-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: var(--fs-small); line-height: var(--lh-normal); }
+.ibx-kv dt { color: var(--muted); }
+.ibx-kv dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.ibx-kv + .ibx-kv { padding-top: 8px; border-top: 1px solid var(--line); }
+.ibx-chatlink { color: var(--accent); text-decoration: none; }
+.ibx-chatlink:hover { text-decoration: underline; }
 .ibx-reply { display: flex; align-items: flex-end; gap: 8px; border: 1px solid var(--line-2); border-radius: 0; padding: 6px 8px 6px 12px; background: var(--panel); }
 .ibx-reply:focus-within { border-color: var(--accent); }
 .ibx-reply textarea { flex: 1; min-width: 0; border: 0; outline: 0; background: none; resize: none; padding: 2px 0; line-height: var(--lh-normal); font-size: var(--fs-small); }
@@ -2722,6 +2731,11 @@ button.wfl-ghead:hover { color: var(--text); background: var(--hover); }
 .wfl-row:has(.wfl-alert.need) { box-shadow: inset 3px 0 0 var(--bk-dot); }
 .wfl-name { font-size: var(--fs-base); font-weight: var(--fw-medium); line-height: var(--lh-tight); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wfl-name .wfl-def { margin-left: 8px; vertical-align: 1px; }
+/* #561: a workflow that can't be turned on yet (a chat step with no model, a merge with no « how »). */
+.wfl-name .wfl-unset-badge { margin-left: 6px; vertical-align: 1px; background: var(--warn-bg); color: var(--warn-ink); }
+.wfl-unset { color: var(--muted); }
+.chat-glyph { flex: none; vertical-align: -2px; margin-right: 4px; }
+.wfl-last .wfl-chat { display: inline-flex; align-items: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wfl-row.past .wfl-name { color: var(--muted); }
 .wfl-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; font-size: var(--fs-small); line-height: var(--lh-tight); color: var(--muted); min-width: 0; }
 .wfl-sub .part { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
@@ -2934,6 +2948,9 @@ button.wfl-ghead:hover { color: var(--text); background: var(--hover); }
 .wf-kind .wf-kl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-title { margin-top: 6px; font-size: var(--fs-base); font-weight: var(--fw-medium); line-height: var(--lh-tight); color: var(--text); overflow-wrap: anywhere; }
 .wf-meta { margin-top: 4px; display: flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--muted); line-height: var(--lh-tight); white-space: nowrap; min-width: 0; }
+.wf-meta.bad { color: var(--neg-ink); }
+/* #561: off until set up: red, like the mockup's banner. */
+.wf-off.wf-unset { display: flex; align-items: center; gap: 8px; background: var(--neg-bg); color: var(--neg-ink); }
 .wf-meta > span { overflow: hidden; text-overflow: ellipsis; }
 .wf-meta .dot-avatar { width: 14px; height: 14px; }
 .wf-outs { margin-top: 6px; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
@@ -3042,6 +3059,13 @@ button.wfl-ghead:hover { color: var(--text); background: var(--hover); }
 .wf-tk:hover:not(:disabled) { border-color: var(--control); }
 .wf-tk.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .wf-tk:disabled { color: var(--muted); cursor: not-allowed; }
+/* #561: a chat step's « Works » / « Each run » choices: a box each, its help under the label. */
+.wf-choice { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; border: 1px solid var(--line-2); background: var(--raised); border-radius: 0; padding: 10px 12px; color: var(--text); font-size: var(--fs-base); line-height: var(--lh-tight); }
+.wf-choice + .wf-choice { margin-top: 6px; }
+.wf-choice:hover { border-color: var(--control); }
+.wf-choice.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.wf-choice b { font-weight: var(--fw-medium); }
+.wf-choice span { font-size: var(--fs-small); color: var(--muted); line-height: var(--lh-normal); }
 .wf-tk .wf-ico { width: 24px; height: 24px; margin: 0; }
 .wf-tk.on .wf-ico { background: var(--accent-soft); color: var(--accent); }
 .wf-tk .tkx { display: flex; flex-direction: column; gap: 3px; min-width: 0; }

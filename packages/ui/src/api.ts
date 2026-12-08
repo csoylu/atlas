@@ -305,6 +305,10 @@ export const api = {
   workflowRuns: (id: string) => call<WorkflowRun[]>('GET', `/workflows/${id}/runs`),
   workflowRun: (id: string) => call<WorkflowRun>('GET', `/workflow-runs/${id}`),
   stopWorkflowRun: (id: string) => call<WorkflowRun>('POST', `/workflow-runs/${id}/stop`),
+  /** #561: Master's Approve / Reject of a run's approval step, from the Inbox. */
+  answerWorkflowRun: (id: string, answer: 'approve' | 'reject') => call<WorkflowRun>('POST', `/workflow-runs/${id}/answer`, { answer }),
+  /** #561: a failed run leaves the Inbox. */
+  dismissWorkflowRun: (id: string) => call<{ ok: true }>('POST', `/workflow-runs/${id}/dismiss`),
   /** A step that couldn't run (#261): try it again now, or take its negative exit. */
   retryWorkflowRun: (id: string) => call<WorkflowRun>('POST', `/workflow-runs/${id}/retry`),
   followWorkflowRun: (id: string) => call<WorkflowRun>('POST', `/workflow-runs/${id}/follow`),
