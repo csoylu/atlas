@@ -1,13 +1,12 @@
 import type { ContentBlock, WorkflowRun } from '@atlas/shared';
 import type { ModelRequest } from '../src/providers/types.ts';
-import { launch, eventually, setReviewers, type LaunchOptions } from './kit/index.ts';
+import { launch, eventually, fakeClone, setReview, testChat, type LaunchOptions } from './kit/index.ts';
 import { reviewWorkflowOf } from '../src/reviewFlow.ts';
 import type { GhPr } from '../src/prs.ts';
-import { mkdirSync } from 'node:fs';
 
 /**
  * What the review tests share (#263): an engine whose PR reader and merge gate both talk to one fake GitHub, the
- * project's Review workflow started, and helpers to follow a task's Review run.
+ * project's Review workflow set up (a model step reviews, #561), and helpers to follow a chat's Review run.
  */
 
 export const URL = 'https://github.com/csoylu/atlas/pull/41';
@@ -72,13 +71,15 @@ export function fakeGitHub(repo = 'csoylu/atlas') {
 export type FakeGitHub = ReturnType<typeof fakeGitHub>;
 
 type Turn = ContentBlock[] | ((req: ModelRequest) => ContentBlock[]);
+/** The Review step's chat: its first message is the review prompt (#562: no named agent tells it apart). */
+export const isReview = (req: ModelRequest) => JSON.stringify(req.messages[0]?.content ?? '').includes('You review the pull request');
 /**
- * A script that tells the agents apart (the system prompt starts with the agent's name): the reviewer's turns from
- * `reviewer` in order, every other agent's turn is « fixing » (a task sent back to Ready wakes its builder at once).
+ * A script that tells the review chat apart: its turns from `reviewer` in order, every other chat's turn is « fixing »
+ * (a chat told its PR went back is woken at once).
  */
-export function byAgent(reviewer: Turn[], reviewerId = 'zurich', n = 200): ((req: ModelRequest) => ContentBlock[])[] {
+export function byAgent(reviewer: Turn[], n = 200): ((req: ModelRequest) => ContentBlock[])[] {
   const route = (req: ModelRequest): ContentBlock[] => {
-    if (!req.system.includes(`You are "${reviewerId}"`)) return text('fixing');
+    if (!isReview(req)) return text('fixing');
     const t = reviewer.shift();
     if (!t) throw new Error(`the reviewer's script is exhausted`);
     return typeof t === 'function' ? t(req) : t;
@@ -88,51 +89,37 @@ export function byAgent(reviewer: Turn[], reviewerId = 'zurich', n = 200): ((req
 
 export const clock = { now: Date.now() };
 
-/** The agent of « Review the PR » in the project's Review workflow, or null. */
-export function reviewerOf(e: { db: E['db']; workflows: E['workflows'] }, projectId: string): string | null {
-  const id = reviewWorkflowOf(e.db, projectId)?.id;
-  const n = id ? e.workflows.get(id).nodes.find((x) => x.id === 'review') : undefined;
-  return n?.kind === 'agent' ? n.config.agentId : null;
-}
-
-export async function setupReview(o: { script?: LaunchOptions['script']; dbFile?: string; dataDir?: string; gh?: FakeGitHub; review?: boolean } = {}) {
+export async function setupReview(o: { script?: LaunchOptions['script']; dbFile?: string; dataDir?: string; gh?: FakeGitHub; review?: boolean; when?: 'self' | 'accept' } = {}) {
   const gh = o.gh ?? fakeGitHub();
   const t = await launch({
     script: o.script ?? [],
     dispatch: false,
     ...(o.dbFile ? { dbFile: o.dbFile, dataDir: o.dataDir } : {}),
     prs: { read: gh.read, intervalMs: false, validate: { gh: gh.gh } },
-    // A member's workspace of a project with a repo: an empty folder stands for the clone.
-    projects: { clone: async (_repo, dir) => void mkdirSync(dir, { recursive: true }) },
+    // A project with a repo: a local origin stands for GitHub.
+    projects: { clone: fakeClone },
   });
   const e = t.engine;
-  for (const id of ['zurich', 'munih']) if (!e.agents.list().some((a) => a.id === id)) e.agents.create({ id, modelId: e.agents.get('atlas').modelId });
-  e.projects.update('atlas', { lead: 'atlas' });
-
   // The poller's clock (the « can't read since » item waits 15 min).
   (e.prs as unknown as { now: () => number }).now = () => clock.now;
-  // The review machinery the dispatcher starts in the app (dispatch: false here): workflows, then the Review seed.
+  // The review machinery the app starts (dispatch: false here): workflows, then the Review seed; set up as Master does.
   if (o.review !== false) {
-    if (reviewerOf(e, 'atlas') !== 'zurich') setReviewers(e, 'atlas', 'zurich');
     startReview(e);
+    if (!reviewWorkflowOf(e.db, 'atlas')?.enabled) setReview(e, 'atlas', { when: o.when ?? 'self' });
   }
   return { ...t, e, gh };
 }
 export type E = Awaited<ReturnType<typeof setupReview>>['e'];
 
-/**
- * Start the review machinery. Atlas's Review workflow, if the seed made it with no agent, gets Atlas's agents of today
- * (#334): zurich reviews, the lead atlas reviews zurich's PRs. `reviewers: false` leaves it as the seed made it.
- */
-export function startReview(e: E, o: { reviewers?: boolean } = {}): void {
+/** Start the review machinery: the workflows, the Review seed and the PR poller. */
+export function startReview(e: E): void {
   e.workflows.start(3_600_000);
-  e.reviewFlow.start(3_600_000);
+  e.reviewFlow.start();
   e.prs.start();
-  if (o.reviewers !== false && reviewWorkflowOf(e.db, 'atlas') && reviewerOf(e, 'atlas') === null) setReviewers(e, 'atlas', 'zurich');
 }
 
-export const card = (e: E, assignee = 'atlas', projectId?: string) =>
-  e.kanban.create({ title: 'Workflows', status: 'ready', assignee, ...(projectId ? { projectId } : {}) }, 'user');
+/** A chat of `projectId` (default Atlas, with a repo), its clone made. */
+export const card = (e: E, projectId = 'atlas') => testChat(e, { project: projectId, title: 'Workflows' });
 
 /** The task's latest workflow run (open or ended). */
 export function lastRun(e: E, cardId: string): WorkflowRun | null {

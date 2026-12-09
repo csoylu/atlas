@@ -1,26 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Inbox } from '@atlas/shared';
+import { CHAT_AGENT, type Inbox } from '@atlas/shared';
 import type { ModelRequest } from './providers/types.ts';
 import { eventually } from '../test/kit/index.ts';
-import { HEAD, URL, atStep, byAgent, card, ended, fakeGitHub, lastRun, path, setupReview, text, verdict, type E } from '../test/reviewKit.ts';
+import { HEAD, URL, atStep, byAgent, ended, fakeGitHub, lastRun, path, setupReview, text, verdict, type E } from '../test/reviewKit.ts';
 import { reviewWorkflowOf } from './reviewFlow.ts';
 
 /**
  * #549, Atlas v2 phase 2: a sub-agent chat's PR (pr_link) goes through its project's Review workflow like a task's: the
- * review runs in a fresh child chat « Review · PR N » as the step's agent, its verdict moves the run, the merge happens
+ * review runs in a fresh child chat « Review · PR N » on the step's model (#562), its verdict moves the run, the merge happens
  * by itself or after Master's Accept (the merge step's choice), and what goes back reaches the builder chat as a
  * message that wakes it.
  */
 
-/** A sub-agent chat of atlas (the builder; zurich reviews), under a chat Master opened, with a folder of its own. */
-async function subChat(t: { e: E; chat(agent?: string): Promise<{ id: string }>; dataDir: string }): Promise<{ parent: string; kid: string }> {
-  const parent = await t.chat();
+/** A sub-agent chat (the builder), under a chat Master opened, with a folder of its own. */
+async function subChat(t: { e: E; chat(project?: string | null): Promise<{ id: string }>; dataDir: string }): Promise<{ parent: string; kid: string }> {
+  const parent = await t.chat('atlas');
   const dir = join(t.dataDir, 'kid-' + Math.random().toString(36).slice(2, 8));
   mkdirSync(dir, { recursive: true });
   const kid = t.e.db.transaction(() => {
-    const c = t.e.kanban.insertChildChat('atlas', 'atlas', null, 'test');
+    const c = t.e.kanban.insertChildChat('atlas', 'sonnet', 'test');
     t.e.db
       .prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace, workspace_state, created_at) VALUES (?, ?, 1, ?, 'ready', ?)")
       .run(c.id, parent.id, dir, new Date().toISOString());
@@ -36,27 +36,19 @@ const told = (e: E, chatId: string) => e.kanban.messages(chatId).filter((m) => m
 /** The builder's runs (a wake ran it). */
 const runsOn = (e: E, chatId: string) => e.db.prepare('SELECT COUNT(*) FROM runs WHERE card_id = ?').pluck().get(chatId) as number;
 
-/** Set the merge step's choice of the project's Review workflow. */
-function mergeWhen(e: E, when: 'self' | 'accept') {
-  const id = reviewWorkflowOf(e.db, 'atlas')!.id;
-  const w = e.workflows.get(id);
-  e.workflows.saveGraph(id, { revision: w.revision, nodes: w.nodes.map((n) => (n.id === 'merge' ? { ...n, config: { ...n.config, when } } : n)) as typeof w.nodes, edges: w.edges }, 'user');
-}
-
 const offered = (req: ModelRequest) => (req.tools ?? []).map((x: { name: string }) => x.name);
 
 async function setup(reviewer: Parameters<typeof byAgent>[0], o: { when?: 'self' | 'accept' } = {}) {
   const gh = fakeGitHub();
   const seen: ModelRequest[] = [];
   const turns = reviewer.map((t) => (req: ModelRequest) => (seen.push(req), typeof t === 'function' ? t(req) : t));
-  const s = await setupReview({ gh, script: byAgent(turns) });
-  if (o.when) mergeWhen(s.e, o.when);
+  const s = await setupReview({ gh, script: byAgent(turns), when: o.when ?? 'self' });
   const inbox = () => s.call<Inbox>('GET', '/inbox').then((r) => r.body);
   return { ...s, gh, seen, inbox };
 }
 
 describe("a sub-agent chat's PR goes through the Review workflow (#549)", () => {
-  it('pr_link starts the Review run; the review runs in a fresh child chat as zurich; ok → merged by itself; the builder is told', async () => {
+  it('pr_link starts the Review run; the review runs in a fresh child chat on the review model; ok → merged by itself; the builder is told', async () => {
     const s = await setup([verdict('ok', 'checked the diff'), text('validated')]);
     const { e, gh } = s;
     const { kid } = await subChat(s);
@@ -70,18 +62,16 @@ describe("a sub-agent chat's PR goes through the Review workflow (#549)", () => 
       ['trigger', 'start'],
       ['ci', 'event'],
       ['checks', 'yes'],
-      ['own', 'yes'],
       ['review', 'approved'],
       ['merge', 'merged'],
-      ['done', 'done'],
     ]);
     expect(gh.merges()).toHaveLength(1);
-    // One review chat, a child of the builder, run by zurich, with no earlier context: its first message is the prompt.
+    // One review chat, a child of the builder, run by the chat on the review model, with no earlier context: its first message is the prompt.
     const [rc] = reviewChats(e, kid);
     expect(reviewChats(e, kid)).toHaveLength(1);
     expect(rc).toMatchObject({ review_pr: URL, depth: 2 });
-    expect(e.kanban.get(rc!.chat_id)).toMatchObject({ title: 'Review · PR 41', assignee: 'zurich', reviewer: 'zurich', board: 'direct', parentChat: kid });
-    expect(e.db.prepare('SELECT DISTINCT agent_id FROM runs WHERE card_id = ?').pluck().all(rc!.chat_id)).toEqual(['zurich']);
+    expect(e.kanban.get(rc!.chat_id)).toMatchObject({ title: 'Review · PR 41', modelId: 'sonnet', parentChat: kid });
+    expect(e.db.prepare('SELECT DISTINCT agent_id FROM runs WHERE card_id = ?').pluck().all(rc!.chat_id)).toEqual([CHAT_AGENT]);
     const req = s.seen[0]!;
     expect(JSON.stringify(req.messages[0]!.content)).toContain('Review');
     expect(offered(req)).toContain('pr_validate');
@@ -116,7 +106,7 @@ describe("a sub-agent chat's PR goes through the Review workflow (#549)", () => 
       const r = lastRun(e, kid);
       return r && r.id !== first.id && (r.state === 'done' || r.state === 'failed') ? r : null;
     }, { timeout: 10_000, what: 'the second round' });
-    expect(path(lastRun(e, kid)).at(-1)).toEqual(['done', 'done']);
+    expect(path(lastRun(e, kid)).at(-1)).toEqual(['merge', 'merged']);
     expect(reviewChats(e, kid)).toHaveLength(2);
     expect(gh.merges()).toHaveLength(1);
   });
@@ -136,17 +126,14 @@ describe("a sub-agent chat's PR goes through the Review workflow (#549)", () => 
     expect(gh.merges()).toHaveLength(0);
     await e.prs.poll(); // qa/validated read
     const need = (await s.inbox()).needsYou.find((n) => n.accept);
-    expect(need).toMatchObject({ card: { id: kid }, summary: '12 passed', accept: { pr: { number: 41, headSha: HEAD, qa: 'success', ci: 'success' }, review: expect.stringMatching(/^@zurich: checked/) } });
+    expect(need).toMatchObject({ card: { id: kid }, summary: '12 passed', accept: { pr: { number: 41, headSha: HEAD, qa: 'success', ci: 'success' }, review: expect.stringMatching(/^sonnet: checked/) } });
     // A tick does not merge it by itself.
     e.workflows.tick();
     expect(gh.merges()).toHaveLength(0);
     const r = await s.call<{ merged: string }>('POST', `/cards/${kid}/accept`, { number: 41, sha: HEAD });
     expect(r.status).toBe(200);
     expect(gh.merges()).toHaveLength(1);
-    expect(path(await ended(e, kid)).slice(-2)).toEqual([
-      ['merge', 'merged'],
-      ['done', 'done'],
-    ]);
+    expect(path(await ended(e, kid)).at(-1)).toEqual(['merge', 'merged']);
     expect((await s.inbox()).needsYou.some((n) => n.accept)).toBe(false);
     await eventually(() => told(e, kid).some((m) => m.includes('accepted by you')), { what: 'the builder told' });
     // Nothing waits any more: Accept again is refused.
@@ -185,32 +172,9 @@ describe("a sub-agent chat's PR goes through the Review workflow (#549)", () => 
     // GitHub merged it (Accept's call before the kill stored its end), Atlas never ended the step.
     gh.pr = { ...gh.pr, state: 'merged', mergeSha: 'e96a8e2ffff' };
     await e.prs.poll();
-    expect(path(await ended(e, kid)).slice(-2)).toEqual([
-      ['merge', 'merged'],
-      ['done', 'done'],
-    ]);
+    expect(path(await ended(e, kid)).at(-1)).toEqual(['merge', 'merged']);
     expect(gh.merges()).toHaveLength(0);
     await s.idle(kid);
-  });
-
-  it("a task's PR in an « after Master's Accept » project waits too; Accept merges it and the task goes Done", async () => {
-    const s = await setup([verdict('ok', 'checked'), text('validated')], { when: 'accept' });
-    const { e, gh } = s;
-    const c = card(e);
-    gh.pr.ci = 'success';
-    e.kanban.requestReview(c.id, [URL], 'atlas', 'the handoff');
-    await e.prs.poll();
-    await eventually(() => lastRun(e, c.id)?.steps?.find((x) => x.nodeId === 'merge' && x.state === 'waiting') ?? null, { timeout: 10_000, what: 'the merge waiting for Accept' });
-    await e.prs.poll();
-    expect(e.kanban.get(c.id).status).toBe('review');
-    expect((await s.inbox()).needsYou.find((n) => n.accept)).toMatchObject({ card: { id: c.id }, summary: 'the handoff' });
-    expect((await s.call('POST', `/cards/${c.id}/accept`, { number: 41, sha: HEAD })).status).toBe(200);
-    await ended(e, c.id);
-    expect(e.kanban.get(c.id).status).toBe('done');
-    expect(gh.merges()).toHaveLength(1);
-    // A task with no merge waiting: Accept stays refused (#544).
-    const other = card(e);
-    expect((await s.call('POST', `/cards/${other.id}/accept`, { number: 41, sha: HEAD })).status).toBe(400);
   });
 
   it('a review chat links no PR; existing Review workflows merge by themselves (the default)', async () => {

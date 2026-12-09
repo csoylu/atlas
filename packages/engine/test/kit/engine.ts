@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { onTestFinished } from 'vitest';
@@ -140,4 +141,25 @@ export async function testChat(engine: Engine, o: { project?: string | null; tit
   await chatReady(engine, c.id);
   const card = engine.kanban.get(c.id);
   return { ...card, dir: engine.children.dir(card) };
+}
+
+let origin: string | null = null;
+/**
+ * A stand-in for `git clone` of a project's repo (#562: a repo project's chats each get a worktree of its checkout):
+ * clones a local bare origin with one commit on main, made once per test file.
+ */
+export async function fakeClone(_repo: string, dir: string): Promise<void> {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { cwd, stdio: 'ignore' });
+  if (!origin) {
+    const src = mkdtempSync(join(tmpdir(), 'atlas-origin-'));
+    git(src, 'init', '-q');
+    writeFileSync(join(src, 'README.md'), '# repo\n');
+    git(src, 'add', '-A');
+    git(src, 'commit', '-qm', 'first');
+    origin = join(src, '..', `${src.split('/').pop()}.git`);
+    git(src, 'clone', '-q', '--bare', src, origin);
+  }
+  mkdirSync(join(dir, '..'), { recursive: true });
+  git(join(dir, '..'), 'clone', '-q', origin, dir);
 }
