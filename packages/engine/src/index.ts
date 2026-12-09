@@ -280,7 +280,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   // Agent steps in the task thread (#273): the agent starts on the run's task, the prompt posted as its kick (#221).
   // #549: a review chat's step runs as a chat run; « Back to the builder » and the merge note wake the builder chat (pump).
   workflows.threads = {
-    wake: (cardId, agentId, prompt, kind = 'work') => runner.wake(cardId, { agentId, kind, kick: prompt, kickAlways: true }),
+    wake: (cardId, prompt) => runner.wake(cardId, { kick: prompt, kickAlways: true }),
     stop: (cardId, why) => void runner.stop(cardId, why),
     pump: () => children.pump(),
     space: (chatId) => children.prepareSpace(chatId),

@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { MEMORY_BUDGET, MEMORY_BUDGET_GLOBAL, MEMORY_TEXT_MAX, MemoryKind, MemoryScope, ProposalAction, type Card, type Memory, type MemoryProposal, type ProposalStatus } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
-import type { Agents } from './agents.ts';
 import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanban.ts';
 import { GLOBAL, kindTag, memoryRef, parseMemoryRef, SHARED, type Memories } from './memory.ts';
 import { localTimeZone, type Workflows } from './workflows.ts';
@@ -10,13 +9,13 @@ import type { ToolSpec } from './providers/types.ts';
 import { specsOf } from './toolSpec.ts';
 
 /**
- * Weekly memory cleanup (#83, design §8). A built-in schedule gives an agent a fresh card each week; on that card it
- * gets two more tools: memory_review (every memory of every agent) and memory_propose (one change). Proposals wait in
- * SQLite; the card's Inbox item lists them, the user approves or rejects each one. Approving applies it in one
+ * Weekly memory cleanup (#83, design §8). A built-in one-step workflow opens a fresh chat each week; in that chat the
+ * model gets two more tools: memory_review (the project's and the global memories) and memory_propose (one change).
+ * Proposals wait in SQLite; the chat's Inbox item lists them, the user approves or rejects each one. Approving applies it in one
  * transaction; nothing changes before that.
  */
 export const CLEANUP_SCHEDULE = 'sch_memory_cleanup';
-/** Workflows act as 'workflow:<id>' (#170); cards from before were created by 'schedule:<id>'. */
+/** Workflows act as 'workflow:<id>' (#170); chats from before were created by 'schedule:<id>'. */
 export const CLEANUP_BY = 'workflow:' + CLEANUP_SCHEDULE;
 export const isCleanupCard = (card: Pick<Card, 'createdBy'>) => card.createdBy === CLEANUP_BY || card.createdBy === 'schedule:' + CLEANUP_SCHEDULE;
 
@@ -24,12 +23,12 @@ export const CLEANUP_PROMPT = [
   "Weekly memory cleanup. Call memory_review to read this project's memories (and the global ones), then file one memory_propose per change:",
   '- merge duplicates and near-duplicates into one clear text (≤ 500 chars; keep every specific detail);',
   '- resolve contradictions: say which memory wins and why (if you cannot tell, propose archiving the older one and say so);',
-  '- archive stale or obsolete memories: task notes of finished tasks, facts about work that is over;',
-  '- fix a wrong kind (a fact filed as a rule…) or scope (an agent memory every agent needs → shared; a shared one only one agent uses → agent:<id>);',
+  '- archive stale or obsolete memories: notes of finished work, facts about work that is over;',
+  '- fix a wrong kind (a fact filed as a rule…);',
   '- where an always-on total is near its budget, propose merges, or kind fact for long rules that are only sometimes relevant.',
   'Skip what is pending or was rejected (memory_review lists them). Change nothing yourself: no memory_add, memory_update or',
   'memory_forget in this run. Master approves or rejects each proposal in the Inbox. Nothing to clean up is a fine result.',
-  'End with task_complete: one line, the number of proposals by type.',
+  'End with one line: the number of proposals by type.',
 ].join('\n');
 
 interface Row {
@@ -55,7 +54,7 @@ export const ProposeInput = z
     ids: z.array(z.union([z.string(), z.number().int()])).min(1).describe('memory ids, e.g. ["m3", "m7"]; merge: the first one is kept'),
     text: z.string().trim().min(1).max(MEMORY_TEXT_MAX).optional().describe('merge (required) and update: the new text'),
     kind: MemoryKind.optional().describe('merge and update: a new kind'),
-    scope: MemoryScope.optional().describe("merge and update: a new scope in this project, shared or agent:<id> (global: Master's call, not a proposal)"),
+    scope: MemoryScope.optional().describe("merge and update: a new scope, shared (this project); global is Master's call, not a proposal"),
     reason: z.string().trim().min(1).max(500).describe('why, in one sentence Master can judge'),
   })
   .strict();
@@ -68,14 +67,14 @@ export class MemoryCleanup {
     private memories: Memories,
   ) {}
 
-  /** The built-in one-step workflow, created at startup if missing (Mondays 09:00, engine's zone): turn it off to stop it. */
-  ensureSchedule(workflows: Workflows, agents: Agents): void {
+  /**
+   * The built-in one-step workflow, created at startup if missing (Mondays 09:00, engine's zone): turn it off to stop
+   * it. Its model: `modelId` (the default model); none yet: made off, until Master picks one.
+   */
+  ensureSchedule(workflows: Workflows, modelId: string | null): void {
     if (this.db.prepare('SELECT 1 FROM workflows WHERE id = ?').get(CLEANUP_SCHEDULE)) return;
-    const all = agents.list();
-    const agent = all.find((a) => a.id === 'atlas') ?? all[0];
-    if (!agent) return;
     workflows.createOneStep(
-      { agentId: agent.id, title: 'Memory cleanup', prompt: CLEANUP_PROMPT, kind: 'cron', cron: '0 9 * * 1', timezone: localTimeZone(), createCard: true },
+      { modelId, enabled: !!modelId, title: 'Memory cleanup', prompt: CLEANUP_PROMPT, kind: 'cron', cron: '0 9 * * 1', timezone: localTimeZone(), createCard: true },
       'system',
       CLEANUP_SCHEDULE,
     );
@@ -148,7 +147,7 @@ export class MemoryCleanup {
         const edit = {
           ...(p.text ? { text: p.text } : {}),
           ...(p.kind ? { kind: p.kind } : {}),
-          ...(p.scope ? { scope: p.scope, ...(p.scope !== GLOBAL ? { projectId: this.projectOfCard(p.cardId) } : {}) } : {}),
+          ...(p.scope ? { scope: MemoryScope.parse(p.scope), ...(p.scope !== GLOBAL ? { projectId: this.projectOfCard(p.cardId) } : {}) } : {}),
         };
         const [first, ...rest] = p.memoryIds;
         if (p.action === 'archive') for (const m of p.memoryIds) this.memories.forget(m, by);
@@ -175,19 +174,18 @@ export class MemoryCleanup {
     return this.emit(id);
   }
 
-  /** The project of a cleanup card (the default project when the card is gone). */
+  /** The project of a cleanup chat (the default project when the chat is gone). */
   private projectOfCard(cardId: string): string {
     const r = this.db.prepare('SELECT project_id FROM cards WHERE id = ?').get(cardId) as { project_id: string | null } | undefined;
     return r?.project_id ?? (this.db.prepare("SELECT id FROM projects WHERE status = 'active' AND id != 'free' ORDER BY created_at, rowid LIMIT 1").get() as { id: string }).id;
   }
 
   /**
-   * What memory_review shows: the live memories of one project and the global ones, by scope, the always-on totals of
-   * its members, its pending and recently rejected proposals. Nothing of another project (#215).
+   * What memory_review shows: the live memories of one project and the global ones, by scope, the always-on totals, its
+   * pending and recently rejected proposals. Nothing of another project (#215).
    */
   review(projectId: string, cardRef: (id: string) => string): string {
     const rows = this.memories.list().filter((m) => m.status !== 'archived' && (m.scope === GLOBAL || m.projectId === projectId));
-    const agentIds = (this.db.prepare('SELECT agent_id FROM project_members WHERE project_id = ? ORDER BY agent_id').all(projectId) as { agent_id: string }[]).map((r) => r.agent_id);
     const name = (this.db.prepare('SELECT name FROM projects WHERE id = ?').get(projectId) as { name: string } | undefined)?.name ?? projectId;
     const cardStatus = this.db.prepare('SELECT status FROM cards WHERE id = ?');
     const line = (m: Memory) => {
@@ -198,24 +196,23 @@ export class MemoryCleanup {
         ...(m.pinned ? ['pinned'] : []),
         ...(m.status !== 'active' ? [m.status] : []),
         `confirmed ${m.confirmedAt.slice(0, 10)}`,
-        ...(m.cardId ? [`task ${cardRef(m.cardId)} ${card?.status ?? 'deleted'}`] : []),
+        ...(m.cardId ? [`chat ${cardRef(m.cardId)} ${card?.status ?? 'deleted'}`] : []),
       ];
       return `- [${tags.join(' · ')}] ${m.text}`;
     };
-    const scopes = [GLOBAL, SHARED, ...agentIds.map((a) => `agent:${a}`), ...new Set(rows.map((m) => m.scope))].filter((s, i, all) => all.indexOf(s) === i);
+    const scopes = [GLOBAL, SHARED, ...new Set(rows.map((m) => m.scope))].filter((s, i, all) => all.indexOf(s) === i);
     const out: string[] = [
-      `${rows.length} memories of project ${name} and global ones (active and stale; archived ones left out). Always-on = rules, preferences and pinned, ${MEMORY_BUDGET} chars per agent in a project: global + ${name} + its own (global at most ${MEMORY_BUDGET_GLOBAL}).`,
+      `${rows.length} memories of project ${name} and global ones (active and stale; archived ones left out). Always-on = rules, preferences and pinned, ${MEMORY_BUDGET} chars in a project: global + ${name} (global at most ${MEMORY_BUDGET_GLOBAL}).`,
     ];
     for (const s of scopes) {
       const list = rows.filter((m) => m.scope === s).sort((a, b) => a.id - b.id);
       if (!list.length) continue;
-      const agent = s.startsWith('agent:') ? s.slice('agent:'.length) : null;
       const title =
         s === GLOBAL
           ? `## global (Master's own, every project: ${this.memories.usedGlobal()}/${MEMORY_BUDGET_GLOBAL} chars)`
           : s === SHARED
-            ? `## shared (${name})`
-            : `## ${s} in ${name}${agent ? ` (always-on of @${agent}: ${this.memories.used({ agentId: agent, projectId })}/${MEMORY_BUDGET} chars)` : ''}`;
+            ? `## shared (${name}: ${this.memories.used({ projectId })}/${MEMORY_BUDGET} chars always-on)`
+            : `## ${s} in ${name}`;
       out.push('', title, ...list.map(line));
     }
     const mine = (p: MemoryProposal) => this.projectOfCard(p.cardId) === projectId;
@@ -268,20 +265,18 @@ export class MemoryCleanup {
   }
 }
 
-/* ── The two tools of a cleanup card ─────────────────────────────────────────────────────────────── */
+/* ── The two tools of a cleanup chat ─────────────────────────────────────────────────────────────── */
 
 export interface CleanupToolContext {
   cleanup: MemoryCleanup;
   kanban: Kanban;
-  agents: Agents;
-  agentId: string;
   cardId: string;
 }
 
 const TOOLS = {
   memory_review: {
     description:
-      "Every memory of this task's project and the global ones (active and stale), by scope, with always-on totals, and the proposals pending or rejected. Read it before proposing.",
+      "Every memory of this chat's project and the global ones (active and stale), by scope, with always-on totals, and the proposals pending or rejected. Read it before proposing.",
     input: z.object({}),
     run: (_i: unknown, ctx: CleanupToolContext) => ctx.cleanup.review(ctx.kanban.get(ctx.cardId).projectId, (id) => ctx.kanban.ref(id)),
   },
@@ -289,10 +284,10 @@ const TOOLS = {
     description:
       'Propose one memory change for Master to approve in the Inbox (nothing changes before). action: merge (ids: the first ' +
       'is kept with text, and kind/scope if given; the others are archived), update (one id: new text, kind and/or scope), ' +
-      'archive (ids). reason: one sentence Master can judge (duplicate of…, contradicts…, task done…).',
+      'archive (ids). reason: one sentence Master can judge (duplicate of…, contradicts…, work done…).',
     input: ProposeInput,
     run: (i: ProposeInput, ctx: CleanupToolContext) => {
-      const { proposal: p, existed } = ctx.cleanup.propose(ctx.cardId, i, ctx.agentId);
+      const { proposal: p, existed } = ctx.cleanup.propose(ctx.cardId, i, 'chat');
       return `${existed ? 'already proposed' : 'proposed'} ${proposalRef(p.id)}: ${p.action} ${p.memoryIds.map(memoryRef).join(' + ')}`;
     },
   },

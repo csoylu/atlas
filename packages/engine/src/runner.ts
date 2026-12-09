@@ -1008,7 +1008,7 @@ export class Runner {
       ...(this.opts.documents ? docToolSpecs() : []),
       ...(this.opts.cleanup && isCleanupCard(card) ? cleanupToolSpecs() : []),
       ...(this.opts.secrets ? secretToolSpecs() : []),
-      ...prToolSpecs(card, CHAT_AGENT, reviewOf(this.db, card.id)),
+      ...prToolSpecs(reviewOf(this.db, card.id)),
       ...(this.browserOn() ? browserToolSpecs() : []),
       // A review chat (#549) starts no sub-agent and has no parent to write to: no tree tool.
       ...(this.tree && !this.tree.isReview(card.id)

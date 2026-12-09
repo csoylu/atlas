@@ -246,10 +246,9 @@ export interface WorkflowOptions {
 /** Agent steps in the task thread (#273): the runner, set once it exists. wake: the run id, null if one is going. */
 export interface Threads {
   /**
-   * Start the agent's run on the task, `prompt` posted in the thread as the run starts. Null: a run is going there.
-   * `kind` 'chat': a review chat's run (#549).
+   * Start a run in the chat, `prompt` posted as the run starts. Null: a run is going there.
    */
-  wake(cardId: string, agentId: string, prompt: string, kind?: 'work' | 'chat'): string | null;
+  wake(cardId: string, prompt: string): string | null;
   /** Stop the run on a card (a review chat whose round a new request replaced). */
   stop?(cardId: string, why: string): void;
   /** Chats told something by a step (#549): their wakes are in chat_wakes, start them. */
@@ -320,15 +319,7 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The fields a step's text can use as {{field}} (#258), by group, with what they say. */
 const FIELDS = {
   run: { 'run.id': 'Run id', 'run.number': 'Run number', 'workflow.id': 'Workflow id', 'workflow.name': 'Workflow name' },
-  task: {
-    'task.id': 'Task id',
-    'task.ref': 'Task number (#12)',
-    'task.title': 'Task title',
-    'task.body': 'Task description',
-    'task.status': 'Task status',
-    'task.assignee': 'Task assignee',
-    'task.priority': 'Task priority (0–3)',
-  },
+  chat: { 'chat.id': 'Chat id', 'chat.title': 'Chat title' },
   pr: {
     'pr.url': 'PR link',
     'pr.number': 'PR number',
@@ -346,29 +337,29 @@ const FIELDS = {
   event: {
     'event.name': 'Event',
     'event.by': 'Who caused it',
-    'event.from': 'Status before',
-    'event.to': 'Status after',
     'event.result': 'Result (CI, validation)',
-    'event.text': 'Block reason or review handoff',
+    'event.text': 'Review handoff',
   },
-  previous: { 'previous.summary': 'Handoff of the last agent step', 'previous.task': 'Task of the last agent step' },
+  previous: { 'previous.summary': 'Summary of the last chat step', 'previous.chat': 'Chat of the last chat step' },
   last: { 'last.title': 'Title of the step that ended last', 'last.exit': 'Exit it took', 'last.summary': 'Its summary' },
   payload: { payload: 'The whole JSON body of the webhook call' },
 } as const;
 type FieldGroup = keyof typeof FIELDS;
 const KNOWN_FIELDS = new Map<string, FieldGroup>(Object.entries(FIELDS).flatMap(([g, f]) => Object.keys(f).map((k) => [k, g as FieldGroup] as const)));
-const STEP_FIELD = /^steps\.([^.]+)\.(exit|summary|task)$/;
-const STEP_FIELD_LABEL = { exit: 'exit taken', summary: 'summary', task: 'task' } as const;
+const STEP_FIELD = /^steps\.([^.]+)\.(exit|summary|chat)$/;
+const STEP_FIELD_LABEL = { exit: 'exit taken', summary: 'summary', chat: 'chat' } as const;
 
 /** A one-step workflow, as schedules and the schedule_* tools describe it. */
 export interface OneStep {
-  agentId: string;
+  /** The step's model; null: not picked (the workflow can't be turned on until it is). */
+  modelId: string | null;
   title?: string;
   prompt: string;
   kind: ScheduleKind;
   cron?: string | null;
   at?: string | null;
   timezone?: string;
+  /** A new chat each run (else one chat that keeps its history). */
   createCard?: boolean;
   enabled?: boolean;
   /** omitted = the default project; null = global. */
@@ -498,14 +489,14 @@ export class Workflows {
     for (const s of ended) {
       fields[`steps.${s.node_id}.exit`] = s.exit ?? '';
       fields[`steps.${s.node_id}.summary`] = s.summary ?? '';
-      fields[`steps.${s.node_id}.task`] = s.card_id ? this.kanban.ref(s.card_id) : '';
+      fields[`steps.${s.node_id}.chat`] = s.card_id ?? '';
     }
     return { runId, fields };
   }
 
   /**
    * The fields a step can use ({{field}}), for the editor's « Insert a field » (#258): what every run has, what the
-   * trigger brings (task, PR, event), and the steps that can come before `nodeId` (all steps when omitted). Each comes
+   * trigger brings (chat, PR, event), and the steps that can come before `nodeId` (all steps when omitted). Each comes
    * with its value in the latest run that knew it.
    */
   fields(workflowId: string, nodeId?: string): WorkflowField[] {
@@ -513,10 +504,10 @@ export class Workflows {
     const t = this.trigger(workflowId);
     if (nodeId && !this.node(workflowId, nodeId)) throw new NotFoundError(`workflow ${workflowId} has no step ${nodeId}`);
     const groups: [FieldGroup, boolean][] = [['run', false]];
-    if (t.kind === 'task' || t.kind === 'pr') groups.push(['event', false], ['task', false], ['project', false]);
-    if (t.kind === 'task') groups.push(['pr', true]); // the task's latest linked PR, read when a step uses it (#261)
+    if (t.kind === 'task' || t.kind === 'pr') groups.push(['event', false], ['chat', false], ['project', false]);
+    if (t.kind === 'task') groups.push(['pr', true]); // the chat's latest linked PR, read when a step uses it (#261)
     if (t.kind === 'pr') groups.push(['pr', false]);
-    if (t.kind === 'manual') groups.push(['task', true], ['pr', true], ['project', !w.project_id]);
+    if (t.kind === 'manual') groups.push(['chat', true], ['pr', true], ['project', !w.project_id]);
     if (t.kind === 'time' && w.project_id) groups.push(['project', false]);
     if (t.kind === 'webhook') groups.push(['payload', false], ...(w.project_id ? [['project', false] as [FieldGroup, boolean]] : []));
     groups.push(['previous', true], ['last', true]);
@@ -537,7 +528,7 @@ export class Workflows {
     const before = nodeId ? this.upstream(workflowId, nodeId) : this.nodes(workflowId).filter((n) => n.kind !== 'trigger').map((n) => n.id);
     for (const id of before) {
       const n = this.node(workflowId, id)!;
-      for (const k of ['exit', 'summary', 'task'] as const) {
+      for (const k of ['exit', 'summary', 'chat'] as const) {
         const field = `steps.${id}.${k}`;
         out.push({ field, label: `« ${stepTitle(n)} »: ${STEP_FIELD_LABEL[k]}`, optional: true, example: example(field) });
       }
@@ -600,7 +591,7 @@ export class Workflows {
     return this.get(id);
   }
 
-  /** A « trigger → one agent step » workflow: what a schedule was. Used by the schedule_* tools and built-ins. */
+  /** A « trigger → one chat step » workflow: what a schedule was. Used by built-ins. */
   createOneStep(s: OneStep, by: string, id?: string): Workflow {
     const title = s.title?.trim() || firstLine(s.prompt);
     const trigger: TriggerConfig = { kind: 'time', repeat: s.kind, cron: s.kind === 'cron' ? (s.cron ?? null) : null, at: s.kind === 'at' ? (s.at ?? null) : null, timezone: s.timezone ?? localTimeZone() };
@@ -610,7 +601,7 @@ export class Workflows {
         enabled: s.enabled ?? true,
         nodes: [
           { id: 'trigger', kind: 'trigger', x: 40, y: 120, config: trigger },
-          { id: 'step1', kind: 'agent', x: 300, y: 120, config: { title, agentId: s.agentId, prompt: s.prompt, newTaskEachRun: s.createCard ?? false } },
+          { id: 'step1', kind: 'agent', x: 300, y: 120, config: { title, modelId: s.modelId, effort: null, prompt: s.prompt, newTaskEachRun: s.createCard ?? false } },
         ],
         edges: [{ from: 'trigger', exit: 'start', to: 'step1' }],
         ...(s.projectId !== undefined ? { projectId: s.projectId } : {}),
@@ -1230,11 +1221,11 @@ export class Workflows {
       ? `${on.how}${on_}`
       : trigger === 'manual'
         ? `run by hand${on_}`
-        : trigger === 'task' && subject && this.cardOrNull(subject.cardId)?.board === 'direct'
-          ? // #561: a chat's event is said as one (« chat « Fix login » asks for review »), never a « task event ».
+        : trigger === 'task' && subject
+          ? // #561: a chat's event is said as one (« chat « Fix login » asks for review »).
             `${this.subjectText(subject)} ${on.event?.name === 'review_requested' ? 'asks for review' : `event « ${on.event?.name ?? '?'} »`}${change}`
-          : trigger === 'task' || trigger === 'pr'
-          ? `${trigger === 'task' ? 'task' : 'PR'} event « ${on.event?.name ?? '?'} »${on_}${change}`
+          : trigger === 'pr'
+          ? `PR event « ${on.event?.name ?? '?'} »${on_}${change}`
           : trigger === 'webhook'
             ? 'a webhook call'
             : `${describeTrigger(t)}${late}`;
@@ -1423,7 +1414,7 @@ export class Workflows {
   private setupOf(nodes: WorkflowNode[]): string | null {
     const parts = new Set<string>();
     for (const n of nodes) {
-      if (n.kind === 'agent' && isModelStep(n.config) && !n.config.modelId) parts.add(n.config.verdict ? 'the review model' : `the model of « ${stepTitle(n)} »`);
+      if (n.kind === 'agent' && !n.config.modelId) parts.add(n.config.verdict ? 'the review model' : `the model of « ${stepTitle(n)} »`);
       if (n.kind === 'action' && n.config.do === 'mergePr' && !n.config.when) parts.add('how PRs merge');
     }
     return parts.size ? `Off until you pick ${[...parts].join(' and ')}.` : null;
@@ -1558,7 +1549,7 @@ export class Workflows {
     const w = this.row(run.workflow_id);
     const by = 'workflow:' + w.id;
     try {
-      if (node.kind === 'agent' && isModelStep(node.config) && !node.config.inThread) return this.startModelChat(run.id, node, fill(node.config.prompt) + this.footer(run, w), step.id);
+      if (node.kind === 'agent' && !node.config.inThread) return this.startModelChat(run.id, node, fill(node.config.prompt) + this.footer(run, w), step.id);
       if (node.kind === 'agent' && node.config.inThread) {
         // Tried again (#273): the prompt is posted again and the agent woken by driveThreads.
         const d = dataOf(step) as ThreadData;
@@ -1824,20 +1815,20 @@ export class Workflows {
   private liveFields(run: RunRow, steps: StepRow[]): Record<string, string> {
     const f = { ...this.baseFields(run) };
     const card = run.subject_card ? this.cardOrNull(run.subject_card) : null;
-    if (card) Object.assign(f, this.taskFields(card));
+    if (card) Object.assign(f, this.chatFields(card));
     const pr = this.prOf(run, null);
     if (pr) Object.assign(f, this.prFields(pr));
     for (const s of steps.filter((x) => x.ended_at && x.kind !== 'trigger')) {
       f[`steps.${s.node_id}.exit`] = s.exit ?? '';
       f[`steps.${s.node_id}.summary`] = s.summary ?? '';
-      f[`steps.${s.node_id}.task`] = s.card_id ? this.kanban.ref(s.card_id) : '';
+      f[`steps.${s.node_id}.chat`] = s.card_id ?? '';
     }
     const prev = steps.filter((s) => s.kind === 'agent' && (s.state === 'done' || s.state === 'failed')).at(-1);
     if (prev) {
       f['previous.summary'] = prev.summary ?? '';
-      f['previous.task'] = prev.card_id ? this.kanban.ref(prev.card_id) : '';
+      f['previous.chat'] = prev.card_id ?? '';
     }
-    // The step that ended just before (#263): one « Back to the builder » note serves every exit wired to it.
+    // The step that ended just before (#263): one « Back to the chat » note serves every exit wired to it.
     const last = steps.filter((s) => s.ended_at && s.kind !== 'trigger').at(-1);
     if (last) {
       const n = this.node(run.workflow_id, last.node_id);
@@ -1848,16 +1839,8 @@ export class Workflows {
     return f;
   }
 
-  private taskFields(card: Card): Record<string, string> {
-    return {
-      'task.id': card.id,
-      'task.ref': cardRef(card),
-      'task.title': card.title,
-      'task.body': card.body,
-      'task.status': card.status,
-      'task.assignee': card.assignee ?? '',
-      'task.priority': String(card.priority),
-    };
+  private chatFields(card: Card): Record<string, string> {
+    return { 'chat.id': card.id, 'chat.title': card.title };
   }
 
   private prFields(pr: PrRow): Record<string, string> {
@@ -1927,9 +1910,6 @@ export class Workflows {
       if (pid) signalGroup(pid, 'SIGKILL'); // its result finds the step ended and only cleans up
       const rc = dataOf(s).chat;
       if (rc) this.stopChats.push(rc); // its review chat's run (#549), once this commits
-      if (dataOf(s).thread) continue; // the task is the run's own task, not the step's: it stays as it is
-      const c = s.card_id ? this.cardOrNull(s.card_id) : null;
-      if (c && !['done', 'closed', 'archived'].includes(c.status)) this.kanban.update(c.id, { status: 'closed' }, by);
     }
   }
 
@@ -2188,35 +2168,12 @@ export class Workflows {
     }
   }
 
-  /* ── Agent steps in the task thread (#273) ── */
+  /* ── Chat steps (#273, #561) ── */
 
-  /**
-   * The agent of a thread step: the one chosen in the step, never another (#334). Missing, disabled or not a member of
-   * the task's project is the reason the step couldn't run, with where to fix it. With « Verdict on the PR » it becomes
-   * the task's reviewer as the step starts: pr_validate is offered to it alone.
-   */
-  private threadAgent(node: AgentNode, card: Card, workflow: string, setReviewer = true): { id: string } | { couldnt: string } {
-    if (isModelStep(node.config)) {
-      // A model step (#561): the built-in chat runs it, on the step's model.
-      if (!node.config.modelId) return { couldnt: `no model picked: pick one in « ${stepTitle(node)} » of workflow « ${workflow} »` };
-      if (setReviewer && node.config.verdict && card.reviewer !== CHAT_AGENT) {
-        this.db.prepare('UPDATE cards SET reviewer = ? WHERE id = ?').run(CHAT_AGENT, card.id);
-        this.kanban.emit(card.id);
-      }
-      return { id: CHAT_AGENT };
-    }
-    const id = node.config.agentId;
-    const where = `choose one in « ${stepTitle(node)} » of workflow « ${workflow} »`;
-    if (!id) return { couldnt: `no agent chosen: ${where}` };
-    const a = this.db.prepare('SELECT enabled FROM agents WHERE id = ?').get(id) as { enabled: number } | undefined;
-    if (!a) return { couldnt: `agent @${id} does not exist: ${where}` };
-    if (!a.enabled) return { couldnt: `@${id} is off: turn it on, or ${where}` };
-    if (!isMember(this.db, card.projectId, id)) return { couldnt: `@${id} is not a member of ${projectRow(this.db, card.projectId).name}: add it, or ${where}` };
-    if (setReviewer && node.config.verdict && card.reviewer !== id) {
-      this.db.prepare('UPDATE cards SET reviewer = ? WHERE id = ?').run(id, card.id);
-      this.kanban.emit(card.id);
-    }
-    return { id };
+  /** A chat step runs on its model (#561): none picked is the reason the step couldn't run, with where to pick one. */
+  private threadAgent(node: AgentNode, workflow: string): { id: string } | { couldnt: string } {
+    if (!node.config.modelId) return { couldnt: `no model picked: pick one in « ${stepTitle(node)} » of workflow « ${workflow} »` };
+    return { id: CHAT_AGENT };
   }
 
   /** Thread steps whose agent is not woken yet: the prompt goes in the thread and the agent starts there, once the thread is free. */
@@ -2263,14 +2220,14 @@ export class Workflows {
       if (sp?.state === 'failed') return this.tx(() => this.markCouldnt(run.id, step.id, `its chat's folder could not be made: ${sp.error ?? 'unknown error'}`));
     }
     // A model step set to « In the asking chat » (#561, newTaskEachRun off) works in that chat itself.
-    const inAsking = isModelStep(node.config) && !node.config.newTaskEachRun;
+    const inAsking = !node.config.newTaskEachRun;
     if (!d.chat && !inAsking && this.subAgentChat(card.id)) {
       // The run's PR is a sub-agent chat's (#549): the step works in a fresh chat of its own, made with its id stored.
-      const who = this.threadAgent(node, card, this.row(run.workflow_id).name, false);
+      const who = this.threadAgent(node, this.row(run.workflow_id).name);
       if ('couldnt' in who) return this.tx(() => this.markCouldnt(run.id, step.id, who.couldnt));
       const builder = card;
       this.tx(() => {
-        const made = this.reviewChat(run, step, node, builder, who.id);
+        const made = this.reviewChat(run, step, node, builder);
         d = { ...d, chat: made };
         this.db.prepare('UPDATE workflow_run_steps SET card_id = ? WHERE id = ?').run(made, step.id);
         this.storeThreadRun(step.id, d);
@@ -2279,7 +2236,6 @@ export class Workflows {
       this.kanban.emit(card.id);
       this.bus.emit({ type: 'chat.tree', kind: 'spawned', parentId: builder.id, chatId: card.id, state: 'waiting' });
     }
-    const kind = d.chat || card.board === 'direct' ? 'chat' : 'work';
     const runs = () => this.db.prepare('SELECT id, agent_id FROM runs WHERE card_id = ? ORDER BY started_at, rowid').all(card.id) as { id: string; agent_id: string }[];
     // A kill between the wake and storing its run: the run it started is the one after runsBefore.
     if (d.posted && d.agent) {
@@ -2287,13 +2243,13 @@ export class Workflows {
       if (adopted) return this.tx(() => this.storeThreadRun(step.id, { ...d, runId: adopted.id }));
     }
     if (this.db.prepare("SELECT 1 FROM runs WHERE card_id = ? AND status = 'running'").get(card.id)) return; // the thread is busy: after that run
-    const who = this.threadAgent(node, card, this.row(run.workflow_id).name);
+    const who = this.threadAgent(node, this.row(run.workflow_id).name);
     if ('couldnt' in who) return this.tx(() => this.markCouldnt(run.id, step.id, who.couldnt));
     const events = (this.db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM card_events WHERE card_id = ?').get(card.id) as { n: number }).n;
     const seqBefore = this.kanban.messages(card.id).at(-1)?.seq ?? 0;
     const next: ThreadData = { ...d, posted: true, agent: who.id, runsBefore: runs().length, runId: null, eventsBefore: events, seqBefore };
     this.tx(() => this.storeThreadRun(step.id, next));
-    const runId = threads.wake(card.id, who.id, d.prompt, kind);
+    const runId = threads.wake(card.id, d.prompt);
     if (runId) this.tx(() => this.storeThreadRun(step.id, { ...next, runId }));
   }
 
@@ -2304,17 +2260,17 @@ export class Workflows {
   }
 
   /**
-   * A review chat (#549), inside the caller's transaction: a child of the builder chat, run by the step's agent, its title
+   * A review chat (#549), inside the caller's transaction: a child of the builder chat on the step's model, its title
    * « Review · PR N », no earlier context (its first message is the step's prompt, posted as its run starts). Outside the
-   * depth limit and with no folder of its own (it works in its agent's workspace): it starts no sub-agent.
+   * depth limit: it starts no sub-agent.
    */
-  private reviewChat(run: RunRow, step: StepRow, node: AgentNode, builder: Card, agentId: string): string {
+  private reviewChat(run: RunRow, step: StepRow, node: AgentNode, builder: Card): string {
     const pr = this.prOf(run, null);
     const depth = (this.db.prepare('SELECT depth FROM chat_children WHERE chat_id = ?').pluck().get(builder.id) as number | undefined) ?? 0;
     // A model step (#561): the chat runs on the step's model and effort.
-    const chat = this.kanban.insertChildChat(agentId, builder.projectId, node.config.modelId ?? null, 'workflow:' + run.workflow_id);
+    const chat = this.kanban.insertChildChat(builder.projectId, node.config.modelId ?? null, 'workflow:' + run.workflow_id);
     const title = `${node.config.verdict ? 'Review' : stepTitle(node)}${pr ? ` · PR ${pr.number}` : ''}`.slice(0, 200);
-    this.db.prepare('UPDATE cards SET title = ?, reviewer = ?, effort = ? WHERE id = ?').run(title, node.config.verdict ? agentId : null, node.config.effort ?? null, chat.id);
+    this.db.prepare('UPDATE cards SET title = ?, effort = ? WHERE id = ?').run(title, node.config.effort ?? null, chat.id);
     this.db
       .prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace_state, review_pr, created_at) VALUES (?, ?, ?, 'ready', ?, ?)")
       .run(chat.id, builder.id, depth + 1, pr?.url ?? '', this.now().toISOString());
@@ -2324,7 +2280,7 @@ export class Workflows {
 
   /**
    * A message from a step to a sub-agent chat (#549), with the wake it owes, inside the caller's transaction (the tree's
-   * outbox, chat_wakes): « Back to the builder », the merge. Shown and started once the transaction commits.
+   * outbox, chat_wakes): « Back to the chat », the merge. Shown and started once the transaction commits.
    */
   private tellChat(chatId: string, text: string): void {
     const m = this.kanban.insertInTx(chatId, 'user', 'system', [{ type: 'text', text }]);
@@ -2530,14 +2486,14 @@ export class Workflows {
     return text.replace(/\{\{([^{}]*)\}\}/g, (_m, raw: string) => {
       const f = raw.trim();
       if (f === 'previous.summary') return prev?.summary ?? '(no previous step)';
-      if (f === 'previous.task') return prev?.card_id ? this.kanban.ref(prev.card_id) : '(no previous task)';
+      if (f === 'previous.chat') return prev?.card_id ?? '(no previous chat step)';
       const step = f.match(STEP_FIELD);
       if (step) {
-        const [, nodeId, part] = step as unknown as [string, string, 'exit' | 'summary' | 'task'];
+        const [, nodeId, part] = step as unknown as [string, string, 'exit' | 'summary' | 'chat'];
         if (!this.node(run.workflow_id, nodeId)) throw new FieldError(`{{${f}}}: this workflow has no step ${nodeId}`);
         const s = all.filter((x) => x.node_id === nodeId && x.ended_at).at(-1);
         if (!s) throw new FieldError(`{{${f}}}: step ${nodeId} has not ended in this run yet`);
-        return part === 'exit' ? (s.exit ?? '') : part === 'summary' ? (s.summary ?? '') : s.card_id ? this.kanban.ref(s.card_id) : '';
+        return part === 'exit' ? (s.exit ?? '') : part === 'summary' ? (s.summary ?? '') : (s.card_id ?? '');
       }
       if (f in fields) return fields[f]!;
       if (f === 'payload' || f.startsWith('payload.'))
@@ -2563,11 +2519,11 @@ export class Workflows {
 
   private startedHow(run: RunRow): string {
     if (run.trigger === 'time') return 'by its time trigger';
-    if (run.trigger === 'manual') return run.subject_card ? `by hand on ${this.subjectText({ cardId: run.subject_card, prUrl: run.subject_pr })}` : 'by hand, on no task';
+    if (run.trigger === 'manual') return run.subject_card ? `by hand on ${this.subjectText({ cardId: run.subject_card, prUrl: run.subject_pr })}` : 'by hand, on no chat';
     if (run.trigger === 'webhook') return 'by a webhook call';
-    if (run.trigger === 'task' && run.subject_card && this.cardOrNull(run.subject_card)?.board === 'direct')
+    if (run.trigger === 'task' && run.subject_card)
       return run.event === 'review_requested' ? `when ${this.subjectText({ cardId: run.subject_card, prUrl: null })} asked for review` : `by an event « ${run.event} » of ${this.subjectText({ cardId: run.subject_card, prUrl: null })}`;
-    return `by the ${run.trigger === 'pr' ? 'PR' : 'task'} event « ${run.event} »`;
+    return `by the ${run.trigger === 'pr' ? 'PR' : 'chat'} event « ${run.event} »`;
   }
 
   /** The run's stored fields, with run.* and workflow.* (always known, also for runs from before #258). */
@@ -2585,7 +2541,7 @@ export class Workflows {
   private contextFields(subject: WorkflowRunSubject | null, ev: EventRow | undefined, data: EventData | undefined, w: WfRow): Record<string, string> {
     const f: Record<string, string> = {};
     const card = subject ? this.cardOrNull(subject.cardId) : null;
-    if (card) Object.assign(f, this.taskFields(card));
+    if (card) Object.assign(f, this.chatFields(card));
     const projectId = card?.projectId ?? w.project_id;
     if (projectId) {
       const p = projectRow(this.db, projectId);
@@ -2617,8 +2573,8 @@ export class Workflows {
 
   private subjectText(s: WorkflowRunSubject): string {
     const card = this.cardOrNull(s.cardId);
-    // A chat has no task number (#549): its title says which one.
-    const ref = !card ? s.cardId : card.board === 'direct' ? `chat « ${card.title} »` : this.kanban.ref(s.cardId);
+    // A chat has no number (#549): its title says which one.
+    const ref = card ? `chat « ${card.title} »` : s.cardId;
     return s.prUrl ? `PR #${s.prUrl.split('/').pop()} of ${ref}` : ref;
   }
 
@@ -2664,8 +2620,6 @@ export class Workflows {
       wired.add(key);
     }
     for (const n of g.nodes) {
-      if (n.kind === 'agent' && n.config.agentId && !this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(n.config.agentId))
-        throw new InvalidError(`« ${stepTitle(n)} »: agent @${n.config.agentId} does not exist`);
       if (n.kind === 'condition' && n.config.test === 'ranFewer' && !byId.has(n.config.node))
         throw new InvalidError(`« ${stepTitle(n)} » counts step ${n.config.node}, which does not exist`);
       if (n.kind === 'condition' && n.config.test === 'fields')
@@ -2675,15 +2629,13 @@ export class Workflows {
           if (!known) throw new InvalidError(`« ${stepTitle(n)} » tests ${t.field}, which no run has (the fields: GET /api/workflows/:id/fields)`);
           if ((t.op === 'gt' || t.op === 'lt') && !Number.isFinite(Number(t.value)) ) throw new InvalidError(`« ${stepTitle(n)} »: ${t.field} ${t.op} needs a number, not « ${t.value} »`);
         }
-      if (n.kind === 'action' && n.config.do === 'setAssignee' && n.config.assignee && !this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(n.config.assignee))
-        throw new InvalidError(`« ${stepTitle(n)} »: agent @${n.config.assignee} does not exist`);
-      if (n.kind === 'agent' && n.config.verdict && !n.config.inThread) throw new InvalidError(`« ${stepTitle(n)} »: a verdict on the PR is given in the task thread`);
+      if (n.kind === 'agent' && n.config.verdict && !n.config.inThread) throw new InvalidError(`« ${stepTitle(n)} »: a verdict on the PR is given in the run's chat`);
       if (isCommand(n)) {
         const name = `« ${stepTitle(n)} »`;
         if (!projectId) throw new InvalidError(`${name}: a command step needs a workflow of a project (a global workflow has no repo to check out)`);
         if (!projectRow(this.db, projectId).repo) throw new InvalidError(`${name}: project ${projectRow(this.db, projectId).name} has no GitHub repo to check out (Settings → Projects)`);
         if (/\{\{/.test(n.config.command))
-          throw new InvalidError(`${name}: no {{field}} in a command: every run field is an env var ({{task.ref}} → "$TASK_REF", {{payload.after}} → "$PAYLOAD_AFTER")`);
+          throw new InvalidError(`${name}: no {{field}} in a command: every run field is an env var ({{chat.title}} → "$CHAT_TITLE", {{payload.after}} → "$PAYLOAD_AFTER")`);
         const secrets = this.opts.command?.secrets();
         if (n.config.secrets.length && !secrets) throw new InvalidError(`${name}: this engine has no secret store`);
         const why = secrets?.stepSecretProblem(n.config.secrets, projectId);
@@ -2691,8 +2643,6 @@ export class Workflows {
       }
     }
     const t = triggers[0]!.config as TriggerConfig;
-    if (t.kind === 'task' || t.kind === 'pr')
-      for (const a of t.assignee) if (!this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(a)) throw new InvalidError(`the trigger filters on @${a}, which does not exist`);
     if (t.kind === 'time') {
       if (t.repeat === 'cron' && !t.cron) throw new InvalidError('the trigger repeats on a cron: give the cron expression');
       if (t.repeat === 'at' && !t.at) throw new InvalidError('the trigger runs once: give the date and time');
@@ -2701,7 +2651,7 @@ export class Workflows {
     return t;
   }
 
-  /** Replace nodes and edges, keeping each agent step's own task (by node id). Inside a transaction. */
+  /** Replace nodes and edges, keeping each chat step's own chat (by node id). Inside a transaction. */
   private writeGraph(id: string, g: WorkflowGraph): void {
     const own = new Map(this.nodes(id).map((n) => [n.id, n.own_card_id]));
     this.db.prepare('DELETE FROM workflow_nodes WHERE workflow_id = ?').run(id);
@@ -2718,32 +2668,6 @@ export class Workflows {
     const [next] = upcoming(when, this.now());
     if (!next) throw new InvalidError(`${when.at} is in the past: pick a later time`);
     return next;
-  }
-
-  /** An agent step's own task, created on first use (again if the user deleted or archived it). */
-  private ownCard(workflowId: string, node: Extract<WorkflowNode, { kind: 'agent' }>, by: string): Card {
-    const row = this.db.prepare('SELECT own_card_id FROM workflow_nodes WHERE workflow_id = ? AND id = ?').get(workflowId, node.id) as { own_card_id: string | null };
-    if (row.own_card_id && this.db.prepare("SELECT 1 FROM cards WHERE id = ? AND status != 'archived'").get(row.own_card_id)) return this.kanban.get(row.own_card_id);
-    const card = this.kanban.create(
-      {
-        title: stepTitle(node).slice(0, 200),
-        body: `The task of step « ${stepTitle(node)} » in workflow ${workflowId}. Each run posts the prompt in this chat and reopens the task, so the conversation keeps what earlier runs did.`,
-        assignee: node.config.agentId,
-        status: 'todo',
-        projectId: this.projectOf(workflowId),
-      },
-      by,
-    );
-    this.db.prepare('UPDATE workflow_nodes SET own_card_id = ? WHERE workflow_id = ? AND id = ?').run(card.id, workflowId, node.id);
-    return card;
-  }
-
-  /** The handoff the agent wrote (task_complete or task_request_review) since the step started. */
-  private handoff(cardId: string, since: string): string | null {
-    const r = this.db
-      .prepare("SELECT payload FROM card_events WHERE card_id = ? AND kind IN ('completed', 'review_requested') AND at >= ? ORDER BY rowid DESC LIMIT 1")
-      .get(cardId, since) as { payload: string } | undefined;
-    return r ? ((JSON.parse(r.payload) as { summary?: string }).summary ?? null) : null;
   }
 
   private lastUserText(cardId: string, since: string): string | null {
