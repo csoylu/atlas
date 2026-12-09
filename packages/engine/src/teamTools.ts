@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CHAT_AGENT, currentToolName, FREE_PROJECT, MEMORY_BUDGET, MEMORY_BUDGET_GLOBAL, MEMORY_TEXT_MAX, MemoryKind, TODO_LIMIT, TodoItem, type Memory } from '@atlas/shared';
-import { renderTodos } from './context.ts';
+import { renderTodos, searchSummary } from './context.ts';
+import { imageLine } from './images.ts';
 import type { Kanban } from './kanban.ts';
 import { GLOBAL, inView, kindTag, memoryRef, parseMemoryRef, SHARED, type Memories, type Source, type View } from './memory.ts';
 import type { ToolSpec } from './providers/types.ts';
@@ -123,6 +124,45 @@ export const TEAM_TOOLS = {
     run: ({ query }, ctx) => {
       const found = ctx.memories.search(viewOf(ctx), query);
       return found.length ? found.map(memoryLine).join('\n') : `no memory matches "${query}"`;
+    },
+  }),
+  history_search: tool({
+    description:
+      "Your conversation's full transcript, summarized or dropped parts included. query: messages containing it (any case); " +
+      'seq: one message in full (seq from results or "#n").',
+    input: z.object({ query: z.string().min(2).optional(), seq: z.number().int().positive().optional() }).refine((i) => i.query || i.seq, 'give a query or a seq'),
+    run: ({ query, seq }, { kanban, cardId }) => {
+      // Messages the user rewound (hidden from the chat) can still be found, marked as such.
+      const messages = kanban.messages(cardId, { rewound: true });
+      // Earlier searches would match themselves: leave them out.
+      const own = new Set(messages.flatMap((m) => m.content.flatMap((b) => (b.type === 'tool_use' && b.name === 'history_search' ? [b.id] : []))));
+      const tag = (m: { rewound?: boolean }) => (m.rewound ? ' [rewound by the user: not part of the conversation]' : '');
+      const textOf = (m: (typeof messages)[number]) =>
+        m.content
+          .flatMap((b) => {
+            if (b.type === 'text') return [b.text];
+            if (b.type === 'tool_use') return own.has(b.id) ? [] : [`→ ${b.name} ${JSON.stringify(b.input)}`];
+            if (b.type === 'tool_result') return own.has(b.tool_use_id) ? [] : [`← ${b.content}`, ...(b.images ?? []).map(imageLine)];
+            if (b.type === 'image') return [imageLine(b)];
+            if (b.type === 'server_tool_use') return [`→ ${b.name} ${JSON.stringify(b.input)}`];
+            if (b.type === 'web_search_tool_result') return [`← ${searchSummary(b.content)}`];
+            return [];
+          })
+          .join('\n');
+      if (seq) {
+        const m = messages.find((x) => x.seq === seq);
+        if (!m) throw new Error(`no message #${seq} (this transcript has ${messages.length})`);
+        const t = textOf(m);
+        return `#${m.seq} ${m.author}${tag(m)} (${m.at}):\n${t.length > 20_000 ? t.slice(0, 20_000) + `\n… (${t.length - 20_000} more chars)` : t}`;
+      }
+      const q = query!.toLowerCase();
+      const lines = messages.flatMap((m) => {
+        const t = textOf(m);
+        const i = t.toLowerCase().indexOf(q);
+        return i < 0 ? [] : [`#${m.seq} ${m.author}${tag(m)}: …${t.slice(Math.max(0, i - 150), i + q.length + 150).replace(/\s+/g, ' ')}…`];
+      });
+      if (!lines.length) return `no message contains "${query}"`;
+      return (lines.length > 15 ? lines.slice(-15) : lines).join('\n') + (lines.length > 15 ? `\n(${lines.length - 15} older matches not shown)` : '');
     },
   }),
 } satisfies Record<string, TeamTool<z.ZodType>>;

@@ -9,7 +9,8 @@ import type { ModelRequest, ModelResponse, OnDelta, Provider } from './providers
 import type { SecretStore } from './secrets.ts';
 import { CHILD_DIR } from './children.ts';
 import { cloneDir, freeChatsDir, projectFilesDir } from './projects.ts';
-import { agentlessTool } from './runner.ts';
+import { chatTool } from './runner.ts';
+import { howToWork } from './run/prompt.ts';
 import { startEngine, type EngineOptions } from './index.ts';
 
 /**
@@ -66,7 +67,7 @@ async function setup(answers: Record<string, Answer>, o: Parameters<typeof launc
   const store = new MemoryStore();
   const t = await launch({ provider: fake, secrets: store, env: {}, ...o });
   const e = t.engine;
-  e.projects.create({ name: 'Immobilier', repo: null, lead: 'atlas', members: [] });
+  e.projects.create({ name: 'Immobilier', repo: null });
   const newChat = async (project: string | null) => {
     const r = await t.call<Card>('POST', '/chats', { project });
     expect(r.status).toBe(201);
@@ -88,11 +89,11 @@ describe('a chat without a named agent: its model (#560)', () => {
     const e = t.engine;
     expect((await t.call('PATCH', '/settings', { defaultModel: null })).status).toBe(200);
     const chat = await t.newChat('immobilier');
-    expect(chat).toMatchObject({ assignee: 'chat', projectId: 'immobilier', board: 'direct', runChat: false });
+    expect(chat).toMatchObject({ projectId: 'immobilier', runChat: false });
     await t.ready(chat.id);
     await t.say(chat.id, 'JOB-M: hello');
     await eventually(() => e.db.prepare("SELECT error FROM runs WHERE card_id = ? AND status = 'failed'").pluck().get(chat.id) !== undefined, { what: 'the failed run' });
-    expect(e.db.prepare('SELECT error FROM runs WHERE card_id = ?').pluck().get(chat.id)).toMatch(/^no model for this chat: pick one above the composer/);
+    expect(e.db.prepare('SELECT error FROM runs WHERE card_id = ?').pluck().get(chat.id)).toMatch(/^no model picked for this chat: pick one above the composer/);
     expect(t.fake.calls.filter((c) => c.req.tools?.length)).toHaveLength(0);
 
     // The app's default (Settings → Models).
@@ -137,14 +138,9 @@ describe('a chat without a named agent: its prompt and tools (#560)', () => {
     await t.answered(chat.id, 'ok');
     const req = t.fake.calls[0]!.req;
     const how = (s: string) => s.slice(s.indexOf('# How to work'), s.indexOf('# Workspace'));
-    // The same « How to work » as a named agent's chat.
-    const named = e.kanban.newChat('atlas', 'immobilier');
-    t.fake.answers['JOB-N'] = () => text('named');
-    await t.say(named.id, 'JOB-N: go');
-    await eventually(() => t.fake.calls.length === 2);
-    await t.idle(named.id);
+    // « How to work » word for word (#562: the prompt went down to two modes, this section untouched).
+    expect(req.system).toContain(howToWork('the user', null).join('\n'));
     expect(how(req.system)).toContain('- Before building anything non-trivial');
-    expect(how(req.system)).toBe(how(t.fake.calls[1]!.req.system));
     expect(req.system).toContain('A chat with');
     expect(req.system).toContain('# Immobilier: instructions');
     expect(req.system).toContain('Four houses: keep every quote.');
@@ -156,9 +152,8 @@ describe('a chat without a named agent: its prompt and tools (#560)', () => {
     expect(tools).toEqual(expect.arrayContaining(['shell', 'memory_add', 'artifact_create', 'agent_run', 'history_search', 'secret_set']));
     for (const n of tools) expect(n.startsWith('task_') || n.startsWith('schedule_') || n === 'agent_message').toBe(false);
     expect(tools).not.toContain('message_parent');
-    expect(agentlessTool('task_create', 'immobilier')).toBe(false);
-    expect(agentlessTool('secret_set', 'free')).toBe(false);
-    expect(agentlessTool('secret_set', 'immobilier')).toBe(true);
+    expect(chatTool('secret_set', 'free')).toBe(false);
+    expect(chatTool('secret_set', 'immobilier')).toBe(true);
   });
 
   it('a tool not offered is refused, never run', async () => {
@@ -166,11 +161,12 @@ describe('a chat without a named agent: its prompt and tools (#560)', () => {
     await t.call('PATCH', '/settings', { defaultModel: 'sonnet' });
     const chat = await t.newChat('immobilier');
     await t.ready(chat.id);
-    const before = t.engine.kanban.list().length;
+    const count = () => t.engine.db.prepare('SELECT COUNT(*) FROM cards').pluck().get() as number;
+    const before = count();
     await t.say(chat.id, 'JOB-X: go');
     await t.answered(chat.id, 'refused');
-    expect(t.toolOut(chat.id)).toContain('task_create is not available in this chat');
-    expect(t.engine.kanban.list().length).toBe(before);
+    expect(t.toolOut(chat.id)).toContain('unknown tool task_create');
+    expect(count()).toBe(before);
   });
 });
 
@@ -234,8 +230,7 @@ describe('a chat without a named agent: its workspace (#560)', () => {
     );
     const e = t.engine;
     await t.call('PATCH', '/settings', { defaultModel: 'sonnet' });
-    e.projects.create({ name: 'Repo', repo: 'o/r', lead: 'atlas', members: [] });
-    await eventually(() => e.projects.get('repo').members.every((m) => m.cloneState !== 'cloning'), { timeout: 15_000 });
+    e.projects.create({ name: 'Repo', repo: 'o/r' });
     const before = clones;
     // origin moves on: the chat starts from origin.
     writeFileSync(join(src, 'README.md'), 'v2\n');
@@ -262,7 +257,7 @@ describe('a chat without a named agent: its workspace (#560)', () => {
     const t = await setup({ 'JOB-E': () => text('ok') }, { projects: { clone: async () => { throw new Error('no network'); } } } as Partial<EngineOptions>);
     const e = t.engine;
     await t.call('PATCH', '/settings', { defaultModel: 'sonnet' });
-    e.projects.create({ name: 'Repo', repo: 'o/r', lead: 'atlas', members: [] });
+    e.projects.create({ name: 'Repo', repo: 'o/r' });
     const chat = await t.newChat('repo');
     await eventually(() => e.db.prepare('SELECT state FROM chat_spaces WHERE chat_id = ?').pluck().get(chat.id) === 'failed', { timeout: 10_000 });
     expect(t.texts(chat.id).at(-1)).toMatch(/^system: This chat could not start: its workspace could not be made \(.*no network/);
@@ -277,28 +272,26 @@ describe('a chat without a named agent: secrets and memory (#560)', () => {
     const t = await setup({
       // Each chat's later message (« remember ») asks for a memory_add.
       'JOB-1': (req, n) =>
-        !seen(req, 'remember') ? shellThen('echo "G=[$GH_TOKEN]"')(req, n) : called(req, 'memory_add') ? text('saved') : [use('memory_add', { kind: 'rule', scope: 'self', text: 'chat self rule' })],
+        !seen(req, 'remember') ? shellThen('echo "G=[$GH_TOKEN]"')(req, n) : called(req, 'memory_add') ? text('saved') : [use('memory_add', { kind: 'rule', scope: 'project', text: 'chat self rule' })],
       'JOB-2': (req, n) =>
         !seen(req, 'remember')
           ? shellThen('echo "G=[$GH_TOKEN]"')(req, n)
           : called(req, 'memory_add')
             ? text(seen(req, 'only the global memory') ? 'refused' : 'saved?')
-            : [use('memory_add', { kind: 'rule', scope: 'shared', text: 'free shared' })],
+            : [use('memory_add', { kind: 'rule', scope: 'project', text: 'free shared' })],
     });
     const e = t.engine;
     await t.call('PATCH', '/settings', { defaultModel: 'sonnet' });
     // Granted to every agent (the old grant) and to Immobilier.
     expect((await t.call('POST', '/secrets', { name: 'GH_TOKEN', value: GH })).status).toBe(201);
     expect((await t.call('POST', '/projects/atlas/secrets/GH_TOKEN')).status).toBe(200);
-    expect(e.secrets.envFor('chat', 'immobilier', {}, 'echo').GH_TOKEN).toBeUndefined();
+    expect(e.secrets.envFor('immobilier', {}, 'echo').GH_TOKEN).toBeUndefined();
     await t.call('POST', '/projects/immobilier/secrets/GH_TOKEN');
-    expect(e.secrets.envFor('chat', 'immobilier', {}, 'echo').GH_TOKEN).toBe(GH);
-    await t.call('POST', '/projects/atlas/secrets/GH_TOKEN').catch(() => undefined);
-    expect(e.secrets.envFor('chat', 'free', {}, 'echo').GH_TOKEN).toBeUndefined();
+    expect(e.secrets.envFor('immobilier', {}, 'echo').GH_TOKEN).toBe(GH);
+    expect(e.secrets.envFor('free', {}, 'echo').GH_TOKEN).toBeUndefined();
 
     await t.call('POST', '/memories', { kind: 'rule', scope: 'global', text: 'GLOBAL-RULE answer briefly' });
     await t.call('POST', '/memories', { kind: 'rule', scope: 'shared', projectId: 'immobilier', text: 'IMMO-RULE keep invoices' });
-    await t.call('POST', '/memories', { kind: 'rule', scope: 'agent:atlas', projectId: 'immobilier', text: 'ATLAS-OWN rule' });
 
     const proj = await t.newChat('immobilier');
     const free = await t.newChat(null);
@@ -316,16 +309,15 @@ describe('a chat without a named agent: secrets and memory (#560)', () => {
     expect(sys('JOB-1').system).toContain('$GH_TOKEN');
     expect(sys('JOB-1').system).toContain('IMMO-RULE keep invoices');
     expect(sys('JOB-1').system).toContain('GLOBAL-RULE answer briefly');
-    expect(sys('JOB-1').system).not.toContain('ATLAS-OWN');
     expect(sys('JOB-1').system).not.toContain('Yours in');
     expect(sys('JOB-2').system).not.toContain('GH_TOKEN');
     expect(sys('JOB-2').system).toContain('GLOBAL-RULE answer briefly');
     expect(sys('JOB-2').system).not.toContain('IMMO-RULE');
     expect(sys('JOB-2').system).not.toContain('Project Free chats');
     expect(toolNames(sys('JOB-2'))).not.toContain('secret_set');
-    expect(() => e.secrets.agentSet('chat', 'free', free.id, 'X_KEY', 'v')).toThrow(/a free chat has no secrets/);
+    expect(() => e.secrets.agentSet('free', free.id, 'X_KEY', 'v')).toThrow(/a free chat has no secrets/);
 
-    // memory_add: shared is refused in a free chat; « self » in a project chat is the project's memory.
+    // memory_add: shared is refused in a free chat; « project » in a project chat is the project's memory.
     await t.say(free.id, 'remember');
     await t.answered(free.id, 'refused');
     await t.say(proj.id, 'remember');
@@ -349,7 +341,7 @@ describe('sub-agents of a chat without a named agent (#560)', () => {
     const kids = (await t.call<ChildChat[]>('GET', `/cards/${chat.id}/children`)).body;
     expect(kids).toHaveLength(1);
     const kid = t.engine.kanban.get(kids[0]!.chatId);
-    expect(kid).toMatchObject({ assignee: 'chat', projectId: 'immobilier', parentChat: chat.id });
+    expect(kid).toMatchObject({ projectId: 'immobilier', parentChat: chat.id });
     expect(kids[0]!.workspace).toBe(join(projectFilesDir(t.dataDir, 'immobilier'), CHILD_DIR, kid.id));
     expect(t.toolOut(kid.id)).toContain(realpathSync(kids[0]!.workspace!));
     // The child's prompt: a sub-agent's lines, with message_parent; no team.
@@ -363,7 +355,6 @@ describe('sub-agents of a chat without a named agent (#560)', () => {
 describe('a chat without a named agent across a restart (#560, rule 2)', () => {
   it('a running chat with a running child resumes and gets the result once; a folder a kill left half-made is made at the next start', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-agentless-'));
-    mkdirSync(join(dataDir, 'workspaces', 'atlas'), { recursive: true });
     const dbFile = join(dataDir, 'atlas.db');
     const hold = gate();
     const answers: Record<string, Answer> = {
@@ -374,15 +365,15 @@ describe('a chat without a named agent across a restart (#560, rule 2)', () => {
     const opts = (fake: KeyedFake) => ({ dbFile, dataDir, port: 0, memoryReview: false, manageLocal: false, providers: () => fake, env: {}, sandbox: { enabled: false } }) as EngineOptions;
     const first = await startEngine(opts(new KeyedFake(answers)));
     first.settings.update({ defaultModel: 'sonnet' });
-    first.projects.create({ name: 'Immobilier', repo: null, lead: 'atlas', members: [] });
-    const chat = first.kanban.newAgentlessChat('immobilier');
+    first.projects.create({ name: 'Immobilier', repo: null });
+    const chat = first.kanban.newChat('immobilier');
     await eventually(() => first.children.hasSpace(chat.id) && first.db.prepare('SELECT state FROM chat_spaces WHERE chat_id = ?').pluck().get(chat.id) === 'ready');
     first.kanban.appendMessage(chat.id, 'user', 'user', text('PARENT-R: go'));
-    first.dispatcher.onUserMessage(chat.id);
+    first.children.userWrote(chat.id);
     const kid = await eventually(() => first.children.list(chat.id).find((k) => k.state === 'working') ?? false, { what: 'the child running' });
     // A chat made as the engine dies: its folder is still pending.
     first.children.stop();
-    const late = first.kanban.newAgentlessChat(null);
+    const late = first.kanban.newChat(null);
     expect(first.db.prepare('SELECT state FROM chat_spaces WHERE chat_id = ?').pluck().get(late.id)).toBe('pending');
     await first.stop();
     hold.open();
@@ -398,7 +389,7 @@ describe('a chat without a named agent across a restart (#560, rule 2)', () => {
       await eventually(() => second.db.prepare('SELECT state FROM chat_spaces WHERE chat_id = ?').pluck().get(late.id) === 'ready', { what: 'the late folder' });
       expect(existsSync(join(freeChatsDir(dataDir), CHILD_DIR, late.id))).toBe(true);
       second.kanban.appendMessage(late.id, 'user', 'user', text('JOB-L: hi'));
-      second.dispatcher.onUserMessage(late.id);
+      second.children.userWrote(late.id);
       await eventually(() => second.kanban.messages(late.id).at(-1)?.content.some((b) => b.type === 'text' && b.text === 'late ok') ?? false, { what: 'the late chat answering' });
       await eventually(() => !second.runner.current(chat.id) && !second.runner.current(kid.chatId));
     } finally {

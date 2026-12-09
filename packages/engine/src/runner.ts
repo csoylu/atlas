@@ -1251,10 +1251,7 @@ function withShape(e: ModelError, wire: ModelRequest['messages']): ModelError {
   return err;
 }
 
-/**
- * Whether a chat without a named agent (#560) gets a tool: every tool but those that only make sense with tasks or a
- * team (task_*, agent_message, schedules: they act for named agents); a free chat (decision 5a) has no secrets either.
- */
+/** Whether a chat gets a tool: every tool, but a free chat (decision 5a) has no secrets. */
 export function chatTool(name: string, projectId: string): boolean {
   if (projectId === FREE_PROJECT && name.startsWith('secret_')) return false;
   return true;
