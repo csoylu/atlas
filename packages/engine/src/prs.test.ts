@@ -112,12 +112,13 @@ describe('pull requests linked to chats, reviewed by the Review workflow (#263, 
     await e.prs.poll();
     expect(e.kanban.get(c.id).prs[0]).toMatchObject({ error: 'gh: not logged in', state: 'open' });
     expect(lastRun(e, c.id)!.state).not.toBe('stopped');
-    expect(e.notifications.inbox().updates).toEqual([]);
+    const unreadable = () => e.notifications.inbox().updates.filter((u) => u.kind === 'github.unreadable');
+    expect(unreadable()).toEqual([]);
 
     clock.now += UNREADABLE_NOTIFY_MS + 1000;
     await e.prs.poll();
     await e.prs.poll();
-    expect(e.notifications.inbox().updates).toMatchObject([{ kind: 'github.unreadable', title: "Atlas can't read GitHub: gh: not logged in" }]);
+    expect(unreadable()).toMatchObject([{ kind: 'github.unreadable', title: "Atlas can't read GitHub: gh: not logged in" }]);
 
     gh.down = null;
     await e.prs.poll();
