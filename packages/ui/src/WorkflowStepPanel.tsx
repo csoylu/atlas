@@ -725,7 +725,7 @@ const DOS = ['setStatus', 'setAssignee', 'mergePr', 'notify', 'command'] as cons
 /** The merge step's choice (#549): it holds for every PR this workflow handles, a task's or a chat's. */
 const MERGE_WHEN = [
   ['self', 'By itself', 'Right after the review passes, CI green.'],
-  ['accept', 'After your Accept', 'Waits in your Inbox with its proof: Accept merges it, « Send back… » returns it to its chat.'],
+  ['accept', "After Master's Accept", 'Waits in your Inbox with its proof: Accept merges it, « Send back… » returns it to its chat.'],
 ] as const;
 
 /** An action (#262, mockup « Action »): Atlas does it, no model. « Run a command » needs Master's OK. */

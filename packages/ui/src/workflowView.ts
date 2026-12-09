@@ -200,7 +200,7 @@ const WAIT_TEXT = { ciFinished: 'CI finished', ciGreen: 'CI green', conflict: 'a
 const OP_TEXT = { is: 'is', isNot: 'is not', contains: 'contains', notContains: 'does not contain', isEmpty: 'is empty', isNotEmpty: 'is not empty', gt: '>', lt: '<' } as const;
 
 function actionText(c: Extract<WorkflowNode, { kind: 'action' }>['config']): string {
-  if (c.do === 'setStatus') return `Task → ${c.status}`;
+  if (c.do === 'setStatus') return `Status → ${c.status}`; // #561: a chat's too, so not « Task »
   if (c.do === 'setAssignee') return c.assignee ? `Assign to @${c.assignee}` : 'Unassign the task';
   if (c.do === 'mergePr') return c.when === null ? 'How: not picked' : c.when === 'accept' ? 'After your Accept' : 'By itself';
   if (c.do === 'command') return firstLine(c.command).slice(0, 80) || 'Run a command';
@@ -878,7 +878,8 @@ const TRIGGER_SHORT: Record<string, string> = { time: 'At set times', task: 'Tas
 /** A node's kind line on the canvas (#262): « Action · Command », « Trigger · Webhook », « Wait ». */
 export function kindLine(n: WorkflowNode): string {
   if (n.kind === 'action') return n.config.do === 'command' ? `${KIND_LABEL.action} · Command` : KIND_LABEL.action;
-  if (n.kind === 'trigger') return `${KIND_LABEL.trigger} · ${TRIGGER_SHORT[n.config.kind]}`;
+  // #561: the review trigger fires for chats (and tasks until the cut): « Review asked », not « Task event ».
+  if (n.kind === 'trigger') return `${KIND_LABEL.trigger} · ${n.config.kind === 'task' && n.config.event === 'review_requested' ? 'Review asked' : TRIGGER_SHORT[n.config.kind]}`;
   return kindLabel(n);
 }
 

@@ -75,7 +75,7 @@ messages or the composer, the modal or panel off-screen, uncaught page errors, a
     -images, -blocked), `thread` (thread, thread-images), `new-task` (new-task-images, new-task-2), `panel` (panel,
     panel-max, panel-sees, panel-files, panel-files-search: the Files editor and its search bar), `drawer`, `board`, `inbox`, `library`, `project` (project-page with a repo, project-norepo, project-new: the project page, #/project/<id>, #559), `settings-` (the 12 settings pages, memory and secrets
     included; or `settings-memory`, `settings-secrets`…), `workflow` (list, edit, runs, off, workflows-2), `palette`,
-    `shortcuts`. The `-2` screens (board-2, drawer-2, inbox-2, workflows-2…) are the second-project fixtures (#217) and
+    `shortcuts`, `v2` (the Atlas v2 Inbox and workflows of #561: `v2-inbox-*`, `v2-workflows`, `v2-review-*`, `v2-daily`). The `-2` screens (board-2, drawer-2, inbox-2, workflows-2…) are the second-project fixtures (#217) and
     follow their prefix. The names: the `SCREENS` array and the `SETTINGS` list in `scripts/ui-check/check.mjs`; check a
     prefix matches something before trusting a run (`--only` with no match checks nothing).
   - **Full run** (no `--only`) only when the change touches something every screen shares: global styles (`styles.css`

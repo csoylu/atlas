@@ -132,7 +132,7 @@ describe('durability (design §6)', () => {
       // Sent back once (after it, the woken builder's run is another story: its workspace can't be cloned here).
       const toReady = (engine.db.prepare("SELECT payload FROM card_events WHERE card_id = ? AND kind = 'status'").all(review.id) as { payload: string }[]).filter((e) => JSON.parse(e.payload).to === 'ready');
       expect(toReady).toHaveLength(1);
-      const backNotes = engine.kanban.messages(review.id).filter((m) => m.author === 'workflow' && JSON.stringify(m.content).includes('Back to Ready'));
+      const backNotes = engine.kanban.messages(review.id).filter((m) => m.author === 'workflow' && JSON.stringify(m.content).includes('CI green, no conflict?: no')); // the v2 Review's note (#561)
       expect(backNotes).toHaveLength(1);
       expect(readdirSync(join(dataDir, 'checkouts')).flatMap((p) => (existsSync(join(dataDir, 'checkouts', p, 'runs')) ? readdirSync(join(dataDir, 'checkouts', p, 'runs')) : []))).toEqual([]);
     } finally {
