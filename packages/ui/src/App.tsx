@@ -944,6 +944,7 @@ export function App() {
             selected={route.target}
             onSelect={selectInbox}
             onOpenCard={setOpenId}
+            workflows={workflows}
             stream={stream}
             onError={fail}
           />
@@ -1022,6 +1023,7 @@ export function App() {
             workflows={workflows}
             agents={agents}
             cards={cards}
+            chats={chats}
             target={route.target}
             rest={route.rest}
             stream={stream}

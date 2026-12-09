@@ -93,4 +93,6 @@ export function setReviewers(engine: Engine, projectId: string, reviewer: string
   const w = engine.workflows.get(id);
   const g = reviewGraph({ reviewer, other: second });
   engine.workflows.saveGraph(id, { revision: w.revision, nodes: g.nodes, edges: g.edges }, 'user');
+  // A new project's Review is made off until set up (#561, 3a): the agent graph of today's projects is set up, so on.
+  if (!engine.workflows.get(id).enabled) engine.workflows.update(id, { enabled: true });
 }

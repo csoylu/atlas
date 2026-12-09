@@ -124,18 +124,17 @@ describe('workflows (#170, design §9)', () => {
     const fix2 = current();
     engine.kanban.update(fix2.cardId!, { status: 'done' }, 'atlas');
     wf.tick();
-    // guard: fix ran 2 times → no → approval, a task blocked on the user with Approve / Reject.
+    // guard: fix ran 2 times → no → approval, an Inbox item with Approve / Reject and no task card (#561).
     const ask = current();
-    expect(ask).toMatchObject({ nodeId: 'ask', state: 'waiting' });
+    expect(ask).toMatchObject({ nodeId: 'ask', state: 'waiting', cardId: null });
     expect(wf.run(run.id).state).toBe('waiting');
-    expect(engine.kanban.get(ask.cardId!)).toMatchObject({ status: 'blocked', assignee: null, block: { kind: 'needs_input', options: ['Approve', 'Reject'] } });
+    expect(wf.needs()).toEqual([expect.objectContaining({ kind: 'approval', runId: run.id, workflowName: w.name, unread: true })]);
     expect(wf.run(run.id).steps!.find((s) => s.nodeId === 'guard' && s.round === 2)).toMatchObject({ exit: 'no', summary: 'step fix ran 2 times: not fewer than 2' });
 
-    // The user answers « Approve » in the Inbox: the message goes on the task, which leaves blocked.
-    engine.kanban.appendMessage(ask.cardId!, 'user', 'user', [{ type: 'text', text: 'Approve' }]);
-    engine.kanban.update(ask.cardId!, { status: 'ready' }, 'user');
-    wf.tick();
-    expect(engine.kanban.get(ask.cardId!).status).toBe('done');
+    // The user taps Approve in the Inbox: the item leaves it.
+    wf.answer(run.id, { answer: 'approve' });
+    expect(wf.needs()).toEqual([]);
+    expect(() => wf.answer(run.id, { answer: 'approve' })).toThrow(/not waiting for your approval/);
     const ship = current();
     expect(ship).toMatchObject({ nodeId: 'ship', state: 'running' });
     engine.kanban.update(ship.cardId!, { status: 'done' }, 'atlas');
@@ -165,12 +164,13 @@ describe('workflows (#170, design §9)', () => {
 
     r = wf.runNow(w.id);
     done(r.steps!.at(-1)!.cardId!, 'ALERT: disk full');
-    const ask = wf.run(r.id).steps!.at(-1)!;
-    engine.kanban.appendMessage(ask.cardId!, 'user', 'user', [{ type: 'text', text: 'Reject — it is the test box' }]);
-    engine.kanban.update(ask.cardId!, { status: 'ready' }, 'user');
-    wf.tick();
-    expect(wf.run(r.id)).toMatchObject({ state: 'failed', reason: '« Page someone? » rejected: rejected by you: Reject — it is the test box (nothing is linked to « rejected »)' });
-    expect(engine.kanban.get(ask.cardId!).status).toBe('closed');
+    expect(wf.needs()).toEqual([expect.objectContaining({ kind: 'approval', text: 'Page someone?' })]);
+    wf.answer(r.id, { answer: 'reject' });
+    expect(wf.run(r.id)).toMatchObject({ state: 'failed', reason: '« Page someone? » rejected: rejected by you (nothing is linked to « rejected »)' });
+    // The failed run is an Inbox item now (#561), until Master dismisses it.
+    expect(wf.needs()).toEqual([expect.objectContaining({ kind: 'failed', runId: r.id, text: expect.stringContaining('rejected by you') })]);
+    wf.dismiss(r.id);
+    expect(wf.needs()).toEqual([]);
 
     r = wf.runNow(w.id);
     engine.kanban.block(r.steps!.at(-1)!.cardId!, { kind: 'capability', reason: 'no access to the server' }, 'atlas');
@@ -180,7 +180,7 @@ describe('workflows (#170, design §9)', () => {
     expect(wf.get(w.id).recentRuns).toEqual(['done', 'failed', 'failed']);
   });
 
-  it('an answer that is neither approve nor reject asks again; a blocked or in-review agent task makes the run wait', async () => {
+  it('an answer that is neither approve nor reject is refused; a blocked or in-review agent task makes the run wait', async () => {
     const { engine, wf } = await setup();
     const w = wf.create({ name: 'A', nodes: [trigger({ kind: 'manual' }), agent('a', 'go'), { id: 'ok', kind: 'approval', x: 0, y: 0, config: {} }], edges: [edge('trigger', 'start', 'a'), edge('a', 'done', 'ok')] }, 'user');
     const r = wf.runNow(w.id);
@@ -194,12 +194,9 @@ describe('workflows (#170, design §9)', () => {
     expect(wf.run(r.id).steps!.at(-1)).toMatchObject({ nodeId: 'a', state: 'waiting' });
     engine.kanban.update(a, { status: 'done' }, 'user');
     wf.tick();
-    const ask = wf.run(r.id).steps!.at(-1)!;
-    expect(engine.kanban.get(ask.cardId!).block!.reason).toBe('Continue workflow « A »?');
-    engine.kanban.appendMessage(ask.cardId!, 'user', 'user', [{ type: 'text', text: 'hmm, what changed?' }]);
-    engine.kanban.update(ask.cardId!, { status: 'ready' }, 'user');
-    wf.tick();
-    expect(engine.kanban.get(ask.cardId!)).toMatchObject({ status: 'blocked', block: { reason: expect.stringContaining('answer Approve or Reject') } });
+    expect(wf.needs()).toEqual([expect.objectContaining({ kind: 'approval', text: 'Continue workflow « A »?' })]);
+    // Only approve or reject (#561): anything else is refused, and the run still waits.
+    expect(() => wf.answer(r.id, { answer: 'maybe' } as never)).toThrow();
     expect(wf.run(r.id).state).toBe('waiting');
   });
 

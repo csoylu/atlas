@@ -145,12 +145,12 @@ export function RunOnPicker(props: { kind: 'task' | 'pr'; w: Workflow; cards: Ca
       return cards
         .filter((c) => !t || c.title.toLowerCase().includes(t) || cardRef(c).includes(t))
         .slice(0, 8)
-        .map((c) => ({ key: c.id, on: { task: c.id } as RunWorkflow, ref: cardRef(c), text: c.title }));
+        .map((c) => ({ key: c.id, on: { task: c.id } as RunWorkflow, ref: c.board === 'direct' ? 'chat' : cardRef(c), text: c.title }));
     return cards
       .flatMap((c) => (c.prs ?? []).filter((p) => p.state === 'open').map((p) => ({ c, p })))
       .filter(({ c, p }) => !t || `${p.number}`.includes(t.replace('#', '')) || c.title.toLowerCase().includes(t) || p.repo.includes(t))
       .slice(0, 8)
-      .map(({ c, p }) => ({ key: p.url, on: { pr: p.url } as RunWorkflow, ref: `PR #${p.number}`, text: `${cardRef(c)} ${c.title}` }));
+      .map(({ c, p }) => ({ key: p.url, on: { pr: p.url } as RunWorkflow, ref: `PR #${p.number}`, text: c.board === 'direct' ? c.title : `${cardRef(c)} ${c.title}` }));
   }, [q, kind, props.cards, w.projectId]);
   return (
     <div className="wf-runon" ref={ref} role="dialog" aria-label={kind === 'task' ? 'Run on a task' : 'Run on a pull request'} onKeyDown={(e) => e.key === 'Escape' && props.onClose()}>

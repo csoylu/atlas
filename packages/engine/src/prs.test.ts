@@ -597,29 +597,38 @@ describe('pull requests of another project (#216): Datinel, no CI job', () => {
     await idle(d.id);
   });
 
-  it('a new project: its Review workflow has no agent, one Inbox item says so; a non-member agent: the step says to add it', async () => {
+  it('a new project: its Review workflow is off until set up (#561), one Inbox item says so; a non-member agent: the step says to add it', async () => {
     const gh = fakeGitHub('datinel/datinel');
     gh.pr.ci = 'success';
     const { e } = await setup({ gh });
     datinel(e, ['munih']);
     const wf = await eventually(() => reviewWorkflowOf(e.db, 'datinel'), { what: "Datinel's Review workflow" });
     const item = await eventually(() => e.notifications.list().find((n) => n.kind === 'workflow.no_agent') ?? null, { what: 'the Inbox item' });
-    expect(item).toMatchObject({ title: "Choose who reviews Datinel's PRs", link: { label: 'Open the Review workflow', hash: `#/workflows/${wf.id}/step/review` } });
+    expect(item).toMatchObject({ title: "Set up how Datinel's PRs are reviewed", link: { label: 'Open the Review workflow', hash: `#/workflows/${wf.id}/step/review` } });
+    expect(e.workflows.get(wf.id)).toMatchObject({ enabled: false, setup: 'Off until you pick the review model and how PRs merge.' });
     const d = dcard(e);
     e.kanban.requestReview(d.id, [DURL], 'munih', 'x');
     await e.prs.poll();
-    await eventually(() => lastRun(e, d.id)?.steps?.find((s) => s.nodeId === 'review' && s.couldntRun) ?? null, { what: 'the review step stuck' });
+    await eventually(() => e.kanban.get(d.id).reviewOff, { what: 'the off state' });
+    expect(lastRun(e, d.id)).toBe(null);
     expect(e.runner.runs(d.id)).toEqual([]);
-    expect(e.kanban.get(d.id).waiting).toContain('no agent chosen: choose one in « Review the PR » of workflow « Review »');
-    // zurich chosen but not a member of Datinel: still stuck, and the step says to add it.
-    const first = lastRun(e, d.id)!.id;
-    e.workflows.stopRun(first);
+    // An agent step (until task 4) with zurich, not a member of Datinel: the step is stuck, and says to add it.
     const g = e.workflows.get(wf.id);
-    e.workflows.saveGraph(wf.id, { revision: g.revision, nodes: g.nodes.map((n) => (n.id === 'review' && n.kind === 'agent' ? { ...n, config: { ...n.config, agentId: 'zurich' } } : n)), edges: g.edges });
-    e.kanban.requestReview(d.id, [DURL], 'munih', 'again');
+    e.workflows.saveGraph(wf.id, {
+      revision: g.revision,
+      nodes: g.nodes.map((n) => {
+        if (n.id === 'review' && n.kind === 'agent') {
+          const { modelId: _m, effort: _e, ...rest } = n.config;
+          return { ...n, config: { ...rest, agentId: 'zurich' } };
+        }
+        return n.id === 'merge' && n.kind === 'action' ? { ...n, config: { ...n.config, when: 'self' as const } } : n;
+      }),
+      edges: g.edges,
+    });
+    e.workflows.update(wf.id, { enabled: true });
+    e.reviewFlow.check();
     await e.prs.poll();
-    await eventually(() => lastRun(e, d.id)?.id !== first, { what: 'a second Review run' });
-    const step = await eventually(() => lastRun(e, d.id)?.steps?.find((s) => s.nodeId === 'review' && s.couldntRun) ?? null, { what: 'the review step stuck again' });
+    const step = await eventually(() => lastRun(e, d.id)?.steps?.find((s) => s.nodeId === 'review' && s.couldntRun) ?? null, { what: 'the review step stuck' });
     expect(step.couldntRun!.reason).toBe('@zurich is not a member of Datinel: add it, or choose one in « Review the PR » of workflow « Review »');
   });
 });

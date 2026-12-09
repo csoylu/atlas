@@ -443,6 +443,29 @@ const INBOX = {
   ],
   badge: 4,
 };
+// Atlas v2 Inbox (#561, mockup §3): a chat's question, a PR waiting for Accept (reviewed in its own chat), a command step
+// to approve and a failed run, all with no task card; one earlier update.
+const V2_CHATS = [
+  fixture('v1', 'December post calendar', { board: 'direct', status: 'blocked', assignee: null, projectId: 'atlas', number: 0 }),
+  fixture('v2', 'Home never shows 0 for an uncounted figure', { board: 'direct', status: 'review', assignee: null, projectId: 'atlas', number: 0 }),
+];
+const V2_PR = { repo: 'csoylu/atlas', number: 221, url: 'https://github.com/csoylu/atlas/pull/221', branch: 'fix/home-zero', base: 'main', headSha: '8a7bae6c', state: 'open', mergeSha: null, mergeable: true, ci: 'success', ciFailed: null, qa: 'success', qaDescription: null, checkedAt: ago(3), error: null, errorSince: null, reviewedSha: '8a7bae6c', additions: 34, deletions: 10, files: 5, tests: null };
+const INBOX_V2 = {
+  needsYou: [
+    { card: V2_CHATS[0], since: ago(12), failed: false, notificationId: 9101, unread: true, summary: null,
+      ask: { id: 1, question: 'Post the December reel now or schedule it?\n\nThe December reel is edited: 38 s, captions in Turkish and French, cover picked. When should it go out?', options: ['Schedule it for Friday 18:00', 'Post it now', 'Keep it as a draft'], artifact: null, at: ago(12), answer: null, answeredAt: null } },
+    { card: { ...V2_CHATS[1], prs: [V2_PR] }, since: ago(40), failed: false, notificationId: 9102, unread: true, summary: 'The home page no longer shows 0 for a figure that is not counted yet. CI: test and e2e green.',
+      accept: { pr: V2_PR, workflowId: 'wf_v2review', runId: 'wr_v2rv', runNumber: 12, review: 'claude-sonnet-5-5 approved it', reviewChat: { id: 'c_uicheckv3', title: 'Review · PR 221' }, summary: null } },
+  ],
+  workflowNeeds: [
+    { key: 'cwf_v2health', kind: 'command', workflowId: 'wf_v2health', workflowName: 'Prod health check', projectId: 'atlas', runId: null, runNumber: null, since: ago(60), title: 'Approve a command step', text: '', chat: null,
+      commands: [{ nodeId: 'check', title: 'Check prod', command: './scripts/check-prod.sh --read-only', checkout: { repo: 'csoylu/atlas', ref: 'default branch' }, secrets: ['SCW_PROD_SECRET_KEY'], limitMin: 10, approved: false, approvedAt: null, approvedBy: null }],
+      revision: 4, network: 'on', notificationId: 9103, unread: false },
+    { key: 'fwr_v2cite', kind: 'failed', workflowId: 'wf_v2cite', workflowName: 'Weekly AI-citation check', projectId: 'atlas', runId: 'wr_v2cite', runNumber: 3, since: ago(2 * 1440), title: 'Weekly AI-citation check failed', text: 'The weekly AI-citation check could not run because no AI provider API key is set.', chat: { id: 'c_uicheckv4', title: 'Weekly AI-citation check' }, notificationId: 9104, unread: false },
+  ],
+  updates: [note(9105, 'schedule.ran', 'Daily X post · Tue 8 Dec', 'Workflow · Daily X post', null, 12 * 60, true)],
+  badge: 3,
+};
 // Settings → Memory and the Inbox's daily memory digest (#82, #87): every kind and status, pinned, a long unbroken
 // text, sources in a chat, a card and none; changes of the last day for the digest (one already undone).
 const mem = (id, kind, scope, text, o = {}) => ({
@@ -511,6 +534,45 @@ const WORKFLOW_REVIEW_EMPTY = {
   ...WORKFLOW_REVIEW, id: 'wf_uicheckreview0', enabled: true,
   nodes: REVIEW_GRAPH.nodes.map((n) => (n.kind === 'agent' ? { ...n, config: { ...n.config, agentId: null } } : n.id === 'own' ? { ...n, config: { ...n.config, tests: [{ ...n.config.tests[0], value: '' }] } } : n)),
 };
+
+// Atlas v2 workflows (#561, mockup §4): a Review workflow with a model step that merges after Master's Accept, the same
+// blank (off until set up), a daily schedule opening a new chat each run, one keeping its chat, and a failed one off.
+const V2_TRIGGER = { kind: 'task', event: 'review_requested', from: [], status: [], assignee: [], maxRunsPerHour: 10 };
+const v2Review = (modelId, when) => ({
+  nodes: [
+    { id: 'trigger', kind: 'trigger', x: 40, y: 40, config: V2_TRIGGER },
+    { id: 'ci', kind: 'wait', x: 272, y: 40, config: { title: 'CI finished on the PR', for: 'ciFinished', limitMin: 120 } },
+    { id: 'checks', kind: 'condition', x: 504, y: 40, config: { test: 'fields', title: 'CI green, no conflict?', match: 'all', tests: [{ field: 'pr.ci', op: 'isNot', value: 'failure' }, { field: 'pr.conflict', op: 'isNot', value: 'yes' }] } },
+    { id: 'review', kind: 'agent', x: 272, y: 250, config: { title: 'Review the PR', agentId: null, modelId, effort: null, prompt: '', newTaskEachRun: true, inThread: true, verdict: true } },
+    { id: 'merge', kind: 'action', x: 504, y: 250, config: { do: 'mergePr', title: 'Merge the PR', when } },
+    { id: 'back', kind: 'action', x: 40, y: 250, config: { do: 'setStatus', title: 'Back to the chat', status: 'ready', note: '{{last.title}}: {{last.exit}} ({{last.summary}}).' } },
+  ],
+  edges: [
+    { from: 'trigger', exit: 'start', to: 'ci' }, { from: 'ci', exit: 'event', to: 'checks' }, { from: 'ci', exit: 'timed out', to: 'back' }, { from: 'checks', exit: 'yes', to: 'review' },
+    { from: 'checks', exit: 'no', to: 'back' }, { from: 'review', exit: 'approved', to: 'merge' }, { from: 'review', exit: 'changes asked', to: 'back' }, { from: 'merge', exit: 'refused', to: 'back' },
+  ],
+});
+const v2Run = (id, workflowId, number, state, chat, min, reason = null) => ({ id, workflowId, number, state, trigger: 'time', event: null, reason, subject: null, startedAt: wfAgo(min), endedAt: state === 'running' || state === 'waiting' ? null : wfAgo(min - 2), chat, steps: [] });
+const V2_BASE = { ...WORKFLOW, origin: null, projectId: 'atlas', commandSteps: [], needsApproval: false, lastError: null, nextRunAt: null, setup: null };
+const WORKFLOW_V2_REVIEW = { ...V2_BASE, id: 'wf_v2review', name: 'Review', origin: 'review', enabled: true, ...v2Review('sonnet', 'accept'), recentRuns: Array(10).fill('done'),
+  lastRun: v2Run('wr_v2rv199', 'wf_v2review', 11, 'done', { id: 'c_uicheckv5', title: 'Review · PR 199' }, 8 * 60, 'merged') };
+const WORKFLOW_V2_BLANK = { ...V2_BASE, id: 'wf_v2blank', name: 'Review', origin: 'review', enabled: false, ...v2Review(null, null), recentRuns: [], lastRun: null,
+  setup: 'Off until you pick the review model and how PRs merge.' };
+const v2Daily = (id, name, cron, newTaskEachRun, prompt) => ({
+  nodes: [
+    { id: 'trigger', kind: 'trigger', x: 40, y: 40, config: { kind: 'time', repeat: 'cron', cron, at: null, timezone: 'Europe/Paris' } },
+    { id: 'step', kind: 'agent', x: 272, y: 40, config: { title: name, agentId: null, modelId: 'opus', effort: null, prompt, newTaskEachRun } },
+  ],
+  edges: [{ from: 'trigger', exit: 'start', to: 'step' }],
+});
+const V2_DAILY_RUNS = [v2Run('wr_v2x2', 'wf_v2daily', 2, 'done', { id: 'c_uicheckv6', title: 'Daily X post · Tue 8 Dec' }, 12 * 60), v2Run('wr_v2x1', 'wf_v2daily', 1, 'done', { id: 'c_uicheckv7', title: 'Daily X post · Mon 7 Dec' }, 36 * 60)];
+const WORKFLOW_V2_DAILY = { ...V2_BASE, id: 'wf_v2daily', name: 'Daily X post for @atlasharness', enabled: true, origin: 'schedules', nextRunAt: (() => { const d = new Date(); d.setHours(9, 30, 0, 0); if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1); return d.toISOString(); })(),
+  ...v2Daily('wf_v2daily', 'Daily X post for @atlasharness', '30 9 * * *', true, 'Write 3 post ideas for @atlasharness, ask Master to pick one, then post it.'), recentRuns: ['done', 'done'], lastRun: V2_DAILY_RUNS[0] };
+const WORKFLOW_V2_GROWTH = { ...V2_BASE, id: 'wf_v2growth', name: 'Atlas growth: weekly numbers', enabled: true, origin: 'schedules', nextRunAt: new Date(Date.now() + 5 * 86400_000).toISOString(),
+  ...v2Daily('wf_v2growth', 'Atlas growth: weekly numbers', '0 9 * * 1', false, 'Collect the weekly numbers.'), recentRuns: ['done'], lastRun: v2Run('wr_v2g1', 'wf_v2growth', 1, 'done', { id: 'c_uicheckv8', title: 'Atlas growth: weekly numbers' }, 2 * 1440) };
+const WORKFLOW_V2_CITE = { ...V2_BASE, id: 'wf_v2cite', name: 'Weekly AI-citation check', enabled: false, origin: 'schedules', lastError: 'No AI provider API key is set.',
+  ...v2Daily('wf_v2cite', 'Weekly AI-citation check', '0 10 * * 1', false, 'Check the AI citations.'), recentRuns: ['failed'], lastRun: v2Run('wr_v2cite', 'wf_v2cite', 3, 'failed', { id: 'c_uicheckv4', title: 'Weekly AI-citation check' }, 2 * 1440, 'No AI provider API key is set.') };
+const WORKFLOWS_V2 = [WORKFLOW_V2_REVIEW, WORKFLOW_V2_DAILY, WORKFLOW_V2_GROWTH, WORKFLOW_V2_BLANK, WORKFLOW_V2_CITE];
 
 // Workflows v2 stage 1 (#259): a PR-event workflow whose run is on the modal's task, what the run knows, the fields a
 // step can insert, and a workflow the loop guard turned off (the list's « stopped » line, the canvas banner).
@@ -811,6 +873,16 @@ const SCREENS = [
   { name: 'tab-chats-2', hash: '#/chats', ready: '.side-list, .app:not(.narrow) .sidebar', projects2: true, then: { js: `if (!document.querySelector('.app.narrow') && /#\\/(chats|more)/.test(location.hash)) throw new Error('a wide window stayed on ' + location.hash + ' (#264: it goes home)'); document.body.dataset.tabOk = '1';`, ready: 'body[data-tab-ok]' }, keys: ['.nav-item', '.side-proj-name'] },
   { name: 'inbox-2', hash: '#/inbox', ready: '.ni', inbox: true, projects2: true, keys: ['.ni-l2', '.proj-tag'] },
   { name: 'workflows-2', hash: '#/workflows', ready: '.wf-row', workflows: true, projects2: true, keys: ['.wfl-name', '.proj-btn', '.proj-tag'] },
+  // Atlas v2 (#561, mockup §3 and §4): the Inbox's four kinds of item, the workflow list, a blank Review workflow, a schedule.
+  { name: 'v2-inbox-ask', hash: `#/inbox/${V2_CHATS[0].id}`, ready: '.ibx-q.ask', v2: true, keys: ['.ibx-dh .ibx-title', '.ibx-optt', '.ni-l2', '.ibx-note'] },
+  { name: 'v2-inbox-accept', hash: `#/inbox/${V2_CHATS[1].id}:pr221`, ready: '.ibx-q.review', v2: true, keys: ['.ibx-dh .ibx-title', '.ibx-actions button', '.ibx-chatlink'] },
+  { name: 'v2-inbox-command', hash: '#/inbox/cwf_v2health', ready: '.ibx-kv', v2: true, keys: ['.ibx-dh .ibx-title', '.ibx-kv dt', '.ibx-actions button', '.ibx-note'] },
+  { name: 'v2-inbox-failed', hash: '#/inbox/fwr_v2cite', ready: '.ibx-q.failed', v2: true, keys: ['.ibx-dh .ibx-title', '.ibx-k', '.ibx-actions .btn'] },
+  { name: 'v2-inbox-list', hash: '#/inbox', ready: '.ni', v2: true, keys: ['.ni-l2', '.ni-l3', '.ibx-group'] },
+  { name: 'v2-workflows', hash: '#/workflows', ready: '.wf-row', v2: true, keys: ['.wfl-name', '.wfl-sub .trig', '.wfl-ghead'] },
+  { name: 'v2-review-blank', hash: '#/workflows/wf_v2blank/step/review', ready: '.wf-side, .wf-phone', v2: true, keys: ['.wf-title', '.wf-side .sd-head b'] },
+  { name: 'v2-review-merge', hash: '#/workflows/wf_v2blank/step/merge', ready: '.wf-side, .wf-phone', v2: true, keys: ['.wf-title', '.wf-side .sd-head b'] },
+  { name: 'v2-daily', hash: '#/workflows/wf_v2daily/step/step', ready: '.wf-side, .wf-phone', v2: true, keys: ['.wf-title', '.wf-side .sd-head b'] },
   { name: 'workflows', hash: '#/workflows', ready: '.wf-row', workflows: true, keys: ['.wfl-name', '.wfl-sub .trig', '.wfl-last .st', '.wfl-ghead', '.wfl-cols'] },
   { name: 'workflow-edit', hash: '#/workflows/wf_uicheck', ready: '.wf-node, .wf-phone', workflows: true, then: { js: `document.querySelector('.wf-plane .wf-node[data-id="validate"]')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, isPrimary: true })); document.querySelector('.wf-plane .wf-node[data-id="validate"]')?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, isPrimary: true })); await new Promise((r) => setTimeout(r, 200)); document.body.dataset.wfSel = '1';`, ready: 'body[data-wf-sel]' }, keys: ['.wf-title', '.wf-kind', '.wf-out', '.wf-side .sd-head b', '.wf-side .field > span'] },
   { name: 'workflow-runs', hash: '#/workflows/wf_uicheck/runs/wr_uicheck2', ready: '.wf-run, .wf-phone', workflows: true, keys: ['.wf-title', '.wf-run .st-chip', '.wf-steps-log .t', '.wf-runs button'] },
@@ -1001,6 +1073,27 @@ handlers.set('Fetch.requestPaused', async ({ requestId, request }) => {
     if (screen?.secrets && request.method === 'GET' && url.pathname === '/api/secrets') return await json(secretList(screen.secrets));
     if (screen?.secrets && request.method === 'GET' && url.pathname === '/api/secrets/status') return await json(screen.secrets);
     if (request.method === 'GET' && url.pathname === `/api/cards/${encodeURIComponent(modalCard.id)}/workflows` && screen?.taskWorkflows) return await json(TASK_WORKFLOWS);
+    if (screen?.v2 && request.method === 'GET') {
+      // #561: only the v2 fixtures (the live engine's own workflows are left out: the list matches the mockup).
+      if (url.pathname === '/api/workflows') return await json(WORKFLOWS_V2);
+      const one = WORKFLOWS_V2.find((w) => url.pathname === `/api/workflows/${w.id}`);
+      if (one) return await json(one);
+      if (url.pathname === '/api/workflows/wf_v2daily/runs') return await json(V2_DAILY_RUNS);
+      const v2run = [...V2_DAILY_RUNS, ...WORKFLOWS_V2.map((w) => w.lastRun)].find((r) => r && url.pathname === `/api/workflow-runs/${r.id}`);
+      if (v2run) return await json(v2run);
+      if (/^\/api\/workflows\/wf_v2[^/]+\/runs$/.test(url.pathname)) return await json(WORKFLOWS_V2.find((w) => url.pathname.includes(w.id))?.lastRun ? [WORKFLOWS_V2.find((w) => url.pathname.includes(w.id)).lastRun] : []);
+      if (/^\/api\/workflows\/[^/]+\/fields$/.test(url.pathname)) return await json(WF_FIELDS);
+      if (url.pathname === '/api/models') {
+        const models = await get('/models');
+        const sonnet = models.find((m) => m.id === 'sonnet') ?? models[0];
+        return await json(models.some((m) => m.id === 'opus') ? models : [...models, { ...sonnet, id: 'opus', name: 'claude-opus-5-5' }]);
+      }
+      if (url.pathname === '/api/inbox') return await json(INBOX_V2);
+      if (url.pathname === '/api/memory-proposals') return await json([]);
+      if (url.pathname === '/api/memories/changes') return await json([]);
+      const v2c = [...V2_CHATS].find((c) => url.pathname === `/api/cards/${c.id}`);
+      if (v2c) return await json(v2c);
+    }
     if (screen?.workflows && request.method === 'GET') {
       const W = [WORKFLOW, WORKFLOW_OFF, WORKFLOW_EV, WORKFLOW_LOOP, WORKFLOW_HOOK, WORKFLOW_REVIEW, WORKFLOW_REVIEW_EMPTY, ...(screen.triage ? [WORKFLOW_TRIAGE, WORKFLOW_TRIAGE_OFF] : [])];
       if (url.pathname === '/api/workflows') return await json([...W, ...(await get('/workflows'))]);
@@ -1123,7 +1216,7 @@ handlers.set('Fetch.requestPaused', async ({ requestId, request }) => {
     if (screen?.panel && /^\/api\/chats\/[^/]+\/panel\/(seen|focus)$/.test(url.pathname)) return await json(panelTabs());
     // Opening an update in the Inbox marks it read: answer « done » without storing anything, so the page raises no
     // « Failed to fetch » banner (#225). The write is still listed as refused.
-    if (request.method === 'POST' && screen?.inbox && /^\/api\/notifications\/[^/]+\/read$/.test(url.pathname)) {
+    if (request.method === 'POST' && (screen?.inbox || screen?.v2) && /^\/api\/notifications\/[^/]+\/read$/.test(url.pathname)) {
       refusedWrites.push(`${screen?.name}: ${request.method} ${url.pathname} (answered 204, nothing stored)`);
       return await send('Fetch.fulfillRequest', { requestId, responseCode: 204, responseHeaders: [] });
     }

@@ -274,7 +274,8 @@ export class Dispatcher {
     else if (c.status === 'triage') this.soon();
     // A sub-agent chat (#542) wakes through the tree's queue: its project's limit holds for Master's messages too.
     // A chat without a named agent (#560) too: its folder is made first.
-    else if (this.tree?.isChild(c.id) || this.tree?.hasSpace(c.id)) this.tree.userWrote(c.id);
+    // A workflow's run chat (#561) too: Master's answer to its question wakes it there.
+    else if (this.tree?.isChild(c.id) || this.tree?.hasSpace(c.id) || this.tree?.isRunChat(c.id)) this.tree.userWrote(c.id);
     else this.runner.wake(c.id, { kind: c.status === 'running' ? 'work' : 'chat' });
   }
 

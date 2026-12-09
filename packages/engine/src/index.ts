@@ -283,6 +283,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     wake: (cardId, agentId, prompt, kind = 'work') => runner.wake(cardId, { agentId, kind, kick: prompt, kickAlways: true }),
     stop: (cardId, why) => void runner.stop(cardId, why),
     pump: () => children.pump(),
+    space: (chatId) => children.prepareSpace(chatId),
   };
   const rewinds = new Rewinds(db, bus, kanban, agents, runner, opts.dataDir, fileLog, effects);
   const dispatcher = new Dispatcher(bus, kanban, agents, models, settings, runner);
@@ -309,6 +310,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   prs.reviewNow = (id) => workflows.reviewNow(id);
   prs.acceptWait = (id, n) => !!workflows.acceptWait(id, n);
   notifications.acceptWaits = () => workflows.acceptWaits();
+  notifications.workflowNeeds = () => workflows.needs();
   prs.accepted = (id, n, summary) => workflows.accepted(id, n, summary);
   dispatcher.reviewReason = (c) => prs.reason(c);
   dispatcher.recheck = (id) => reviewFlow.retry(id);

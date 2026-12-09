@@ -1,4 +1,4 @@
-import type { AcceptWait, Card, Inbox, InboxNeed, Notification, NotificationKind, NotificationLink } from '@atlas/shared';
+import type { AcceptWait, Card, Inbox, InboxNeed, Notification, NotificationKind, NotificationLink, WorkflowNeed } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import { openAsks } from './asks.ts';
 import type { Bus } from './events.ts';
@@ -68,7 +68,10 @@ export class Notifications {
   }
 
   /** Set by the engine (#549): merge steps waiting for Master's Accept (Workflows.acceptWaits). */
-  acceptWaits: () => { cardId: string; number: number; runId: string; workflowId: string; runNumber: number; since: string; review: string | null }[] = () => [];
+  acceptWaits: () => { cardId: string; number: number; runId: string; workflowId: string; runNumber: number; since: string; review: string | null; reviewChat: { id: string; title: string } | null }[] = () => [];
+
+  /** Set by the engine (#561): the workflow items of Needs you (Workflows.needs). */
+  workflowNeeds: () => WorkflowNeed[] = () => [];
 
   list(limit = 50): Notification[] {
     return (this.db.prepare(`${ROW_SELECT} ORDER BY n.id DESC LIMIT ?`).all(limit) as Row[]).map(toNotification);
@@ -109,10 +112,15 @@ export class Notifications {
       )
       .concat(this.accepts(latest))
       .sort((a, b) => b.since.localeCompare(a.since));
+    // Workflow items (#561): approvals, command approvals and failed runs, with no task card; their rows are the item.
+    const workflowNeeds = this.workflowNeeds();
+    const live = new Set(workflowNeeds.flatMap((n) => (n.notificationId === null ? [] : [n.notificationId])));
     const updates = (
       this.db.prepare(`${ROW_SELECT} WHERE n.archived_at IS NULL AND n.kind NOT IN ${LIVE} AND (c.project_id IS NULL OR c.project_id IN (SELECT id FROM projects WHERE status = 'active')) ORDER BY n.id DESC LIMIT ?`).all(UPDATES_SHOWN) as Row[]
-    ).map(toNotification);
-    return { needsYou, updates, badge: needsYou.length + updates.filter((u) => !u.readAt).length };
+    )
+      .map(toNotification)
+      .filter((u) => !live.has(u.id));
+    return { needsYou, workflowNeeds, updates, badge: needsYou.length + workflowNeeds.length + updates.filter((u) => !u.readAt).length };
   }
 
   /**
@@ -130,7 +138,7 @@ export class Notifications {
       const own = row && row.kind === 'card.review' && row.at >= w.since ? row : undefined;
       const h = handoff.get(w.cardId) as { payload: string } | undefined;
       const summary = h ? ((JSON.parse(h.payload) as { summary?: string | null }).summary ?? null) : null;
-      const accept: AcceptWait = { pr, workflowId: w.workflowId, runId: w.runId, runNumber: w.runNumber, review: w.review, summary };
+      const accept: AcceptWait = { pr, workflowId: w.workflowId, runId: w.runId, runNumber: w.runNumber, review: w.review, reviewChat: w.reviewChat, summary };
       return [{ card, since: w.since, failed: false, notificationId: own?.id ?? null, unread: !!own && !own.read_at, summary, accept }];
     });
   }

@@ -236,7 +236,8 @@ export class Children {
    */
   ask(chatId: string, question: string, options: string[], docId: string | null, toolUseId: string | null = null): string {
     const link = childLink(this.db, chatId);
-    if (!link) throw new InvalidError('ask_user works only in a sub-agent chat (one started by agent_run): here, just ask in your reply');
+    // A workflow's run chat (#561) asks too: nobody reads it live, its question reaches Master in the Inbox.
+    if (!link && !this.isRunChat(chatId)) throw new InvalidError('ask_user works only in a sub-agent chat (one started by agent_run): here, just ask in your reply');
     const child = this.kanban.get(chatId);
     if (child.status === 'archived') throw new ConflictError('this chat is archived: nobody reads it');
     if (openAsk(this.db, chatId)) throw new ConflictError('you already asked the user and the question is still open: end your turn, the answer comes here as a new message');
@@ -256,7 +257,7 @@ export class Children {
     this.bus.emit({ type: 'notification.created', notification: note });
     this.bus.emit({ type: 'inbox.changed' });
     this.kanban.emit(chatId);
-    this.told('asked', link.parent_id, chatId, 'asking');
+    if (link) this.told('asked', link.parent_id, chatId, 'asking');
     return ASKED;
   }
 
@@ -294,6 +295,11 @@ export class Children {
 
   isChild(chatId: string): boolean {
     return !!childLink(this.db, chatId);
+  }
+
+  /** A chat a workflow's model step opened (#561): it wakes through the tree's outbox and asks Master with ask_user. */
+  isRunChat(chatId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM workflow_chats WHERE chat_id = ?').get(chatId);
   }
 
   /** A root chat without a named agent (#560): it wakes through the tree's outbox too, once its folder is made. */

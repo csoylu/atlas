@@ -1,5 +1,5 @@
-import { type MouseEvent, useEffect, useMemo, useState } from 'react';
-import { type Agent, type Card, type CreateWorkflow, type TriggerConfig, type Workflow, type WorkflowNode } from '@atlas/shared';
+import { type MouseEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { isModelStep, type Agent, type Card, type CreateWorkflow, type TriggerConfig, type Workflow, type WorkflowNode, type WorkflowRun } from '@atlas/shared';
 import { api } from './api.ts';
 import { AgentFace } from './AgentFace.tsx';
 import { HeaderActions, Icon } from './ScreenHeader.tsx';
@@ -8,7 +8,10 @@ import { effectiveFilter, inFilter, ProjectFilterButton, ProjTag, projectForNew,
 import type { MessageStream } from './useMessages.ts';
 import { WorkflowCanvas } from './WorkflowCanvas.tsx';
 import { EventFields, RunGets, TriggerIcon, TriggerPick } from './WorkflowStepPanel.tsx';
-import { BROWSER_TZ, RUN_LABEL, blankTrigger, chainOf, describeTrigger, listGroup, loopGuardHit, nodeTitle, refOf, relative, runStrip, runTask, TEMPLATES, waitChip, waitLabel, type ListGroup, type Template, when } from './workflowView.ts';
+import { BROWSER_TZ, RUN_LABEL, blankTrigger, chainOf, chatModeText, describeTrigger, listGroup, loopGuardHit, mergeText, modelName, nodeTitle, refOf, relative, runStrip, runTask, TEMPLATES, waitChip, waitLabel, type ListGroup, type Template, when } from './workflowView.ts';
+import { friendlyModel } from './modelNames.ts';
+import { useModels } from './useModels.ts';
+import { ChatGlyph } from './ChatGlyph.tsx';
 import { EmptyState, Skeleton } from './Kit.tsx';
 import { useMedia } from './Inbox.tsx';
 
@@ -20,6 +23,8 @@ export function WorkflowsView(props: {
   workflows: Workflow[];
   agents: Agent[];
   cards: Card[];
+  /** #561: the chats (run chats too), so a run's step names and opens its chat, not a #N. */
+  chats: Card[];
   /** The open workflow, or null for the list. */
   target: string | null;
   /** What follows the id: '' (Edit) or 'runs[/<run id>]'. */
@@ -30,6 +35,10 @@ export function WorkflowsView(props: {
   onError(e: unknown): void;
 }) {
   const { workflows, target } = props;
+  // #561: a step's chat opens as a chat (#/chat/<id>), a task in the side panel (until task 4).
+  const known = useMemo(() => [...props.cards, ...props.chats], [props.cards, props.chats]);
+  const { cards: taskCards, go, onOpenCard: openTask } = props;
+  const onOpenCard = useCallback((id: string) => (taskCards.some((c) => c.id === id) ? openTask(id) : go('#/chat/' + id)), [taskCards, go, openTask]);
   const [creating, setCreating] = useState(false);
   /** The step to select when the canvas opens (the empty agent step of a new workflow). */
   const [select, setSelect] = useState<string | null>(null);
@@ -59,13 +68,13 @@ export function WorkflowsView(props: {
         key={open.id}
         workflow={open}
         agents={props.agents}
-        cards={props.cards}
+        cards={known}
         mode={mode === 'runs' ? 'runs' : 'edit'}
         runId={mode === 'runs' ? (runId ?? null) : null}
         initialSelect={mode === 'step' ? (runId ?? null) : select}
         stream={props.stream}
         go={props.go}
-        onOpenCard={props.onOpenCard}
+        onOpenCard={onOpenCard}
         onError={props.onError}
       />
     );
@@ -73,6 +82,8 @@ export function WorkflowsView(props: {
   return (
     <WorkflowList
       {...props}
+      cards={known}
+      onOpenCard={onOpenCard}
       creating={creating}
       setCreating={setCreating}
       onCreated={(w) => {
@@ -119,7 +130,9 @@ function WorkflowList(props: {
     for (const w of sorted) g[listGroup(w)].push(w);
     return g;
   }, [shown]);
-  const row = (w: Workflow) => <WorkflowRow key={w.id} w={w} cards={props.cards} onOpen={() => props.go('#/workflows/' + w.id)} onOpenCard={props.onOpenCard} onError={props.onError} />;
+  // #561: model steps name their model (the helpers read the names loaded here).
+  useModels(onError);
+  const row = (w: Workflow) => <WorkflowRow key={w.id} w={w} cards={props.cards} onOpen={() => props.go('#/workflows/' + w.id)} onOpenChat={(id) => props.go('#/chat/' + id)} onOpenCard={props.onOpenCard} onError={props.onError} />;
   return (
     <div className="wfl-view">
       {!props.creating && (
@@ -217,8 +230,21 @@ function TriggerText({ t, bare }: { t: TriggerConfig | null; bare?: boolean }) {
   );
 }
 
-/** One token of a row's chain: an agent's face and @id (or the step's title when it has no agent), « your OK », a condition's title. */
+/**
+ * One token of a row's chain: a chat step's model (#561: « 💬 Sonnet 5.5 », « Review: no model yet »), an older step's
+ * agent face and @id (or its title when it has no agent), « your OK », a merge's « how », a condition's title.
+ */
 function ChainStep({ n, nodes }: { n: WorkflowNode; nodes: WorkflowNode[] }) {
+  if (n.kind === 'agent' && isModelStep(n.config))
+    return n.config.modelId ? (
+      <span className="who">
+        <ChatGlyph />
+        {friendlyModel(modelName(n.config.modelId))}
+      </span>
+    ) : (
+      <span className="wfl-unset">{nodeTitle(n, nodes).replace(/ the PR$/, '')}: no model yet</span>
+    );
+  if (n.kind === 'action' && n.config.do === 'mergePr') return n.config.when ? <span>{mergeText(n.config.when)}</span> : <span className="wfl-unset">Merge: not picked</span>;
   if (n.kind === 'agent')
     return n.config.agentId ? (
       <span className="who">
@@ -231,10 +257,27 @@ function ChainStep({ n, nodes }: { n: WorkflowNode; nodes: WorkflowNode[] }) {
   return <span>{nodeTitle(n, nodes)}</span>;
 }
 
+/** A run's chat (#561, decision 1a): the link a run row shows instead of #N; else its task's #N (until task 4). */
+function RunLink({ run, cards, onOpenChat, onOpenCard }: { run: WorkflowRun; cards: Card[]; onOpenChat(id: string): void; onOpenCard(id: string): void }) {
+  if (run.chat)
+    return (
+      <button className="linklike wfl-chat" title={`Run ${run.number}: open its chat`} onClick={() => onOpenChat(run.chat!.id)}>
+        <ChatGlyph />
+        {run.chat.title}
+      </button>
+    );
+  const task = runTask(run);
+  return task ? (
+    <button className="linklike" title={`Run ${run.number}: open it`} onClick={() => onOpenCard(task)}>
+      → {refOf(task, cards)}
+    </button>
+  ) : null;
+}
+
 /** The phone layout of the list (#404): the same width as its stacked rows' media query in styles.css. */
 const PHONE = '(max-width: 640px)';
 
-function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpenCard(id: string): void; onError(e: unknown): void }) {
+function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpenChat(id: string): void; onOpenCard(id: string): void; onError(e: unknown): void }) {
   const { w, onError } = props;
   const [busy, setBusy] = useState(false);
   const trigger = w.nodes.find((n) => n.kind === 'trigger');
@@ -242,7 +285,10 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
   const group = listGroup(w);
   const chain = chainOf(w);
   const only = chain.steps.length === 1 && chain.more === 0 && chain.steps[0]?.kind === 'agent' ? chain.steps[0] : null;
-  const how = only?.kind === 'agent' ? (only.config.newTaskEachRun ? 'new task each run' : 'one task, keeps history') : null;
+  const threadTrigger = t?.kind === 'task' || t?.kind === 'pr';
+  const how = only?.kind === 'agent' ? (isModelStep(only.config) ? chatModeText(only.config, threadTrigger) : only.config.newTaskEachRun ? 'new task each run' : 'one task, keeps history') : null;
+  // #561 (3a): off until its chat steps have a model and its merge a « how ».
+  const unset = !!w.setup && !w.enabled;
   const run = w.lastRun;
   const task = runTask(run);
   const open = run && (run.state === 'running' || run.state === 'waiting');
@@ -250,12 +296,12 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
   const currentNode = current ? w.nodes.find((n) => n.id === current.nodeId) : undefined;
   const guard = loopGuardHit(w);
   const failure = guard ? null : (w.lastError ?? (run?.state === 'failed' ? run.reason : null));
-  const needsYou = open && current?.state === 'waiting' && current.cardId ? current : null;
+  const needsYou = open && current?.state === 'waiting' && current.cardId && !run.chat ? current : null;
   const strip = runStrip(w.recentRuns ?? []);
   const phone = useMedia(PHONE);
   const openRow = (e: MouseEvent) => !(e.target as HTMLElement).closest('button, label, a, input') && props.onOpen();
   const toggle = group !== 'past' && (
-    <label className={'switch' + (phone ? ' sw' : '')} title={w.enabled ? 'Turn off' : 'Turn on'}>
+    <label className={'switch' + (phone ? ' sw' : '')} title={unset ? w.setup! : w.enabled ? 'Turn off' : 'Turn on'}>
       <input type="checkbox" aria-label={w.enabled ? 'Turn off' : 'Turn on'} checked={w.enabled} onChange={(e) => api.updateWorkflow(w.id, { enabled: e.target.checked }).catch(onError)} />
       <span />
     </label>
@@ -310,12 +356,13 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
           <span title={run ? new Date(run.startedAt).toLocaleString() : undefined}>
             {t ? (t.kind === 'manual' ? 'By hand' : describeTrigger(t)) : 'no trigger'}
             {' · '}
-            {!run ? 'No runs yet' : open && currentNode ? `${current?.state === 'waiting' ? waitLabel(current) : RUN_LABEL[run.state]}: ${nodeTitle(currentNode, w.nodes)}` : `${RUN_LABEL[run.state]} ${relative(run.startedAt)}`}
+            {unset ? 'Off until set up' : !run ? 'No runs yet' : open && currentNode ? `${current?.state === 'waiting' ? waitLabel(current) : RUN_LABEL[run.state]}: ${nodeTitle(currentNode, w.nodes)}` : `${RUN_LABEL[run.state]} ${relative(run.startedAt)}`}
           </span>
-          {task && <span className="tag mono">{refOf(task, props.cards)}</span>}
+          {task && !run?.chat && <span className="tag mono">{refOf(task, props.cards)}</span>}
           <ProjTag id={w.projectId} global />
         </span>
         {(failure || guard || (needsYou && currentNode)) && <div className="x">{alerts}</div>}
+        {unset && <div className="x wfl-err">{w.setup}</div>}
       </div>
     );
   return (
@@ -328,6 +375,11 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
           {(w.origin === 'review' || w.origin === 'triage') && (
             <span className="badge wfl-def" title="Made by Atlas for this project: Reset to default brings its steps and layout back">
               default
+            </span>
+          )}
+          {w.setup && (
+            <span className="badge wfl-unset-badge" title={w.setup}>
+              not set up
             </span>
           )}
         </div>
@@ -363,19 +415,19 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
             ))}
           </div>
         )}
-        {run ? (
+        {unset && !run ? (
+          <div className="wfl-last">
+            <span className="none">Off until set up</span>
+          </div>
+        ) : run ? (
           <div className="wfl-last">
             <span className={'st ' + (open && current?.state === 'waiting' && waitChip(current) === 'working' ? 'running' : run.state)}>{open && current?.state === 'waiting' ? waitLabel(current) : RUN_LABEL[run.state]}</span>
-            {open && current && currentNode && run.steps && run.steps.length > 0 ? (
+            {run.chat ? null : open && current && currentNode && run.steps && run.steps.length > 0 ? (
               <span title={nodeTitle(currentNode, w.nodes)}>{nodeTitle(currentNode, w.nodes)}</span>
             ) : (
               <span title={new Date(run.startedAt).toLocaleString()}>{relative(run.startedAt)}</span>
             )}
-            {task && (
-              <button className="linklike" title={`Run ${run.number}: open its task`} onClick={() => props.onOpenCard(task)}>
-                → {refOf(task, props.cards)}
-              </button>
-            )}
+            <RunLink run={run} cards={props.cards} onOpenChat={props.onOpenChat} onOpenCard={props.onOpenCard} />
           </div>
         ) : (
           <div className="wfl-last">
@@ -386,13 +438,15 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
       <div className="wfl-next">
         {group === 'past' ? (
           <span>Ran once, finished</span>
+        ) : unset ? (
+          <span aria-label="No next run">—</span>
         ) : guard ? (
           <>
             <b>Off</b>
             <span>stopped by the loop guard</span>
           </>
         ) : !w.enabled ? (
-          <span>Off: turn it on to plan runs</span>
+          <span aria-label="No next run">—</span>
         ) : w.nextRunAt ? (
           <>
             <b title={new Date(w.nextRunAt).toLocaleString()}>{when(w.nextRunAt)}</b>
@@ -400,6 +454,8 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
           </>
         ) : t?.kind === 'manual' ? (
           <span>Only when you click ▶</span>
+        ) : t?.kind === 'task' && t.event === 'review_requested' ? (
+          <span>Each review asked</span>
         ) : t?.kind === 'task' || t?.kind === 'pr' ? (
           <span>On each matching {t.kind === 'task' ? 'task' : 'PR'} event</span>
         ) : t?.kind === 'webhook' ? (
@@ -420,7 +476,8 @@ function WorkflowRow(props: { w: Workflow; cards: Card[]; onOpen(): void; onOpen
                   .runWorkflow(w.id)
                   .then((r) => {
                     if (r.state === 'skipped' || r.state === 'failed') return onError(new Error(r.reason ?? `run ${r.state}`));
-                    // Like Run now on a schedule: open the task it started.
+                    // Like Run now on a schedule: open the chat (#561) or task it started.
+                    if (r.chat) return props.onOpenChat(r.chat.id);
                     const task = runTask(r);
                     if (task) props.onOpenCard(task);
                   }, onError)
@@ -445,9 +502,8 @@ function EmptyWorkflows(props: { agents: Agent[]; onCreated(w: Workflow): void; 
   const create = (tpl: Template) => {
     setSaving(tpl.key);
     const g = tpl.build(ids);
-    const manual = g.nodes.some((n) => n.kind === 'trigger' && n.config.kind === 'manual');
     api
-      .createWorkflow({ ...g, enabled: manual })
+      .createWorkflow({ ...g, enabled: false })
       .then(props.onCreated, props.onError)
       .finally(() => setSaving(null));
   };
@@ -502,11 +558,11 @@ function NewWorkflow(props: { project: string | null; agents: Agent[]; onCancel(
     const body: CreateWorkflow = {
       name: name.trim(),
       ...(pinfo.multi && projectId ? { projectId } : {}),
-      // Off until its step is filled in: a trigger would otherwise fire an empty step (Run now still works).
-      enabled: trigger.kind === 'manual',
+      // Off until its step has a model (#561: it can't be on before); Run now still works once it has one.
+      enabled: false,
       nodes: [
         { id: 'trigger', kind: 'trigger', x: 40, y: 80, config: trigger },
-        { id: 'step1', kind: 'agent', x: 300, y: 80, config: { title: '', agentId: null, prompt: '', newTaskEachRun: true } },
+        { id: 'step1', kind: 'agent', x: 300, y: 80, config: { title: '', agentId: null, modelId: null, prompt: '', ...(trigger.kind === 'task' || trigger.kind === 'pr' ? { inThread: true } : { newTaskEachRun: true }) } },
       ],
       edges: [{ from: 'trigger', exit: 'start', to: 'step1' }],
     };

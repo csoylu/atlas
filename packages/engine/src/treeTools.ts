@@ -82,10 +82,11 @@ export const TREE_TOOLS = {
  * pr_link in a root chat without a named agent (`own`, #560: its PR goes through the project's Review workflow). Tasks:
  * none (phase 1).
  */
-export function treeToolSpecs(o: { direct: boolean; depth: number; child: boolean; own?: boolean }): ToolSpec[] {
+export function treeToolSpecs(o: { direct: boolean; depth: number; child: boolean; own?: boolean; run?: boolean }): ToolSpec[] {
   if (!o.direct) return [];
   const all = specsOf(TREE_TOOLS);
-  return all.filter((t) => (t.name === 'agent_run' ? o.depth < MAX_DEPTH : o.child || (t.name === 'pr_link' && !!o.own)));
+  // A workflow's run chat (#561): ask_user (Master is not reading it live); no parent to write to, no branch of its own.
+  return all.filter((t) => (t.name === 'agent_run' ? o.depth < MAX_DEPTH : o.child || (t.name === 'pr_link' && !!o.own) || (t.name === 'ask_user' && !!o.run)));
 }
 
 export const isTreeTool = (name: string) => currentToolName(name) in TREE_TOOLS;

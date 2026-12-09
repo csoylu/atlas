@@ -245,7 +245,8 @@ export class Kanban {
       ...this.readState(r),
       originCard: r.origin_card,
       parentChat: r.board === 'direct' ? ((this.db.prepare('SELECT parent_id FROM chat_children WHERE chat_id = ?').pluck().get(r.id) as string | undefined) ?? null) : null,
-      runChat: r.board === 'direct' && !!this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NOT NULL').get(r.id),
+      // A review chat (#549) or a chat a workflow's model step opened (#561, decision 1a): not in the sidebar.
+      runChat: r.board === 'direct' && !!this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NOT NULL UNION ALL SELECT 1 FROM workflow_chats WHERE chat_id = ?').get(r.id, r.id),
       images: JSON.parse(r.images || '[]') as ImageBlock[],
       files: JSON.parse(r.files || '[]') as TaskFile[],
       reviewer: r.reviewer,

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eventually } from '../test/kit/index.ts';
 import { HEAD, URL, atStep, byAgent, card, ended, fakeGitHub, inbox, lastRun, path, setupReview as setup, startReview, text, verdict, type E } from '../test/reviewKit.ts';
-import { AT_UPDATE, REVIEW_LOOP_GUARD, TURNED_ON, reviewGraph, reviewWorkflowOf } from './reviewFlow.ts';
+import { REVIEW_LOOP_GUARD, TURNED_ON, reviewGraph, reviewGraphV2, reviewWorkflowOf } from './reviewFlow.ts';
 import { validate } from '../../../scripts/pr/validate.mjs';
 
 /**
@@ -19,34 +19,52 @@ const reviewOf = (e: E, projectId = 'atlas') => {
   return w ? e.workflows.get(w.id) : null;
 };
 const layout = (e: E, id: string) => e.workflows.get(id).nodes.map((n) => [n.id, n.kind, n.x, n.y]);
+/** Master sets up a v2 Review (#561): the review model and how PRs merge, then turns it on. */
+const setUp = (e: E, id: string, when: 'self' | 'accept' = 'self') => {
+  const w = e.workflows.get(id);
+  const modelId = e.agents.get('atlas').modelId;
+  const nodes = w.nodes.map((n) => (n.id === 'review' ? { ...n, config: { ...n.config, modelId } } : n.id === 'merge' ? { ...n, config: { ...n.config, when } } : n)) as typeof w.nodes;
+  e.workflows.saveGraph(id, { revision: w.revision, nodes, edges: w.edges }, 'user');
+  return e.workflows.update(id, { enabled: true });
+};
 
 describe('the default Review workflow (#263)', () => {
-  it('every project with a repo gets one at the update, on, « default », with the approved steps and layout; once only', async () => {
+  it('every project with a repo gets one, off until set up (#561, 3a), « default », with the approved steps and layout; once only', async () => {
     const { e } = await setup({ review: false });
     expect(reviewOf(e)).toBe(null);
     const notes = e.projects.create({ name: 'Notes', lead: 'atlas' });
     startReview(e, { reviewers: false });
     const w = reviewOf(e)!;
-    expect(w).toMatchObject({ name: 'Review', enabled: true, origin: 'review', projectId: 'atlas' });
-    // Nine steps on three rows (#334): the review path on row 2, « Review the reviewer's PR » under the first review,
-    // « Back to the builder » bottom left.
+    expect(w).toMatchObject({ name: 'Review', enabled: false, origin: 'review', projectId: 'atlas', setup: 'Off until you pick the review model and how PRs merge.' });
+    // Six steps on two rows (#561, mockup section 4): no named agent anywhere.
     expect(layout(e, w.id)).toEqual([
       ['trigger', 'trigger', 40, 80],
       ['ci', 'wait', 272, 80],
       ['checks', 'condition', 504, 80],
-      ['own', 'condition', 40, 288],
-      ['review', 'agent', 272, 288],
-      ['review2', 'agent', 272, 496],
-      ['merge', 'action', 504, 288],
-      ['done', 'action', 736, 288],
-      ['back', 'action', 40, 496],
+      ['review', 'agent', 40, 288],
+      ['merge', 'action', 272, 288],
+      ['back', 'action', 504, 288],
     ]);
-    // A new project: no agent in either review step; the condition tests for nobody yet.
     const cfg = (id: string) => w.nodes.find((n) => n.id === id)!.config as Record<string, unknown>;
-    expect([cfg('review'), cfg('review2')]).toEqual([expect.objectContaining({ agentId: null, verdict: true, inThread: true }), expect.objectContaining({ agentId: null, verdict: true, inThread: true })]);
-    expect(cfg('own')).toMatchObject({ tests: [{ field: 'task.assignee', op: 'isNot', value: '' }] });
-    expect(inbox(e, 'workflow.no_agent')).toEqual([expect.objectContaining({ title: "Choose who reviews Atlas's PRs" })]);
-    expect(w.edges).toEqual(reviewGraph().edges);
+    expect(cfg('review')).toMatchObject({ title: 'Review the PR', agentId: null, modelId: null, verdict: true, inThread: true });
+    expect(cfg('merge')).toMatchObject({ do: 'mergePr', when: null });
+    expect(cfg('back')).toMatchObject({ title: 'Back to the chat' });
+    expect(inbox(e, 'workflow.no_agent')).toEqual([expect.objectContaining({ title: "Set up how Atlas's PRs are reviewed" })]);
+    expect(w.edges).toEqual(reviewGraphV2().edges);
+    // It can't be turned on until both are picked; then it can.
+    expect(() => e.workflows.update(w.id, { enabled: true })).toThrow(/off until you pick the review model and how PRs merge/);
+    const half = e.workflows.get(w.id);
+    e.workflows.saveGraph(w.id, { revision: half.revision, nodes: half.nodes.map((n) => (n.id === 'merge' ? { ...n, config: { ...n.config, when: 'accept' } } : n)) as typeof half.nodes, edges: half.edges }, 'user');
+    expect(e.workflows.get(w.id).setup).toBe('Off until you pick the review model.');
+    expect(() => e.workflows.update(w.id, { enabled: true })).toThrow(/review model/);
+    expect(setUp(e, w.id, 'accept')).toMatchObject({ enabled: true, setup: null });
+    // On, it can't be saved back to « not picked ».
+    const on = e.workflows.get(w.id);
+    expect(() => e.workflows.saveGraph(w.id, { revision: on.revision, nodes: on.nodes.map((n) => (n.id === 'merge' ? { ...n, config: { ...n.config, when: null } } : n)) as typeof on.nodes, edges: on.edges }, 'user')).toThrow(/Turn it off first/);
+    // « Reset to default » keeps the picks.
+    const reset = e.workflows.resetReview(w.id);
+    expect(reset.nodes.find((n) => n.id === 'merge')!.config).toMatchObject({ when: 'accept' });
+    expect(reset.nodes.find((n) => n.id === 'review')!.config).toMatchObject({ modelId: e.agents.get('atlas').modelId });
     expect(w.nodes.find((n) => n.id === 'trigger')!.config).toMatchObject({ kind: 'task', event: 'review_requested', maxRunsPerHour: REVIEW_LOOP_GUARD });
     expect(w.nodes.find((n) => n.id === 'ci')!.config).toMatchObject({ for: 'ciFinished', limitMin: 120 });
     // No repo, no Review workflow; a second start makes no second one.
@@ -62,7 +80,7 @@ describe('the default Review workflow (#263)', () => {
     expect(reviewOf(e, notes.id)).toBe(null);
   });
 
-  it('the switch-over: a task already In review at the update gets its Review run, which says so; then the normal path', async () => {
+  it('the switch-over: a task already In review gets its Review run once the workflow is on, which says so; then the normal path', async () => {
     const gh = fakeGitHub();
     const { e, idle } = await setup({ gh, review: false, script: byAgent([verdict('ok', 'checked'), text('validated')]) });
     const c = card(e);
@@ -71,7 +89,7 @@ describe('the default Review workflow (#263)', () => {
     startReview(e);
     const run = await atStep(e, c.id, 'ci');
     expect(run).toBeTruthy();
-    expect(lastRun(e, c.id)!.steps![0]).toMatchObject({ nodeId: 'trigger', exit: 'start', summary: expect.stringContaining(AT_UPDATE) });
+    expect(lastRun(e, c.id)!.steps![0]).toMatchObject({ nodeId: 'trigger', exit: 'start', summary: expect.stringContaining(TURNED_ON) });
     gh.pr.ci = 'success';
     await e.prs.poll();
     expect(path(await ended(e, c.id)).at(-1)).toEqual(['done', 'done']);
@@ -142,9 +160,14 @@ describe('the default Review workflow (#263)', () => {
     expect(e.kanban.get(a.id).reviewOff).toMatchObject({ workflowId: null });
     await eventually(() => inbox(e, 'review.off').length === 1, { what: 'the Inbox item' });
     expect(inbox(e, 'review.off')[0]!.body).toContain('it was deleted: Turn it on makes it again');
+    // Made again from today's default (#561): off until set up, then on.
     const again = e.reviewFlow.turnOn('atlas');
     expect(again.id).not.toBe(w.id);
-    expect(layout(e, again.id)).toEqual(reviewGraph().nodes.map((n) => [n.id, n.kind, n.x, n.y]));
+    expect(again).toMatchObject({ enabled: false, setup: expect.stringContaining('Off until') });
+    expect(layout(e, again.id)).toEqual(reviewGraphV2().nodes.map((n) => [n.id, n.kind, n.x, n.y]));
+    expect(() => e.reviewFlow.turnOn('atlas')).toThrow(/off until you pick/);
+    setUp(e, again.id);
+    e.reviewFlow.check();
     await atStep(e, a.id, 'ci');
     expect(lastRun(e, a.id)!.workflowId).toBe(again.id);
     // A project without a repo has nothing to turn on.
@@ -245,7 +268,7 @@ describe('the ways out that need no Review run (#263, atlas 4 and 5)', () => {
 });
 
 describe('the update with tasks in flight, on a store from before #263', () => {
-  it('a store with the global review agent: the setting goes; tasks In review get their run; the new Review workflow asks for its agents', async () => {
+  it('a store with the global review agent: the setting goes; the new Review workflow is off until set up, tasks In review wait; Master is asked', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-review-'));
     const dbFile = join(dataDir, 'atlas.db');
     const gh = fakeGitHub();
@@ -264,15 +287,15 @@ describe('the update with tasks in flight, on a store from before #263', () => {
     expect(t.e.db.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'review_agent'").get()).toBe(undefined);
     expect(reviewOf(t.e)).toBe(null);
     startReview(t.e, { reviewers: false });
-    await atStep(t.e, c.id, 'ci');
-    expect(lastRun(t.e, c.id)!.steps![0]!.summary).toContain(AT_UPDATE);
-    // Made with no agent (#334): one Inbox item per project tells Master to choose who reviews.
-    expect(inbox(t.e, 'workflow.no_agent').map((n) => n.title).sort()).toEqual(["Choose who reviews Atlas's PRs", "Choose who reviews Datinel's PRs"]);
+    // Made off until set up (#561, 3a): the task waits in the « No Review workflow is on » state, with no run.
+    await eventually(() => t.e.kanban.get(c.id).reviewOff, { what: 'the off state' });
+    expect(lastRun(t.e, c.id)).toBe(null);
+    // One Inbox item per project tells Master to set it up.
+    expect(inbox(t.e, 'workflow.no_agent').map((n) => n.title).sort()).toEqual(["Set up how Atlas's PRs are reviewed", "Set up how Datinel's PRs are reviewed"]);
     await t.e.stop();
-    // The next start: no second workflow, no second run, no second item.
+    // The next start: no second workflow, no second item.
     t = await setup({ dbFile, dataDir, gh });
     expect(t.e.workflows.list().filter((w) => w.origin === 'review').map((w) => w.projectId).sort()).toEqual(['atlas', 'datinel']);
-    expect(t.e.db.prepare('SELECT COUNT(*) AS n FROM workflow_runs WHERE subject_card = ?').get(c.id)).toEqual({ n: 1 });
     expect(inbox(t.e, 'workflow.no_agent')).toHaveLength(2);
   });
 });

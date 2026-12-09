@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { WORKFLOW_FAILING_EXITS, type RunWorkflow, type Agent, type Card, type Workflow, type WorkflowEdge, type WorkflowNode, type WorkflowNodeKind, type WorkflowRun, type WorkflowRunStep } from '@atlas/shared';
+import { WORKFLOW_FAILING_EXITS, isModelStep, type RunWorkflow, type Agent, type Card, type Workflow, type WorkflowEdge, type WorkflowNode, type WorkflowNodeKind, type WorkflowRun, type WorkflowRunStep } from '@atlas/shared';
 import { api } from './api.ts';
 import { AgentFace } from './AgentFace.tsx';
 import { HeaderActions, Icon } from './ScreenHeader.tsx';
@@ -8,6 +8,7 @@ import { deleteWorkflow } from './workflowDelete.ts';
 import type { MessageStream } from './useMessages.ts';
 import { useMedia } from './Inbox.tsx';
 import { KindIcon, StepPanel } from './WorkflowStepPanel.tsx';
+import { ChatGlyph } from './ChatGlyph.tsx';
 import { ApprovalBanner } from './WorkflowApproval.tsx';
 import { RunOnPicker, RunStart, RunKnows, LoopGuardBanner, PLAY } from './WorkflowRunParts.tsx';
 import {
@@ -227,6 +228,8 @@ export function WorkflowCanvas(props: {
   };
   const trigger = g.nodes.find((n) => n.kind === 'trigger');
   const runOn = trigger?.kind === 'trigger' && (trigger.config.kind === 'task' || trigger.config.kind === 'pr') ? trigger.config.kind : null;
+  // #561: « When a chat asks for review » runs on a chat, never « a task ».
+  const onWhat = runOn === 'pr' ? 'PR' : trigger?.kind === 'trigger' && trigger.config.kind === 'task' && trigger.config.event === 'review_requested' ? 'chat' : 'task';
   const pastOnce = trigger?.kind === 'trigger' && trigger.config.kind === 'time' && trigger.config.repeat === 'at' && !!trigger.config.at && new Date(trigger.config.at) < new Date();
   const runCount = runs?.[0]?.number ?? w.lastRun?.number ?? 0;
   // « Reset to default » (#263): in the header; on a phone, under the steps (the header has no room for it).
@@ -261,8 +264,8 @@ export function WorkflowCanvas(props: {
       Reset to default
     </button>
   );
-  /** Agent steps with no agent (#334): a run stops there; the bar's button selects the first one. */
-  const empty = g.nodes.filter((n) => n.kind === 'agent' && !n.config.agentId);
+  /** Agent steps with no agent (#334): a run stops there; the bar's button selects the first one. Chat steps (#561) pick a model instead. */
+  const empty = g.nodes.filter((n) => n.kind === 'agent' && !isModelStep(n.config) && !n.config.agentId);
   const noAgent = empty.length ? (
     <div className="wf-off wf-noagent" role="status">
       <span>
@@ -312,11 +315,11 @@ export function WorkflowCanvas(props: {
           className="btn"
           disabled={starting}
           aria-expanded={runOn ? picking : undefined}
-          aria-label={phone ? (runOn ? `Run on a ${runOn === 'task' ? 'task' : 'PR'}…` : 'Run now') : undefined}
+          aria-label={phone ? (runOn ? `Run on a ${onWhat}…` : 'Run now') : undefined}
           onClick={() => (runOn ? setPicking(!picking) : runNow())}
-          title={runOn ? `Start a run on a ${runOn === 'task' ? 'task' : 'pull request'} of your choice (works when off too)` : 'Start a run now (works when off too)'}
+          title={runOn ? `Start a run on a ${onWhat === 'PR' ? 'pull request' : onWhat} of your choice (works when off too)` : 'Start a run now (works when off too)'}
         >
-          {phone ? PLAY : starting ? 'Starting…' : runOn === 'task' ? 'Run on a task…' : runOn === 'pr' ? 'Run on a PR…' : 'Run now'}
+          {phone ? PLAY : starting ? 'Starting…' : runOn ? `Run on a ${onWhat}…` : 'Run now'}
         </button>
         {picking && runOn && <RunOnPicker kind={runOn} w={w} cards={props.cards} onRun={runNow} onClose={() => setPicking(false)} />}
       </span>
@@ -350,10 +353,19 @@ export function WorkflowCanvas(props: {
       }}
       onError={onError}
     />
+  ) : !w.enabled && w.setup ? (
+    // #561 (3a): it can't be turned on until its chat steps have a model and its merge a « how ».
+    <div className="wf-off wf-unset" role="status">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="6" />
+        <path d="M8 4.8v3.6M8 11h.01" />
+      </svg>
+      <span>{w.setup}</span>
+    </div>
   ) : !w.enabled && !w.commandSteps.some((c) => !c.approved) ? (
     <div className="wf-off">
       {w.origin === 'review'
-        ? "Off: no pull request of this project is reviewed or merged. Its tasks In review say so, with Turn it on and Validate by hand."
+        ? 'Off: no pull request of this project is reviewed or merged. Its chats say so when they ask for review.'
         : w.origin === 'triage'
           ? "Off: nothing triages this project's new tasks. They stay in Triage and say so, with Turn it on, and each one gets an Inbox item."
           : "Off: the trigger doesn't fire. Run now still works; runs already started finish."}
@@ -806,10 +818,10 @@ function NodeCard(props: {
         <span className="wf-kl">{kindLine(n)}</span>
       </div>
       {props.needsOk && <span className="wf-ok-chip wf-node-ok">needs your OK</span>}
-      {n.kind === 'agent' && !n.config.agentId && <span className="wf-ok-chip wf-node-ok wf-noagent-chip">no agent</span>}
+      {n.kind === 'agent' && !isModelStep(n.config) && !n.config.agentId && <span className="wf-ok-chip wf-node-ok wf-noagent-chip">no agent</span>}
       <div className="wf-title">{nodeTitle(n, g.nodes)}</div>
-      <div className="wf-meta">
-        {n.kind === 'agent' && n.config.agentId && <AgentFace id={n.config.agentId} />}
+      <div className={'wf-meta' + (unsetNode(n) ? ' bad' : '')}>
+        {n.kind === 'agent' && !isModelStep(n.config) && n.config.agentId && <AgentFace id={n.config.agentId} />}
         <span>{nodeMeta(n, g.nodes)}</span>
       </div>
       <div className="wf-outs">
@@ -870,6 +882,9 @@ function NodeCard(props: {
   );
 }
 
+/** A step that can't run yet (#561): a chat step with no model, a merge with no « how »: its line is red. */
+const unsetNode = (n: WorkflowNode) => (n.kind === 'agent' && isModelStep(n.config) && !n.config.modelId) || (n.kind === 'action' && n.config.do === 'mergePr' && !n.config.when);
+
 /** « GitHub can't be read » from « GitHub can't be read: gh is logged out »: the node says the first part, the run all of it. */
 const hhmm = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -903,7 +918,14 @@ function RunsPanel(props: { w: Workflow; g: Graph; runs: WorkflowRun[] | null; r
           <button key={r.id} className={r.id === run?.id ? 'on' : ''} aria-current={r.id === run?.id || undefined} onClick={() => props.pick(r.id)}>
             <span className={'st-chip ' + runChip(r)}>{runLabel(r)}</span>
             <span className="nm">Run {r.number}</span>
-            {r.subject && <span className="sj">{r.subject.prUrl ? prLabel(r.subject.prUrl) : refOf(r.subject.cardId, props.cards)}</span>}
+            {r.chat ? (
+              <span className="sj wf-runchat">
+                <ChatGlyph />
+                {r.chat.title}
+              </span>
+            ) : (
+              r.subject && <span className="sj">{r.subject.prUrl ? prLabel(r.subject.prUrl) : refOf(r.subject.cardId, props.cards)}</span>
+            )}
             <span className="when">{r.state === 'running' || r.state === 'waiting' ? relative(r.startedAt).replace(' ago', '') : when(r.startedAt)}</span>
           </button>
         ))}
@@ -927,7 +949,7 @@ function RunsPanel(props: { w: Workflow; g: Graph; runs: WorkflowRun[] | null; r
           {run.state !== 'skipped' && <RunKnows run={run} onError={props.onError} />}
           {open && (
             <p className="wf-sum">
-              Stop run closes its open tasks.{' '}
+              {run.chat ? 'Stop run ends it here; its chat stays.' : 'Stop run closes its open tasks.'}{' '}
               <button className="linklike" onClick={() => api.stopWorkflowRun(run.id).catch(props.onError)}>
                 Stop run
               </button>

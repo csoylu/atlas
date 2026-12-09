@@ -1064,7 +1064,22 @@ export const AgentStepConfig = z.object({
    * offered to it) and the exits are approved / changes asked. Generic: any agent, any workflow.
    */
   verdict: z.boolean().optional(),
+  /**
+   * A model step (#561, Atlas v2): present (even null) = the step runs a chat without a named agent on this model, in the
+   * workflow's project; null = not picked yet (the workflow can't be turned on, a run reaching it couldn't run).
+   * Absent = an older step that names an agent (`agentId`), kept until task 4. Its chat: newTaskEachRun → a new chat
+   * each run; else one chat that keeps its history; inThread → the run's own chat: when it is a chat, newTaskEachRun
+   * → « In a new chat under the one that asked » (a PR's review: « Review · PR N »), else « In the asking chat ».
+   */
+  modelId: z.string().min(1).nullable().optional(),
+  /** A model step's effort; null or absent = the model's default. */
+  effort: Effort.nullable().optional(),
 });
+/** A model step (#561): it picks a model (modelId present), not an agent. */
+export const isModelStep = (c: { modelId?: string | null }): boolean => c.modelId !== undefined;
+/** How a model step's chat lives (#561): the three choices of its panel, stored as newTaskEachRun / inThread. */
+export type StepChatMode = 'new' | 'keep' | 'thread';
+export const chatModeOf = (c: { newTaskEachRun?: boolean; inThread?: boolean }): StepChatMode => (c.inThread ? 'thread' : c.newTaskEachRun ? 'new' : 'keep');
 /** A task blocked on Master in the Inbox, with Approve / Reject. */
 export const ApprovalConfig = z.object({ title: z.string().trim().max(200).default(''), question: z.string().max(5_000).default('') });
 /**
@@ -1091,7 +1106,8 @@ export const ActionConfig = z.discriminatedUnion('do', [
    * `when` (#549): « by itself » merges right after the review's ok; « accept » waits for Master's Accept (Inbox → Needs
    * you, the PR with its proof), then merges at the head Master saw; « Send back… » takes « refused » with Master's words.
    */
-  z.object({ do: z.literal('mergePr'), title: z.string().trim().max(200).default(''), when: z.enum(['self', 'accept']).default('self') }),
+  /** null (#561): not picked yet (a new project's Review): the workflow can't be turned on, a run reaching it couldn't run. */
+  z.object({ do: z.literal('mergePr'), title: z.string().trim().max(200).default(''), when: z.enum(['self', 'accept']).nullable().default('self') }),
   z.object({ do: z.literal('notify'), title: z.string().trim().max(200).default(''), text: z.string().trim().min(1).max(5_000) }),
   /**
    * Run a command (#273, design §10b): `bash -c command` in a clean checkout of the project repo's default branch, with
@@ -1206,6 +1222,11 @@ export interface WorkflowRun {
   steps?: WorkflowRunStep[];
   /** A waiting run's open step: what it waits for (#549, WorkflowRunStep.waitsFor); in the runs list too. */
   waitsFor?: string | null;
+  /**
+   * The chat the run worked in (#561, decision 1a): its latest model step's chat (a run chat, a review chat), else the
+   * chat it is about. Run rows link to it, not to #N. null: none (a task, or no chat yet).
+   */
+  chat?: { id: string; title: string } | null;
 }
 
 export type WorkflowRunTrigger = 'time' | 'manual' | 'task' | 'pr' | 'webhook';
@@ -1272,6 +1293,11 @@ export interface Workflow extends WorkflowGraph {
   lastFiredAt: string | null;
   /** Why the trigger last failed to start a run, or why the loop guard turned it off (#258); cleared by the next start. */
   lastError: string | null;
+  /**
+   * #561 (decision 3a): why it can't be turned on yet: a model step with no model, a merge step with no « how »
+   * (« Off until you pick the model of « Review the PR » and how « Merge the PR » merges. »). null = set up.
+   */
+  setup: string | null;
   /** The latest run that ran (a skipped one only when none did), with its steps, for lists. */
   lastRun: WorkflowRun | null;
   /** The states of the last 10 runs that ran (skipped ones left out), oldest first: the list's run strip (#234). */
@@ -1566,7 +1592,7 @@ export type UpdatePlanAccount = z.infer<typeof UpdatePlanAccount>;
  * Kinds of notification the engine writes. card.blocked / card.review rows are for the system notification and history;
  * the Inbox shows those cards from their live state (InboxNeed). plan.* rows are « system ».
  */
-export const NOTIFICATION_KINDS = ['card.blocked', 'card.review', 'card.done', 'run.failed', 'schedule.ran', 'memory.cleanup', 'plan.switched', 'plan.exhausted', 'github.unreadable', 'review.stalled', 'card.stalled', 'workflow.stopped', 'workflow.couldnt_run', 'workflow.notify', 'workflow.approval', 'review.off', 'workflow.no_agent', 'triage.off'] as const;
+export const NOTIFICATION_KINDS = ['card.blocked', 'card.review', 'card.done', 'run.failed', 'schedule.ran', 'memory.cleanup', 'plan.switched', 'plan.exhausted', 'github.unreadable', 'review.stalled', 'card.stalled', 'workflow.stopped', 'workflow.couldnt_run', 'workflow.notify', 'workflow.approval', 'review.off', 'workflow.no_agent', 'triage.off', 'workflow.failed'] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 /** Something the user is told about (also shown as a system notification by the app). */
@@ -1619,13 +1645,52 @@ export interface AcceptWait {
   runNumber: number;
   /** The reviewer's verdict (its step's summary), if any. */
   review: string | null;
+  /** #561: the chat the review ran in (« Review · PR N »), if it had its own. */
+  reviewChat?: { id: string; title: string } | null;
   /** The builder's own words: a task's handoff, a chat's last result. */
   summary: string | null;
 }
 
+/**
+ * A workflow item in « Needs you » (#561), with no task card: an approval step waiting (Approve / Reject), a command
+ * step waiting for Master's approval (exactly its command, secrets and network), or a run that failed (its reason,
+ * a link to its chat or run; Dismiss).
+ */
+export interface WorkflowNeed {
+  /** a<step id>, c<workflow id>, f<run id>: the item's key in the Inbox. */
+  key: string;
+  kind: 'approval' | 'command' | 'failed';
+  workflowId: string;
+  workflowName: string;
+  projectId: string | null;
+  /** approval, failed: the run. */
+  runId: string | null;
+  runNumber: number | null;
+  since: string;
+  /** The row's first line: the step's title, « Approve a command step », « <workflow> failed ». */
+  title: string;
+  /** approval: the question; failed: the reason; command: who changed it. */
+  text: string;
+  /** The run's chat, if it worked in one (failed, approval). */
+  chat: { id: string; title: string } | null;
+  /** command: the steps waiting, and the revision Approve approves. */
+  commands?: WorkflowCommandStep[];
+  revision?: number;
+  /** command: the internet level its commands run with (the project's, #298). */
+  network?: string;
+  /** The Inbox row (unread mark, the desktop notification), if any. */
+  notificationId: number | null;
+  unread: boolean;
+}
+/** POST /api/workflow-runs/:id/answer (#561): Master's answer to the run's waiting approval step, from the Inbox. */
+export const AnswerApproval = z.object({ answer: z.enum(['approve', 'reject']) }).strict();
+export type AnswerApproval = z.infer<typeof AnswerApproval>;
+
 /** The Inbox (design §16): « Needs you » on top, then « Updates » (not archived, newest first). */
 export interface Inbox {
   needsYou: InboxNeed[];
+  /** #561: workflow approvals, command approvals and failed runs, with no task card. */
+  workflowNeeds: WorkflowNeed[];
   updates: Notification[];
   /** The sidebar badge: needs you + unread updates. */
   badge: number;

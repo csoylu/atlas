@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Card, Inbox, InboxNeed, Notification } from '@atlas/shared';
-import { dayLabel, groupsOf, rowTime, inboxKey, taskEntry, taskKey, itemsOf, kindOf, lineOf, needBlock, parseTab, refOf, shortAgo, shownItem, step, systemTitle, toRead, unreadOf } from './inboxView.ts';
+import type { Card, Inbox, InboxNeed, Notification, WorkflowNeed } from '@atlas/shared';
+import { dayLabel, groupsOf, rowTime, inboxKey, taskEntry, taskKey, itemsOf, kindOf, lineOf, needBlock, parseTab, refOf, shortAgo, shownItem, step, systemTitle, titleOf, toRead, unreadOf } from './inboxView.ts';
 
 const card = (p: Partial<Card>): Card =>
   ({ id: 'c', number: 1, title: 't', body: '', status: 'blocked', assignee: 'scout', priority: 0, board: 'main', parents: [], block: null, waiting: null, ...p }) as Card;
@@ -8,6 +8,7 @@ const need = (p: Partial<InboxNeed> & { card: Card }): InboxNeed => ({ since: '2
 const upd = (p: Partial<Notification>): Notification => ({ id: 9, at: '2026-11-13T09:00:00Z', kind: 'card.done', title: 'Palette', body: 'ok', cardId: null, readAt: null, archivedAt: null, projectId: null, link: null, ...p });
 const ask = card({ id: 'c_ask', number: 39, block: { kind: 'needs_input', reason: '**Paid feed** or CoinGecko?\nmore', options: ['Paid feed', 'CoinGecko'], until: null } });
 const inbox: Inbox = {
+  workflowNeeds: [],
   needsYou: [need({ card: ask }), need({ card: card({ id: 'c_rev', number: 40, status: 'review' }), summary: '2 400 words', unread: false, notificationId: 2 })],
   updates: [upd({ id: 5, cardId: 'c_done' }), upd({ id: 6, kind: 'plan.switched', title: 'Claude plan limit reached', readAt: '2026-11-13T09:30:00Z' })],
   badge: 3,
@@ -68,7 +69,9 @@ describe('inbox view', () => {
     // A sub-agent chat's question (#544): asked, its question as the line, its options as the answers.
     const kidAsk = need({ card: card({ id: 'c_kid', number: 0 }), ask: { id: 1, question: 'Build it as shown?\nmore', options: ['OK, build it', 'Changes…'], artifact: null, at: 'x', answer: null, answeredAt: null } });
     expect(kindOf({ key: 'k', need: kidAsk })).toEqual({ label: 'asked', icon: 'blocked' });
-    expect(lineOf({ key: 'k', need: kidAsk })).toBe('Build it as shown?');
+    // #561 mockup: the question is the row's title, the chat's title its line.
+    expect(titleOf({ key: 'k', need: kidAsk })).toBe('Build it as shown?');
+    expect(lineOf({ key: 'k', need: kidAsk })).toBe('t');
     expect(needBlock(kidAsk)).toEqual({ kind: 'needs_input', reason: 'Build it as shown?\nmore', options: ['OK, build it', 'Changes…'] });
     expect(needBlock(need({ card: ask }))).toMatchObject({ options: ['Paid feed', 'CoinGecko'] });
     expect([a, r, d, s].map((i) => unreadOf(i!))).toEqual([true, false, true, false]);
@@ -97,6 +100,7 @@ describe('inbox view', () => {
     expect(dayLabel(at(16, 9), now)).toBe('Monday 16 Nov');
     expect(dayLabel(new Date(2025, 11, 31, 9).toISOString(), now)).toBe('Wednesday 31 Dec 2025');
     const box: Inbox = {
+      workflowNeeds: [],
       needsYou: [need({ card: ask, since: at(17, 9) })],
       updates: [upd({ id: 1, at: at(19, 1, 42) }), upd({ id: 2, at: at(19, 1, 30) }), upd({ id: 3, at: at(18, 23, 40) }), upd({ id: 4, at: at(16, 9) })],
       badge: 0,
@@ -122,10 +126,26 @@ describe('a PR waiting for your Accept (#549)', () => {
     const t = card({ id: 'c_t', status: 'review' });
     const a = need({ card: t, accept: accept(41) });
     const b = need({ card: t });
-    const box: Inbox = { needsYou: [a, b], updates: [], badge: 2 };
+    const box: Inbox = { needsYou: [a, b], workflowNeeds: [], updates: [], badge: 2 };
     expect(itemsOf(box, 'needs').map((i) => i.key)).toEqual(['c_t:pr41', 'c_t']);
     expect(kindOf({ key: 'c_t:pr41', need: a })).toEqual({ label: 'accept', icon: 'review' });
-    expect(lineOf({ key: 'c_t:pr41', need: a })).toBe('PR #41 reviewed: @zurich on PR #41: checked');
-    expect(lineOf({ key: 'x', need: need({ card: t, accept: { ...accept(7), review: null } }) })).toBe('PR #7 reviewed: waits for your Accept');
+    // #561 mockup: « PR 41 waits for your Accept », the chat's title as its line.
+    expect(titleOf({ key: 'c_t:pr41', need: a })).toBe('PR 41 waits for your Accept');
+    expect(lineOf({ key: 'c_t:pr41', need: a })).toBe('t');
+  });
+});
+
+describe('workflow items (#561)', () => {
+  const wf = (p: Partial<WorkflowNeed>): WorkflowNeed => ({ key: 'a1', kind: 'approval', workflowId: 'w', workflowName: 'Prod health check', projectId: null, runId: 'r', runNumber: 2, since: '2026-11-13T11:00:00Z', title: 'Your OK', text: 'Go?', chat: null, notificationId: 7, unread: true, ...p });
+  it('sit in « Needs you » with the chats, newest first, with no #N; a workflow line; read on open', () => {
+    const box: Inbox = { ...inbox, workflowNeeds: [wf({}), wf({ key: 'fr', kind: 'failed', title: 'Weekly check failed', since: '2026-11-13T08:00:00Z', unread: false })] };
+    expect(itemsOf(box, 'needs').map((i) => i.key)).toEqual(['a1', 'c_ask', 'c_rev', 'fr']);
+    expect(groupsOf(itemsOf(box, 'all')).map((g) => g.label)[0]).toBe('Needs you');
+    expect(groupsOf(itemsOf(box, 'all'))[0]!.items).toHaveLength(4);
+    const [a, , , f] = itemsOf(box, 'needs');
+    expect([titleOf(a!), lineOf(a!), refOf(a!, new Map()), toRead(a!)]).toEqual(['Your OK', 'Workflow · Prod health check', '', 7]);
+    expect(kindOf(a!)).toEqual({ label: 'approval', icon: 'blocked' });
+    expect(kindOf(f!)).toEqual({ label: 'failed', icon: 'failed' });
+    expect([unreadOf(f!), toRead(f!)]).toEqual([false, null]);
   });
 });

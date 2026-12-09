@@ -177,11 +177,12 @@ describe('workflow view helpers (#171)', () => {
     expect(runStrip(['done', 'failed'], 4)).toEqual([null, null, 'done', 'failed']);
     expect(runStrip(['done', 'done', 'failed', 'waiting', 'running'], 3)).toEqual(['failed', 'waiting', 'running']);
 
-    expect(TEMPLATES.map((t) => t.name)).toEqual(['Morning report', 'Weekly check', 'Task with your OK']);
+    expect(TEMPLATES.map((t) => t.name)).toEqual(['Morning report', 'Weekly check', 'Work with your OK']);
     const g = TEMPLATES[2]!.build(['munih', 'zurich']);
     expect(chainOf(g).steps.map((n) => n.kind)).toEqual(['agent', 'approval', 'agent']);
-    expect(g.nodes.filter((n) => n.kind === 'agent').map((n) => (n.config as { agentId: string | null }).agentId)).toEqual(['munih', 'zurich']);
-    expect(TEMPLATES[0]!.build([]).nodes[1]!.config).toMatchObject({ agentId: null });
+    // #561: chat steps pick a model on the canvas, never an agent.
+    expect(g.nodes.filter((n) => n.kind === 'agent').map((n) => n.config)).toEqual([expect.objectContaining({ agentId: null, modelId: null }), expect.objectContaining({ agentId: null, modelId: null })]);
+    expect(TEMPLATES[0]!.build([]).nodes[1]!.config).toMatchObject({ agentId: null, modelId: null, newTaskEachRun: true });
   });
 });
 

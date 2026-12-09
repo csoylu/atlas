@@ -73,6 +73,11 @@ if (engine.kanban.list().length === 0) {
     'user',
   );
   engine.workflows.runNow(c.id);
+  // A new project's Review is off until its model and merge are picked (#561, decision 3a): pick them as Master does.
+  const rw = engine.workflows.get(engine.workflows.createReview(p.id));
+  const nodes = rw.nodes.map((n) => (n.id === 'review' ? { ...n, config: { ...n.config, modelId: engine.agents.get('atlas').modelId } } : n.id === 'merge' ? { ...n, config: { ...n.config, when: 'self' } } : n)) as typeof rw.nodes;
+  engine.workflows.saveGraph(rw.id, { revision: rw.revision, nodes, edges: rw.edges }, 'user');
+  engine.workflows.update(rw.id, { enabled: true });
   // A task In review in a project with a repo (#263): its Review run, killed at any step, sends it back once.
   const r = engine.kanban.create({ title: 'review crash', status: 'running', assignee: 'atlas', projectId: p.id }, 'user');
   engine.kanban.requestReview(r.id, ['https://github.com/crash/crash/pull/7'], 'atlas', 'review me');
