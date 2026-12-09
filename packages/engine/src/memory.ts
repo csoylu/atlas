@@ -464,22 +464,6 @@ const toChange = (r: ChangeRow): MemoryChange => ({
 });
 
 /**
- * Task notes (kind `project`) tied to a card go stale when it is done or closed, inside the caller's transaction (Kanban.update).
- * Returns the ids, to announce once the transaction commits.
- */
-export function staleCardMemories(db: Db, cardId: string, by: string): number[] {
-  const rows = db.prepare("SELECT * FROM memories WHERE card_id = ? AND kind = 'project' AND status = 'active'").all(cardId) as Row[];
-  const now = new Date().toISOString();
-  for (const r of rows) {
-    db.prepare("UPDATE memories SET status = 'stale', updated_at = ?, updated_by = ? WHERE id = ?").run(now, by, r.id);
-    db.prepare(
-      "INSERT INTO memory_changes (memory_id, at, by, action, before_text, before_kind, before_scope, before_project_id, before_status, before_pinned) VALUES (?, ?, ?, 'stale', ?, ?, ?, ?, ?, ?)",
-    ).run(r.id, now, by, r.text, r.kind, r.scope, r.project_id, r.status, r.pinned);
-  }
-  return rows.map((r) => r.id);
-}
-
-/**
  * The note that tells an agent its memory changed since its conversation started (v3: the system prompt keeps the
  * memory it started with, so the prompt cache stays valid). Null when nothing it can see changed.
  *
