@@ -287,8 +287,9 @@ function convertWorkflows(db: Db, now: string, modelOf: (a: string | null | unde
       // Texts and field tests: the run's chat stands where its task stood.
       for (const key of ['prompt', 'note', 'text', 'question', 'command'] as const)
         if (typeof c[key] === 'string') {
-          c[key] = renameText(c[key]);
-          const left = GONE_FIELD.exec(c[key]);
+          const text = renameText(c[key]);
+          c[key] = text;
+          const left = GONE_FIELD.exec(text);
           if (left) problems.push(`« ${title} » uses {{${left[1]}}}, gone with tasks: edit it`);
         }
       if (n.kind === 'condition' && Array.isArray(c.tests))

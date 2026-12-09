@@ -7,7 +7,7 @@ export { cleanTitle };
 export { PROJECT_FILE_CAP, PROJECT_FILES, projectInstructions, today } from './run/prompt.ts';
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHAT_AGENT, FREE_PROJECT, IMAGE_KEEP, RESUME_KICK, USER } from '@atlas/shared';
+import { CHAT_AGENT, FREE_PROJECT, IMAGE_KEEP, USER } from '@atlas/shared';
 import type { Card, CompactResult, ContentBlock, EndedRun, ImageBlock, Run, RunKind, RunStatus, ToolCallDetail, ToolCallTiming } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
@@ -85,6 +85,8 @@ const toRun = (r: RunRow): Run => ({
 const WRITES_FILES = new Set(['write_file', 'edit_file', 'shell']);
 /** Turns in a row whose tool calls had invalid JSON arguments before the run fails (each one is answered with an error). */
 const MAX_BAD_JSON_TURNS = 3;
+/** Notes the model reads but owes no answer to: none since tasks went (#562; their task notes were, #143). */
+const NO_NOTES = new Set<string>();
 
 export interface RunnerOptions {
   dataDir: string;
@@ -126,14 +128,11 @@ export interface RunnerOptions {
 }
 
 export interface WakeOptions {
-  /** Defaults to the card's assignee. */
-  agentId?: string;
   kind?: RunKind;
   /** If the agent owes no reply, append this note (author 'system') so the transcript says why the run started. */
   kick?: string;
   /**
-   * Append the kick even if a reply is owed: the run is another agent's (the reviewer, #221). The owed turn (the
-   * builder's last tool result) isn't addressed to it, and without the kick it would carry on the builder's work.
+   * Append the kick even if a reply is owed: a workflow step's prompt (#273) is posted whatever the chat owes.
    */
   kickAlways?: boolean;
   /** The interrupted run this one resumes (rule R6); defaults to the card's latest run if it is this agent's interrupted one. */
@@ -246,7 +245,7 @@ export class Runner {
 
   private async shellEnvFor(agentId: string, projectId: string, command: string): Promise<NodeJS.ProcessEnv> {
     const base = this.opts.shellEnv ? await this.opts.shellEnv.for(agentId) : process.env;
-    return this.opts.secrets ? this.opts.secrets.envFor(agentId, projectId, base, command) : base;
+    return this.opts.secrets ? this.opts.secrets.envFor(projectId, base, command) : base;
   }
 
   /** A background process ended by itself (or was lost in a restart): a system note in its conversation wakes the agent. */
@@ -408,7 +407,7 @@ export class Runner {
   /** True if the card's agent owes a reply (the transcript ends with a user message). */
   owesReply(cardId: string): boolean {
     const card = this.kanban.get(cardId);
-    return owesTurn(this.transcript(card), this.kanban.taskNotes(card.conversationId));
+    return owesTurn(this.transcript(card), NO_NOTES);
   }
 
   /**
@@ -426,13 +425,13 @@ export class Runner {
   /** Start a run if none is active on the card and the agent owes a reply (or `kick` is given). Returns the run id. */
   wake(cardId: string, o: WakeOptions = {}): string | null {
     const card = this.kanban.get(cardId);
-    const agentId = o.agentId ?? card.assignee;
+    const agentId = CHAT_AGENT;
     if (this.closing) {
       console.error(`not starting a run on ${cardId}: the engine is stopping`);
       return null;
     }
-    if (!agentId || this.active.has(card.id) || this.compactingCards.has(card.id)) return null;
-    const owed = owesTurn(this.transcript(card), this.kanban.taskNotes(card.conversationId));
+    if (this.active.has(card.id) || this.compactingCards.has(card.id)) return null;
+    const owed = owesTurn(this.transcript(card), NO_NOTES);
     if (!owed && !o.kick) return null;
     const runId = 'r_' + randomUUID().slice(0, 8);
     const kind = o.kind ?? 'chat';
@@ -553,7 +552,7 @@ export class Runner {
         .all(r.id) as { id: number; pid: number | null }[];
       const notes = new Map(orphans.map((o) => [o.id, killOrphan(o.pid)]));
       // Its agent left the card's project, or the project was archived, before the run ended (#246): stopped, never resumed.
-      const gone = this.leftProject(r.card_id, r.agent_id);
+      const gone = this.leftProject(r.card_id);
       this.db.transaction(() => {
         this.db
           .prepare('UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?')
@@ -586,7 +585,7 @@ export class Runner {
       .all() as { id: string; card_id: string; agent_id: string; kind: RunKind }[];
     // (Each one resumed below names it: rule R6.)
     const toResume = interrupted.filter((r) => {
-      const gone = this.leftProject(r.card_id, r.agent_id);
+      const gone = this.leftProject(r.card_id);
       if (!gone) return true;
       // No kick, no new run: the card stays where the removal (or the archive) left it.
       this.db.prepare("UPDATE runs SET status = 'stopped', error = ? WHERE id = ? AND status = 'interrupted'").run(gone, r.id);
@@ -594,13 +593,8 @@ export class Runner {
       return false;
     });
     return toResume.flatMap(({ id, card_id, agent_id, kind }) =>
-      // Chat runs resume only if a reply is still owed; work and triage runs continue their task.
-      this.wake(card_id, {
-        agentId: agent_id,
-        kind,
-        resumes: id,
-        kick: kind === 'chat' ? undefined : RESUME_KICK,
-      })
+      // A chat's run resumes only if a reply is still owed.
+      this.wake(card_id, { kind, resumes: id })
         ? [card_id]
         : [],
     );
@@ -612,14 +606,13 @@ export class Runner {
     const messages = this.kanban.messages(cardId);
     const last = messages.at(-1);
     if (last?.role !== 'assistant' || !last.content.every((b) => b.type === 'text' || b.type === 'thinking' || b.type === 'redacted_thinking')) return false;
-    return !owesTurn(this.transcript(card), this.kanban.taskNotes(card.conversationId));
+    return !owesTurn(this.transcript(card), NO_NOTES);
   }
 
   /**
-   * Why a run of `agentId` on the card may not go on (#246): the agent is no longer a member of the card's project, or
-   * the project is archived. null = it may.
+   * Why a run on the card may not go on (#246): its project is archived. null = it may.
    */
-  private leftProject(cardId: string, agentId: string): string | null {
+  private leftProject(cardId: string): string | null {
     const c = this.db.prepare('SELECT project_id FROM cards WHERE id = ?').get(cardId) as { project_id: string | null } | undefined;
     if (!c?.project_id) return null;
     const p = projectRow(this.db, c.project_id);
@@ -741,7 +734,7 @@ export class Runner {
         tx(() => this.closeDanglingToolUses(card));
         let transcript = this.transcript(card);
         // A task note that came in during the run is read on the next turn, not answered now (#143).
-        if (!paused && !owesTurn(transcript, this.kanban.taskNotes(card.conversationId))) break;
+        if (!paused && !owesTurn(transcript, NO_NOTES)) break;
         const resuming = paused;
         paused = false;
         if (guard.turns >= this.maxTurns) {
@@ -843,12 +836,13 @@ export class Runner {
             else if (!chatTool(u.name, first.projectId)) r = { output: `${u.name} is not available in this chat`, isError: true };
             else if (this.tree && isTreeTool(u.name)) r = runTreeTool(u.name, u.input, { children: this.tree, agentId: CHAT_AGENT, cardId, toolUseId: u.id });
             else if (this.opts.documents && isDocTool(u.name))
-              r = runDocTool(u.name, u.input, { documents: this.opts.documents, agentId: CHAT_AGENT, chatId: cardId, projectId: first.projectId });
+              r = runDocTool(u.name, u.input, { documents: this.opts.documents, agentId: CHAT_AGENT, chatId: cardId, cardId: null, projectId: first.projectId });
             else if (this.opts.secrets && isSecretTool(u.name))
               r = await runSecretTool(u.name, u.input, {
                 secrets: this.opts.secrets,
                 agentId: CHAT_AGENT,
                 projectId: card.projectId,
+                cardId,
                 workdir,
                 signal,
                 env: (command) => this.shellEnvFor(CHAT_AGENT, card.projectId, command),
@@ -864,7 +858,6 @@ export class Runner {
               r = runTeamTool(u.name, u.input, {
                 kanban: this.kanban,
                 memories: this.memories,
-                workflows: this.workflows,
                 cardId,
                 source: { conversationId: card.conversationId, seq: reply.seq },
               });
@@ -1154,18 +1147,18 @@ export class Runner {
   private emitRun(runId: string): Run {
     const run = toRun(this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunRow);
     this.bus.emit({ type: 'run.updated', run });
-    // A direct chat's `working` flag follows its runs: refresh the sidebar item (no updatedAt bump, so it keeps its place).
-    if (this.kanban.get(run.cardId).board === 'direct') this.kanban.emit(run.cardId);
+    // A chat's `working` flag follows its runs: refresh the sidebar item (no updatedAt bump, so it keeps its place).
+    this.kanban.emit(run.cardId);
     return run;
   }
 
   /** Memory changed since the conversation's snapshot (or the last note): one [memory] note in the transcript. */
-  private noteMemoryChanges(card: Card, agentId: string): void {
+  private noteMemoryChanges(card: Card): void {
     const row = this.db.prepare('SELECT memory_snapshot, memory_seen FROM conversations WHERE id = ?').get(card.conversationId) as
       | { memory_snapshot: string | null; memory_seen: number | null }
       | undefined;
     if (!row?.memory_snapshot || row.memory_seen == null) return;
-    const view = { agentId, projectId: card.projectId };
+    const view = { projectId: card.projectId };
     const changes = this.memories.changesAfter(row.memory_seen, view);
     if (!changes.length) return;
     const note = memoryDeltaNote(changes, view);

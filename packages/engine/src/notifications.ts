@@ -1,4 +1,4 @@
-import type { AcceptWait, Card, Inbox, InboxNeed, Notification, NotificationKind, NotificationLink, WorkflowNeed } from '@atlas/shared';
+import type { AcceptWait, Inbox, InboxNeed, Notification, NotificationKind, NotificationLink, WorkflowNeed } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import { openAsks } from './asks.ts';
 import type { Bus } from './events.ts';
@@ -78,41 +78,22 @@ export class Notifications {
   }
 
   /**
-   * « Needs you »: sub-agent chats' open questions (#544), and board cards blocked (except transient: those retry by themselves) (not in review: that waits for QA, #189), from their live
-   * state. « Updates »: rows not archived, newest first, without the card.blocked / card.review ones.
+   * « Needs you »: chats' open questions (#544) and PRs waiting for Master's Accept, from their live state. « Updates »:
+   * rows not archived, newest first, without the card.blocked / card.review ones.
    */
   inbox(): Inbox {
     const latest = this.db.prepare(`SELECT * FROM notifications WHERE card_id = ? AND kind IN ${LIVE} ORDER BY id DESC LIMIT 1`);
-    const lastRun = this.db.prepare('SELECT status FROM runs WHERE card_id = ? ORDER BY started_at DESC LIMIT 1');
-    const needsYou: InboxNeed[] = (this.kanban.list() as Card[])
-      // In review waits for QA, not the user (#189).
-      .filter((c) => c.status === 'blocked' && c.block?.kind !== 'transient')
-      .map((card): InboxNeed => {
-        const entered = this.enteredAt(card.id, card.status);
-        const row = latest.get(card.id) as Row | undefined;
-        // A row from an earlier wait (before the card moved on and came back) doesn't describe this one.
-        const own = row && row.kind === 'card.blocked' && row.at >= entered ? row : undefined;
-        const run = lastRun.get(card.id) as { status: string } | undefined;
-        return {
-          card,
-          since: own?.at ?? (entered || card.updatedAt),
-          failed: card.status === 'blocked' && card.block?.kind === 'capability' && run?.status === 'failed',
-          notificationId: own?.id ?? null,
-          unread: !!own && !own.read_at,
-          summary: null,
-        };
-      })
-      .concat(
+    const needsYou: InboxNeed[] = (
         // A sub-agent chat's open question (#544): its row (ask_user) gives the unread mark.
         openAsks(this.db).map(({ chatId, ask }): InboxNeed => {
           const row = latest.get(chatId) as Row | undefined;
           const own = row && row.kind === 'card.blocked' && row.at >= ask.at ? row : undefined;
           return { card: this.kanban.get(chatId), since: ask.at, failed: false, notificationId: own?.id ?? null, unread: !!own && !own.read_at, summary: null, ask };
-        }),
+        })
       )
       .concat(this.accepts(latest))
       .sort((a, b) => b.since.localeCompare(a.since));
-    // Workflow items (#561): approvals, command approvals and failed runs, with no task card; their rows are the item.
+    // Workflow items (#561): approvals, command approvals and failed runs; their rows are the item.
     const workflowNeeds = this.workflowNeeds();
     const live = new Set(workflowNeeds.flatMap((n) => (n.notificationId === null ? [] : [n.notificationId])));
     const updates = (
@@ -125,7 +106,7 @@ export class Notifications {
 
   /**
    * PRs waiting for Master's Accept (#549): their Review workflow reviewed them and holds the merge. The proof: the PR as
-   * last read from GitHub (CI, QA), the reviewer's verdict, and the builder's handoff (a task's) or tests line (a chat's).
+   * last read from GitHub (CI, QA), the review's verdict, and the asking chat's tests line.
    */
   private accepts(latest: { get(id: string): unknown }): InboxNeed[] {
     const handoff = this.db.prepare("SELECT payload FROM card_events WHERE card_id = ? AND kind = 'review_requested' ORDER BY id DESC LIMIT 1");
@@ -141,18 +122,6 @@ export class Notifications {
       const accept: AcceptWait = { pr, workflowId: w.workflowId, runId: w.runId, runNumber: w.runNumber, review: w.review, reviewChat: w.reviewChat, summary };
       return [{ card, since: w.since, failed: false, notificationId: own?.id ?? null, unread: !!own && !own.read_at, summary, accept }];
     });
-  }
-
-  /** When the card last entered this status ('' if no event says so). */
-  private enteredAt(cardId: string, status: string): string {
-    const rows = this.db
-      .prepare("SELECT at, kind, payload FROM card_events WHERE card_id = ? AND kind IN ('blocked', 'status') ORDER BY id DESC LIMIT 20")
-      .all(cardId) as { at: string; kind: string; payload: string }[];
-    for (const r of rows) {
-      if (status === 'blocked' && r.kind === 'blocked') return r.at;
-      if (r.kind === 'status' && (JSON.parse(r.payload) as { to?: string }).to === status) return r.at;
-    }
-    return '';
   }
 
   read(id: number): void {

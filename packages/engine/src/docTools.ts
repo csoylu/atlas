@@ -3,29 +3,21 @@ import { findSection, splitSections, type Doc, type DocKind } from '@atlas/share
 import type { Documents } from './documents.ts';
 import type { ToolSpec } from './providers/types.ts';
 import { specsOf } from './toolSpec.ts';
-import { ProjectArg } from './cardTools.ts';
 
 export interface DocToolContext {
   documents: Documents;
   agentId: string;
-  /** The chat whose side panel the agent controls: the direct chat itself, or the chat a card was created from. */
+  /** The chat whose side panel the model controls. */
   chatId: string | null;
-  /** Work card of the run: documents opened or written in it are attached to it. */
-  cardId: string | null;
-  /** The run's project (its task's or its chat's, #501): where new artifacts go and paths resolve. Omitted: `cardId`'s, else the default. */
+  /** Documents written here are attached to this card (none for a chat: kept for older documents). */
+  cardId?: string | null;
+  /** The chat's project (#501): where new artifacts go, paths resolve and lists look. Omitted (tests): the default. */
   projectId?: string;
-  /** How a card is named in text (#12). */
-  cardRef?: (id: string) => string;
-  /**
-   * The project a call acts on (#213): `asked` omitted = the run's project; another one only for a lead (throws
-   * otherwise). Omitted (tests): the default project, no checks.
-   */
-  scope?: (asked?: string) => string | undefined;
 }
 
-/** Refuse an artifact of another project unless the agent may cross (a lead). */
+/** Refuse an artifact of another project (#213): a chat reaches its own project's Library only. */
 function reachDoc(doc: Doc, ctx: DocToolContext): Doc {
-  if (ctx.scope && doc.projectId !== ctx.scope()) ctx.scope(doc.projectId);
+  if (ctx.projectId && doc.projectId !== ctx.projectId) throw new Error(`${doc.id} is in another project: a chat reaches its own project's artifacts only`);
   return doc;
 }
 
@@ -37,7 +29,7 @@ const Target = {
 function resolveDoc(i: { artifact?: string; path?: string }, ctx: DocToolContext): Doc {
   const ref = i.artifact ?? i.path;
   if (!ref) throw new Error('give the artifact (id or path)');
-  return reachDoc(ctx.documents.resolve(ctx.agentId, ref, ctx.cardId, ctx.projectId), ctx);
+  return reachDoc(ctx.documents.resolve(ctx.agentId, ref, ctx.cardId ?? null, ctx.projectId), ctx);
 }
 
 /** « Title (doc_x, path, vN) »: the line the chat card is read from (ui cardModal.ts artifactOf). */
@@ -45,10 +37,9 @@ const label = (doc: Doc) => `${doc.title} (${doc.id}, ${doc.path}, v${doc.versio
 
 /** Show an artifact in the chat's side panel (a created or updated one appears right away). */
 function show(doc: Doc, section: string | null, ctx: DocToolContext): string {
-  const attached = doc.cardId ? `; attached to task ${ctx.cardRef?.(doc.cardId) ?? doc.cardId}` : '';
-  if (!ctx.chatId) return `${attached ? attached.slice(2) : 'not attached to a task'}. This task has no chat with the user, so it isn't shown in a panel: the user opens it from the task or the Library.`;
+  if (!ctx.chatId) return 'not shown in a panel (no chat): Master opens it from the Library.';
   ctx.documents.open(ctx.chatId, doc.id, ctx.agentId, section);
-  return `shown in the side panel of chat ${ctx.chatId}${section ? `, scrolled to #${section}` : ''}${attached}`;
+  return `shown in the side panel of chat ${ctx.chatId}${section ? `, scrolled to #${section}` : ''}`;
 }
 
 const KIND = z.enum(['markdown', 'html', 'svg', 'url']);
@@ -87,7 +78,7 @@ export const DOC_TOOLS = {
       path: z.string().optional().describe('default: from the title'),
     }),
     run: (i, ctx) => {
-      const doc = ctx.documents.create(ctx.agentId, { kind: kindOf(i.kind), title: i.title, content: i.content, path: i.path, folder: i.folder ?? null }, ctx.agentId, ctx.cardId, ctx.projectId);
+      const doc = ctx.documents.create(ctx.agentId, { kind: kindOf(i.kind), title: i.title, content: i.content, path: i.path, folder: i.folder ?? null }, ctx.agentId, ctx.cardId ?? null, ctx.projectId);
       return `created ${label(doc)} in ${folderOf(doc, ctx)}; ${show(doc, null, ctx)}`;
     },
   }),
@@ -111,14 +102,13 @@ export const DOC_TOOLS = {
     },
   }),
   artifact_list: tool({
-    description: "List this project's artifacts (every agent's), latest first; query searches titles and content.",
+    description: "List this project's artifacts, latest first; query searches titles and content.",
     input: z.object({
       query: z.string().optional(),
       folder: z.string().optional().describe('or Unfiled'),
-      project: ProjectArg,
     }),
     run: (i, ctx) => {
-      const project = ctx.scope?.(i.project);
+      const project = ctx.projectId;
       let docs = i.query?.trim() ? ctx.documents.search(i.query, 50, project).map((h) => h.doc) : ctx.documents.library({ project });
       if (i.folder) {
         const unfiled = i.folder.trim().toLowerCase() === 'unfiled';
@@ -151,7 +141,7 @@ export const DOC_TOOLS = {
     run: (i, ctx) => {
       const ref = i.artifact ?? i.path;
       if (!ref) throw new Error('give the artifact (id or path)');
-      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId, ctx.projectId);
+      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId ?? null, ctx.projectId);
       if (!doc) throw new Error(`no artifact ${ref} in your workspace`);
       reachDoc(doc, ctx);
       if (doc.agentId !== ctx.agentId) throw new Error(`${doc.title} (${doc.id}) is @${doc.agentId}'s artifact: you can delete only your own`);
@@ -179,7 +169,7 @@ export const DOC_TOOLS = {
         ctx.documents.close(ctx.chatId, null, true);
         return 'closed the panel';
       }
-      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId, ctx.projectId);
+      const doc = /^doc_[\w-]+$/.test(ref) ? ctx.documents.get(ref) : ctx.documents.byPath(ctx.agentId, ref, ctx.cardId ?? null, ctx.projectId);
       if (!doc) throw new Error(`${ref} is not open`);
       const left = ctx.documents.close(ctx.chatId, doc.id, true);
       return `closed ${doc.title}; ${left.length} tab${left.length === 1 ? '' : 's'} left`;

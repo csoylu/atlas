@@ -1,4 +1,4 @@
-import type { Card, Model, TodoItem } from '@atlas/shared';
+import { CHAT_AGENT, type Card, type Model, type TodoItem } from '@atlas/shared';
 import { chatTitle, RENAME_AT } from '../kanban.ts';
 import { ModelError, type ModelRequest, type Provider, type ToolSpec } from '../providers/types.ts';
 import { compactBudget, COMPACT_TO, compactedView, degrade, estimateTokens, measuredSize, pickCut, pickPrune, PRUNE_MIN, PRUNE_TAIL, opening, renderForSummary, buildMessages, checkWire, pruneMessages, toWire, SUMMARY_GUIDE, SUMMARY_MAX_TOKENS, SUMMARY_ROOM, summaryAsk, type Reading } from '../context.ts';
@@ -185,7 +185,7 @@ export class Compaction {
         () => {},
         AbortSignal.timeout(60_000),
       );
-      this.opts.usage?.record({ model, agentId: card.assignee, cardId, conversationId: card.conversationId, kind: 'title', usage: res.usage, accountId: res.account });
+      this.opts.usage?.record({ model, agentId: CHAT_AGENT, cardId, conversationId: card.conversationId, kind: 'title', usage: res.usage, accountId: res.account });
       const title = cleanTitle(res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join(' '));
       if (title) this.kanban.renameChat(cardId, title);
     })()
@@ -244,7 +244,7 @@ export class Compaction {
     const unsendable = checkWire(req.messages);
     if (unsendable) throw new ModelError(`the summary request can't be sent: ${unsendable}`);
     const res = await provider.complete(req, () => {}, signal);
-    this.opts.usage?.record({ model, agentId: card.assignee, cardId: card.id, conversationId: card.conversationId, kind: 'summary', usage: res.usage, accountId: res.account });
+    this.opts.usage?.record({ model, agentId: CHAT_AGENT, cardId: card.id, conversationId: card.conversationId, kind: 'summary', usage: res.usage, accountId: res.account });
     const text = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n').trim();
     // A model that called a tool instead of writing: once more as the one-shot call, which offers none.
     if (!text && inView && res.content.some((b) => b.type === 'tool_use')) return this.summarize(model, provider, previous, messages, signal, card, focus ? { focus } : {});

@@ -7,18 +7,14 @@ import { ConflictError, InvalidError, NotFoundError } from './kanban.ts';
 import { refusal, type Gh } from '../../../scripts/pr/validate.mjs';
 import type { Runner } from './runner.ts';
 import { insertNotification } from './notifications.ts';
-import { openReviewRun } from './reviewFlow.ts';
 import { recordPrEvent, type PrSnapshot } from './workflowEvents.ts';
 
 /**
- * Tasks linked to their pull requests (#189, design §7.1). A task In review has open PRs; this module reads them from
- * GitHub (`gh api`, the user's own login: no token in SQLite), stores what it read and records the PR events workflows
- * start and wait on (#258). The review itself is the project's Review workflow (#263, reviewFlow.ts): CI, the review
- * agent, validate + merge, back to the builder. What stays here is generic, outside any run:
- * - every PR merged → done; also from blocked (#231: merged outside the flow while the task waited on the user);
- * - every PR closed unmerged → ready, the reason as a note;
- * both only when no Review run is open on the task, so the two never act on one task.
- * GitHub unreadable: nothing moves on old data; the card says why, and after 15 min one Inbox item says so.
+ * Chats linked to their pull requests (#189, #544, design §7.1). A chat links its PR with pr_link; this module reads
+ * the open ones from GitHub (`gh api`, the user's own login: no token in SQLite), stores what it read and records the
+ * PR events workflows start and wait on (#258). The review itself is the project's Review workflow (#263,
+ * reviewFlow.ts): CI, the review chat, the merge, back to the chat. GitHub unreadable: the chat says why, and after
+ * 15 min one Inbox item says so. Accept (Master's) merges a PR once QA passed.
  * Everything lives in card_prs: a restart resumes from the table.
  */
 
@@ -159,25 +155,10 @@ export class Prs {
       this.timer = setInterval(() => void this.poll(), this.opts.intervalMs ?? POLL_MS);
       this.timer.unref();
     }
-    // Read right away when a task is handed to review (its PRs never read yet) and when a reviewer's run ends.
+    // Read right away when a chat links a PR (never read yet) and when a review chat's run ends.
     this.unsubscribe = this.bus.on((e) => {
-      if (e.type === 'card.updated' && (e.card.status === 'review' || e.card.board === 'direct') && e.card.prs.some((p) => !p.checkedAt && !p.error)) void this.poll();
-      if (e.type === 'run.updated' && e.run.status !== 'running') {
-        const c = this.cardOrNull(e.run.cardId);
-        if (c?.status === 'review' && c.reviewer === e.run.agentId) void this.poll();
-      }
-      // A Review run ended (#263): a PR merged or closed meanwhile is GitHub's to settle now.
-      if (e.type === 'workflow.run' && e.run.state !== 'running' && e.run.state !== 'waiting' && e.run.subject) {
-        const id = e.run.subject.cardId;
-        // After a poll in progress (its decide may have run before the run ended): never both at once.
-        void (this.polling ?? Promise.resolve()).then(() => {
-          try {
-            if (this.cardOrNull(id)) this.decide(id);
-          } catch (err) {
-            console.error(`pull requests of ${id}: deciding failed`, err);
-          }
-        });
-      }
+      if (e.type === 'card.updated' && e.card.prs.some((p) => !p.checkedAt && !p.error)) void this.poll();
+      if (e.type === 'run.updated' && e.run.status !== 'running' && this.db.prepare('SELECT 1 FROM chat_children WHERE chat_id = ? AND review_pr IS NOT NULL').get(e.run.cardId)) void this.poll();
     });
     void this.poll();
   }
@@ -193,7 +174,7 @@ export class Prs {
     while (this.polling) await this.polling;
   }
 
-  /** Read every open PR of the tasks In review, then move them. One poll at a time; a request during one runs another after. */
+  /** Read every open PR of the chats. One poll at a time; a request during one runs another after. */
   poll(): Promise<void> {
     if (this.polling) {
       this.again = true;
@@ -213,16 +194,6 @@ export class Prs {
   }
 
   private async pollOnce(): Promise<void> {
-    // Blocked too (#231): a PR merged while its task waits on the user leaves no decision, so it must not stay in « Needs you ».
-    for (const card of this.kanban.list().filter((c) => (c.status === 'review' || c.status === 'blocked') && c.prs.length)) {
-      for (const pr of card.prs.filter((p) => p.state === 'open')) await this.read(card.id, pr);
-      try {
-        this.decide(card.id);
-      } catch (e) {
-        console.error(`pull requests of ${card.id}: deciding failed`, e);
-      }
-    }
-    // Sub-agent chats' PRs (#544): read for their result card's proof and Accept; nothing moves on them here.
     for (const id of this.chatsWithOpenPrs()) for (const pr of cardPrs(this.db, id).filter((p) => p.state === 'open')) await this.read(id, pr);
   }
 
@@ -230,7 +201,7 @@ export class Prs {
   private chatsWithOpenPrs(): string[] {
     return this.db
       .prepare(
-        `SELECT DISTINCT c.id FROM cards c JOIN card_prs p ON p.card_id = c.id WHERE c.board = 'direct' AND c.status != 'archived' AND p.state = 'open'
+        `SELECT DISTINCT c.id FROM cards c JOIN card_prs p ON p.card_id = c.id WHERE c.status != 'archived' AND p.state = 'open'
            AND c.project_id IN (SELECT id FROM projects WHERE status = 'active') ORDER BY c.id`,
       )
       .pluck()
@@ -293,52 +264,8 @@ export class Prs {
   }
 
   /**
-   * The one GitHub fact Atlas acts on outside the Review workflow (#263): every PR merged → Done, every PR closed
-   * unmerged → Ready with the reason. Only when no Review run is open on the task (the run acts on its own PR: never
-   * both). A blocked task (#231) only moves when its PRs are merged. Nothing moves while a PR can't be read.
-   */
-  decide(cardId: string): void {
-    const card = this.kanban.get(cardId);
-    if ((card.status !== 'review' && card.status !== 'blocked') || !card.prs.length) return;
-    const prs = card.prs;
-    if (prs.some((p) => p.error || !p.checkedAt)) return;
-    if (prs.some((p) => p.state === 'open')) return; // the Review workflow's
-    if (openReviewRun(this.db, cardId)) return; // it stops itself once the PR is merged or closed, then this moves the task
-    const merged = prs.filter((p) => p.state === 'merged');
-    if (card.status === 'blocked' && (!merged.length || this.runner.current(cardId))) return;
-    if (merged.length) {
-      const text = merged.map((p) => `PR #${p.number} merged into ${p.base ?? 'its base'} (${short(p.mergeSha)})`).join(', ');
-      this.kanban.update(cardId, { status: 'done' }, 'github', text);
-      this.kanban.event(cardId, 'completed', { by: 'github', summary: text });
-    } else this.sendBack(card, prs.map((p) => `PR #${p.number} was closed without merging`).join(', '));
-  }
-
-  /** Back to Ready for the builder, the reason as a note in the task. */
-  private sendBack(card: Card, reason: string): void {
-    this.db.transaction(() => {
-      this.kanban.appendMessage(card.id, 'user', 'system', [{ type: 'text', text: `${reason}. Back to Ready for @${card.assignee ?? 'nobody'}: fix it, push, then task_request_review again.` }]);
-      this.kanban.event(card.id, 'review_failed', { by: 'github', reason });
-    })();
-    this.kanban.update(card.id, { status: 'ready' }, 'github');
-  }
-
-  /**
-   * The plain-words « why isn't this moving » of a task In review: GitHub's side here, then where its Review run is
-   * (reviewNow, set by the engine from the workflow), or the « No Review workflow is on » state.
-   */
-  reason(card: Card): string | null {
-    if (!card.prs.length) return 'in review: no pull request linked';
-    const bad = card.prs.find((p) => p.error);
-    if (bad) return `can't read PR #${bad.number} from GitHub since ${hhmm(bad.errorSince!)}: ${bad.error}`;
-    if (card.prs.some((p) => !p.checkedAt)) return 'reading the pull request from GitHub…';
-    if (!card.prs.some((p) => p.state === 'open')) return 'pull request closed: moving…';
-    if (card.reviewOff) return `No Review workflow is on in ${card.reviewOff.projectName}: Turn it on, or Validate by hand`;
-    return this.reviewNow(card.id) ?? 'no Review run is going on it: Retry starts one';
-  }
-
-  /**
    * Accept on a sub-agent chat's result card (#544), or on a PR whose Review workflow waits for Master's Accept (#549, a
-   * task's or a chat's: its merge step ends « merged »): merge it, Master's action only (the HTTP route calls it, no agent
+   * its merge step ends « merged »): merge it, Master's action only (the HTTP route calls it, no agent
    * tool does). Only once QA passed: Atlas's last read says CI green and qa/validated success on `sha` (the head Master
    * saw), then GitHub is read again (the same gate as pr_validate: open, base = default branch, no conflict, the head
    * still `sha`, CI green, and qa/validated success on it) and the merge is pinned to that sha.
@@ -346,7 +273,7 @@ export class Prs {
   async accept(cardId: string, number: number, sha: string): Promise<{ merged: string; card: Card }> {
     const card = this.kanban.get(cardId);
     const waits = this.acceptWait(cardId, number);
-    if (!waits && (card.board !== 'direct' || !card.parentChat)) throw new InvalidError("Accept merges a sub-agent chat's pull request, or one its Review workflow holds for your Accept; this task's merges through its Review workflow");
+    if (!waits && !card.parentChat) throw new InvalidError("Accept merges a sub-agent chat's pull request, or one its Review workflow holds for your Accept");
     const pr = card.prs.find((p) => p.number === number);
     if (!pr) throw new NotFoundError(`PR #${number} is not linked to this chat`);
     const gate = acceptRefusal(pr);
@@ -388,9 +315,6 @@ export class Prs {
       throw new ConflictError(/HTTP (405|409|422)/.test(msg) ? `GitHub refused the merge: ${msg}` : `GitHub can't be read: ${msg}`);
     }
   }
-
-  /** Set by the engine: where the task's open Review run is, in words, or null. */
-  reviewNow: (cardId: string) => string | null = () => null;
 
   private cardOrNull(id: string): Card | null {
     return this.db.prepare('SELECT 1 FROM cards WHERE id = ?').get(id) ? this.kanban.get(id) : null;

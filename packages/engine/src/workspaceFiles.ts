@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { FILE_EDIT_MAX, FILE_LARGE_LINES, type GitLetter, type SaveWsFile, type WsEntry, type WsFile, type WsListing, type WsSaveResult, type WsStat } from '@atlas/shared';
+import { CHAT_AGENT, FILE_EDIT_MAX, FILE_LARGE_LINES, type GitLetter, type SaveWsFile, type WsEntry, type WsFile, type WsListing, type WsSaveResult, type WsStat } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanban.ts';
 import { workspaceOf } from './projects.ts';
@@ -74,12 +74,11 @@ export class WorkspaceFiles {
     private secrets?: { redactBytes(buf: Buffer): { buf: Buffer; hidden: number } },
   ) {}
 
-  /** The chat's agent and its workspace in the chat's project (links resolved). */
+  /** The workspace of the chat's project's chats (links resolved). */
   where(chatId: string): { agentId: string; root: string; dir: string } {
     const card = this.kanban.get(chatId);
-    if (card.board !== 'direct' || !card.assignee) throw new ConflictError(`${chatId} is not a direct chat: files belong to a chat's agent`);
-    const dir = workspaceOf(this.db, this.dataDir, card.assignee, card.projectId);
-    return { agentId: card.assignee, root: realpathSync(dir), dir };
+    const dir = workspaceOf(this.db, this.dataDir, CHAT_AGENT, card.projectId);
+    return { agentId: CHAT_AGENT, root: realpathSync(dir), dir };
   }
 
   /**

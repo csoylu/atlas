@@ -47,23 +47,22 @@ export function firstLine(text: string): string {
 
 export const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 
-/** How a step is named in run reasons and task titles. */
+/** How a step is named in run reasons and chat titles. */
 export function stepTitle(n: WorkflowNode): string {
   if (n.kind === 'trigger') return 'Trigger';
   if (n.config.title) return n.config.title;
-  if (n.kind === 'agent') return firstLine(n.config.prompt) || `@${n.config.agentId ?? '?'}`;
+  if (n.kind === 'agent') return firstLine(n.config.prompt) || 'Chat step';
   if (n.kind === 'approval') return firstLine(n.config.question) || 'Approval';
   if (n.kind === 'action') {
     const c = n.config;
-    if (c.do === 'setStatus') return `Task → ${c.status}`;
-    if (c.do === 'setAssignee') return c.assignee ? `Assign to @${c.assignee}` : 'Unassign the task';
+    if (c.do === 'tellChat') return firstLine(c.note) || 'Back to the chat';
     if (c.do === 'mergePr') return 'Validate + merge the PR';
     if (c.do === 'command') return firstLine(c.command) || 'Run a command';
     return firstLine(c.text) || 'Notify Master';
   }
   if (n.kind === 'wait') {
     const c = n.config;
-    const what = { ciFinished: 'CI finished on the PR', ciGreen: 'CI green on the PR', conflict: 'A conflict on the PR', merged: 'The PR merged', unblocked: 'The task unblocked', status: `The task in ${c.status ?? '?'}`, reply: 'Your answer in the task' }[c.for];
+    const what = { ciFinished: 'CI finished on the PR', ciGreen: 'CI green on the PR', conflict: 'A conflict on the PR', merged: 'The PR merged', reply: 'Your answer in the chat' }[c.for];
     return `Wait: ${what}`;
   }
   const c = n.config;
