@@ -47,8 +47,8 @@ export function aboutLine(s: UpdateStatus, now = Date.now()): string {
 /** The dialog's line on who the restart interrupts. */
 export function workingLine(s: UpdateStatus): string {
   const n = s.working.length;
-  if (!n) return 'No agent is working now.';
-  return n === 1 ? '1 agent is working now: it stops for the restart and resumes after it.' : `${n} agents are working now: they stop for the restart and resume after it.`;
+  if (!n) return 'No chat is working now.';
+  return n === 1 ? '1 chat is working now: it stops for the restart and resumes after it.' : `${n} chats are working now: they stop for the restart and resume after it.`;
 }
 
 /** The release notes heading « ## Fixed · #12 · Sentence » → kind, task, sentence; null if it isn't one. */

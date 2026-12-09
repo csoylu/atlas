@@ -586,8 +586,8 @@ export interface UpdateStatus {
   /** Why the last install failed (phase 'failed'). */
   error: string | null;
   lastUpdate: { from: string; to: string; at: string } | null;
-  /** Agents with a run going now: they are interrupted by the restart and resume after it. */
-  working: { agent: string; card: number | null; title: string }[];
+  /** Chats with a run going now: they are interrupted by the restart and resume after it. */
+  working: { chatId: string; title: string }[];
 }
 export const UpdateSettings = z
   .object({

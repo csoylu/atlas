@@ -318,14 +318,14 @@ describe.skipIf(!mac)('updater (fake release server)', () => {
     execFileSync('pkill', ['-P', String(atlas.pid)]);
   }, 30_000);
 
-  it('API: GET /api/update, « Check now », Update refused in dev; the agents working now are listed', async () => {
+  it('API: GET /api/update, « Check now », Update refused in dev; the chats working now are listed', async () => {
     await start();
     gh.publish('9.0.0', { zip: false });
     const e = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-upd-e-')), port: 0, dispatch: false, version: '0.4.0', updates: { host: null, api: gh.url, intervalMs: false } });
     try {
-      const card = e.kanban.create({ title: 'Build the thing', assignee: null }, 'user');
-      e.agents.create({ id: 'munih', modelId: 'sonnet' });
-      e.db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r1', ?, 'munih', 'running', ?)").run(card.id, new Date().toISOString());
+      const card = e.kanban.newChat(null);
+      e.kanban.renameChat(card.id, 'Build the thing');
+      e.db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r1', ?, 'chat', 'running', ?)").run(card.id, new Date().toISOString());
       const get = async (path: string, method = 'GET') => {
         const r = await fetch(e.url + path, { method, headers: { 'content-type': 'application/json' } });
         return { status: r.status, body: (await r.json()) as Record<string, unknown> };
@@ -337,7 +337,7 @@ describe.skipIf(!mac)('updater (fake release server)', () => {
       expect(i.status).toBe(409);
       expect(i.body.error).toMatch(/Mac app only/);
       const working = c.body.working as unknown[];
-      expect(working).toEqual([{ agent: 'munih', card: card.number, title: 'Build the thing' }]);
+      expect(working).toEqual([{ chatId: card.id, title: 'Build the thing' }]);
     } finally {
       await e.stop();
     }

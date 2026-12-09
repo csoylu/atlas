@@ -127,3 +127,17 @@ export function setReview(engine: Engine, projectId: string, setup: Partial<Revi
   if (!engine.workflows.get(id).enabled) engine.workflows.update(id, { enabled: true });
   return id;
 }
+
+/**
+ * A chat made straight on an engine (#562: what `kanban.create({ assignee: 'atlas' })` was), for tests that start their
+ * own engine: free (`project` null, the default) or in a project, titled, on `model` (default sonnet), its folder made.
+ * `dir` is where its runs work.
+ */
+export async function testChat(engine: Engine, o: { project?: string | null; title?: string; model?: string | null } = {}): Promise<Card & { dir: string }> {
+  const c = engine.kanban.newChat(o.project ?? null);
+  if (o.title) engine.kanban.renameChat(c.id, o.title);
+  if (o.model !== null) engine.kanban.update(c.id, { modelId: o.model ?? 'sonnet' }, 'user');
+  await chatReady(engine, c.id);
+  const card = engine.kanban.get(c.id);
+  return { ...card, dir: engine.children.dir(card) };
+}

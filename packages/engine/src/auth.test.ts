@@ -37,10 +37,10 @@ describe('auth (design §12)', () => {
     engine = await start();
     const u = engine.url;
     expect((await raw(u + '/api/health')).status).toBe(200);
-    expect((await raw(u + '/api/cards')).status).toBe(401);
+    expect((await raw(u + '/api/chats')).status).toBe(401);
     expect((await raw(u + '/api/settings')).status).toBe(401);
     // The old check accepted any value with a dot in it.
-    expect((await raw(u + '/api/cards', { headers: { cookie: `${SESSION_COOKIE}=x.${'a'.repeat(40)}` } })).status).toBe(401);
+    expect((await raw(u + '/api/chats', { headers: { cookie: `${SESSION_COOKIE}=x.${'a'.repeat(40)}` } })).status).toBe(401);
 
     expect((await login(u, 'nope')).status).toBe(401);
     const ok = await login(u, PASSWORD);
@@ -48,12 +48,12 @@ describe('auth (design §12)', () => {
     expect(String(ok.headers['set-cookie'])).toMatch(/HttpOnly/);
     expect(String(ok.headers['set-cookie'])).toMatch(/SameSite=Strict/);
     const cookie = cookieOf(ok);
-    expect((await raw(u + '/api/cards', { headers: { cookie } })).status).toBe(200);
+    expect((await raw(u + '/api/chats', { headers: { cookie } })).status).toBe(200);
     expect(JSON.parse((await raw(u + '/api/auth/check', { method: 'POST', headers: { cookie } })).body)).toEqual({ authenticated: true, enabled: true });
 
     const [name, token] = cookie.split('=') as [string, string];
     const tampered = token.slice(0, -2) + (token.endsWith('A') ? 'BB' : 'AA');
-    expect((await raw(u + '/api/cards', { headers: { cookie: `${name}=${tampered}` } })).status).toBe(401);
+    expect((await raw(u + '/api/chats', { headers: { cookie: `${name}=${tampered}` } })).status).toBe(401);
   });
 
   it('server mode: the WebSocket needs a session too', async () => {
@@ -91,17 +91,17 @@ describe('auth (design §12)', () => {
     engine = await start(null);
     const u = engine.url;
     const port = new URL(u).port;
-    expect((await raw(u + '/api/cards')).status).toBe(200);
+    expect((await raw(u + '/api/chats')).status).toBe(200);
     expect(JSON.parse((await raw(u + '/api/auth/check', { method: 'POST' })).body)).toEqual({ authenticated: true, enabled: false });
     // The Vite dev server (another localhost port) and the app's own origin are fine.
-    expect((await raw(u + '/api/cards', { headers: { origin: 'http://localhost:5173' } })).status).toBe(200);
-    expect((await raw(u + '/api/cards', { headers: { origin: u } })).status).toBe(200);
+    expect((await raw(u + '/api/chats', { headers: { origin: 'http://localhost:5173' } })).status).toBe(200);
+    expect((await raw(u + '/api/chats', { headers: { origin: u } })).status).toBe(200);
     // A web page the user opens can't drive their agents.
-    const csrf = await raw(u + '/api/cards', { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'text/plain' }, body: '{}' });
+    const csrf = await raw(u + '/api/chats', { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'text/plain' }, body: '{}' });
     expect(csrf.status).toBe(403);
-    expect((await raw(u + '/api/cards', { headers: { origin: 'null' } })).status).toBe(403);
+    expect((await raw(u + '/api/chats', { headers: { origin: 'null' } })).status).toBe(403);
     // DNS rebinding: evil.example resolving to 127.0.0.1.
-    expect((await raw(u + '/api/cards', { headers: { host: `evil.example:${port}` } })).status).toBe(403);
+    expect((await raw(u + '/api/chats', { headers: { host: `evil.example:${port}` } })).status).toBe(403);
     // Same for the WebSocket (browsers don't apply CORS to it).
     const ws = new WebSocket(u.replace('http', 'ws') + '/api/events', { headers: { origin: 'https://evil.example' } });
     expect(await new Promise<number>((r) => ws.once('unexpected-response', (_req, res) => r(res.statusCode!)))).toBe(401);

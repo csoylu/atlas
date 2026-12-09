@@ -41,9 +41,9 @@ describe('update words', () => {
     expect(ago('2026-11-18T07:05:00Z', now)).toBe('3 h ago');
   });
   it('who is working', () => {
-    expect(workingLine(base)).toBe('No agent is working now.');
-    expect(workingLine({ ...base, working: [{ agent: 'munih', card: 123, title: 'x' }] })).toBe('1 agent is working now: it stops for the restart and resumes after it.');
-    expect(workingLine({ ...base, working: [{ agent: 'a', card: 1, title: 'x' }, { agent: 'b', card: null, title: 'y' }] })).toMatch(/^2 agents are working now: they/);
+    expect(workingLine(base)).toBe('No chat is working now.');
+    expect(workingLine({ ...base, working: [{ chatId: 'c_1', title: 'x' }] })).toBe('1 chat is working now: it stops for the restart and resumes after it.');
+    expect(workingLine({ ...base, working: [{ chatId: 'c_1', title: 'x' }, { chatId: 'c_2', title: 'y' }] })).toMatch(/^2 chats are working now: they/);
   });
   it('reads a changelog entry heading', () => {
     expect(noteHeading(rel.notes)).toEqual({ kind: 'Added', task: '#130', title: 'New thing', body: 'Details.' });

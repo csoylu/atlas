@@ -84,11 +84,9 @@ export function UpdateDialog({ status, onClose, onError }: { status: UpdateStatu
             <p>Atlas restarts to update. {workingLine(status)}</p>
             {status.working.length > 0 && (
               <ul>
-                {status.working.map((w, i) => (
-                  <li key={i}>
-                    <span className="update-agent">@{w.agent}</span>
-                    {w.card != null && <span className="num update-task">#{w.card}</span>}
-                    <span className="update-work-title">{w.card == null ? 'chat' : w.title}</span>
+                {status.working.map((w) => (
+                  <li key={w.chatId}>
+                    <span className="update-work-title">{w.title || 'New chat'}</span>
                   </li>
                 ))}
               </ul>

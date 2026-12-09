@@ -172,7 +172,7 @@ export class Updater {
     const releases = (JSON.parse(r.releases) as StoredRelease[]).map(({ version, notes, publishedAt }) => ({ version, notes, publishedAt }));
     const working = this.db
       .prepare(
-        `SELECT r.agent_id AS agent, c.number AS card, c.title AS title FROM runs r JOIN cards c ON c.id = r.card_id
+        `SELECT c.id AS chatId, c.title AS title FROM runs r JOIN cards c ON c.id = r.card_id
          WHERE r.status = 'running' ORDER BY r.started_at`,
       )
       .all() as UpdateStatus['working'];
