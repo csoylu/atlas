@@ -31,8 +31,8 @@ describe('prompt size', () => {
     await engine.runner.settled(card.id);
     const req = fake.calls[0]!;
     if (process.env.PROMPT_SIZE_OUT) writeFileSync(process.env.PROMPT_SIZE_OUT, [req.system.length, JSON.stringify(req.tools).length, req.tools.length].join(' ') + '\n' + req.system + '\n----\n' + JSON.stringify(req.tools, null, 1));
-    // Every tool a run can get here (files, tasks, team, artifacts, secrets): the budget covers them all.
-    expect(req.tools.length).toBeGreaterThanOrEqual(38);
+    // Every tool a root chat gets here (files, sub-agents, artifacts, secrets; #562: no task or team tools).
+    expect(req.tools.length).toBeGreaterThanOrEqual(25);
     expect(req.system.length).toBeLessThanOrEqual(SYSTEM_BUDGET);
     // #498: #N names a task; a pull request is a link to its URL (task and PR numbers overlap).
     expect(req.system).toMatch(/- #N is always an Atlas task\. Write a pull request as a link to its URL: \[PR 178\]\(https:\/\/github\.com\/[\w./-]+\/pull\/178\), never #N\./);

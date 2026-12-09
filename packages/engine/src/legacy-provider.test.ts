@@ -18,7 +18,7 @@ describe('0071: the legacy Claude Code provider leaves', () => {
     engine = null;
   });
 
-  it('turns its models into Claude plan models (agents keep them) and counts its usage under Claude plan', async () => {
+  it('turns its models into Claude plan models and counts its usage under Claude plan', async () => {
     const dir = join(dirname(fileURLToPath(import.meta.url)), 'store', 'migrations');
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-'));
     const file = join(dataDir, 'atlas.db');
@@ -47,7 +47,6 @@ describe('0071: the legacy Claude Code provider leaves', () => {
       verifiedAt: null,
       lastError: null,
     });
-    expect(engine.db.prepare("SELECT model_id FROM agents WHERE id = 'munih'").get()).toEqual({ model_id: 'legacy' });
 
     const usage = await fetch(engine.url + '/api/usage');
     expect(usage.status).toBe(200);

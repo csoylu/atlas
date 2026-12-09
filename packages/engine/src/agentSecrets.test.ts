@@ -75,15 +75,15 @@ describe('agent secrets', () => {
     expect(list.names).toEqual(['ANTHROPIC_API_KEY', 'S_A', 'S_B', 'S_C', 'S_D']); // plan tokens never listed
     const byName = Object.fromEntries(list.secrets.map((s) => [s.name, s]));
     expect(Object.keys(byName).sort()).toEqual(['ANTHROPIC_API_KEY', 'S_A', 'S_B', 'S_C', 'S_D']);
-    expect(byName.ANTHROPIC_API_KEY).toMatchObject({ kind: 'model_key', grant: 'none', hasValue: true, createdBy: 'user' });
+    expect(byName.ANTHROPIC_API_KEY).toMatchObject({ kind: 'model_key', hasValue: true, createdBy: 'user' });
     expect(byName.S_B).toMatchObject({ kind: 'agent', project: null, grant: 'agents', agents: ['atlas'], description: 'Etherscan API key', hasValue: true, lastUsedAt: null });
 
     expect((await call('PATCH', '/secrets/S_A', { grant: 'agents', agents: ['zurich'], description: 'new' })).body).toMatchObject({ grant: 'agents', agents: ['zurich'], description: 'new' });
     expect((await call('PATCH', '/secrets/S_A', { name: 'S_Z' })).status).toBe(400); // no rename
-    expect((await call('PATCH', '/secrets/S_A', { grant: 'agents', agents: [] })).status).toBe(409);
+    expect((await call('PATCH', '/secrets/S_A', { grant: 'agents' })).status).toBe(409);
     expect((await call('PATCH', '/secrets/S_A', { grant: 'agents', agents: ['ghost'] })).status).toBe(409);
     expect((await call('PATCH', '/secrets/ANTHROPIC_API_KEY', { grant: 'all' })).status).toBe(409);
-    expect((await call('PATCH', '/secrets/ANTHROPIC_API_KEY', { description: 'Work account' })).body).toMatchObject({ description: 'Work account', grant: 'none' });
+    expect((await call('PATCH', '/secrets/ANTHROPIC_API_KEY', { description: 'Work account' })).body).toMatchObject({ description: 'Work account' });
     expect((await call('POST', '/secrets', { name: 'ANTHROPIC_API_KEY', value: 'x'.repeat(12) })).status).toBe(409);
     expect((await call('POST', '/secrets', { name: 'CLAUDE_TOKENS', value: 'x'.repeat(12) })).status).toBe(409);
     expect((await call('POST', '/secrets', { name: 'S_B', value: 'x'.repeat(12) })).status).toBe(409);
@@ -235,7 +235,7 @@ describe('agent secrets', () => {
     const b = await launch({ dbFile, dataDir, secrets: store, dispatch: false, env: {}, script: [shell('t1', 'printf "%s" "$S_B" | rev; echo " $LEGACY_KEY."'), text('done')] });
     const list = (await b.call<SecretList>('GET', '/secrets')).body.secrets;
     expect(list.find((s) => s.name === 'S_B')).toMatchObject({ kind: 'agent', grant: 'all', description: 'kept', hasValue: true });
-    expect(list.find((s) => s.name === 'LEGACY_KEY')).toMatchObject({ kind: 'model_key', grant: 'none' });
+    expect(list.find((s) => s.name === 'LEGACY_KEY')).toMatchObject({ kind: 'model_key' });
     const card = await testChat(b.engine, { title: 'after restart' });
     b.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     b.engine.runner.wake(card.id);

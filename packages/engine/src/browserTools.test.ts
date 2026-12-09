@@ -246,7 +246,7 @@ describe('browser tools (#298 S7)', () => {
     const store = new MemoryStore();
     const host = new FakeHost();
     const l = await launch({ dispatch: false, env: {}, secrets: store, browser: host, script: [use('t1', 'browser_open', { url: 'http://127.0.0.1:5173/login' }), [{ type: 'text', text: 'ok' }]] });
-    expect((await l.call('POST', '/secrets', { name: 'TOK', value: SECRET, grant: 'none' })).status).toBe(201);
+    expect((await l.call('POST', '/secrets', { name: 'TOK', value: SECRET })).status).toBe(201);
     const card = await testChat(l.engine, { title: 'b' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
     l.engine.runner.wake(card.id);

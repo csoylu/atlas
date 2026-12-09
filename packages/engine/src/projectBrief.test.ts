@@ -107,8 +107,8 @@ describe('projects as briefs (#559)', () => {
   it("a project's secrets reach that project's runs only; a global one can go to several projects, a project's own to one", async () => {
     const l = await setup([use('t1', 'shell', { command: 'echo "M=[$MFP_KEY] G=[$GH_TOKEN]"' }), text('done'), use('t2', 'shell', { command: 'echo "M=[$MFP_KEY] G=[$GH_TOKEN]"' }), text('done')]);
     const e = l.engine;
-    expect((await l.call('POST', '/secrets', { name: 'MFP_KEY', value: MFP_KEY, grant: 'none', project: 'monfairepart' })).status).toBe(201);
-    expect((await l.call('POST', '/secrets', { name: 'GH_TOKEN', value: GH, grant: 'none' })).status).toBe(201);
+    expect((await l.call('POST', '/secrets', { name: 'MFP_KEY', value: MFP_KEY, project: 'monfairepart' })).status).toBe(201);
+    expect((await l.call('POST', '/secrets', { name: 'GH_TOKEN', value: GH })).status).toBe(201);
     // Nothing granted yet: no run gets them.
     expect(e.projects.get('monfairepart').secrets).toEqual([]);
     expect(e.secrets.envFor('atlas', 'monfairepart', {}, 'echo').MFP_KEY).toBeUndefined();

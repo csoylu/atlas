@@ -68,7 +68,7 @@ describe('secret values in workspace files (#226)', () => {
       text('done'),
     ];
     const a = await launch({ dbFile, dataDir, secrets: store, dispatch: false, env: {}, script });
-    expect((await a.call('POST', '/secrets', { name: 'CANARY_KEY', value: CANARY, grant: 'all', agents: [], description: '' })).status).toBe(201);
+    expect((await a.call('POST', '/secrets', { name: 'CANARY_KEY', value: CANARY, grant: 'all', description: '' })).status).toBe(201);
     await run(a);
 
     // The file the agent wrote stays as it is on disk (accepted limit, design §10b)…
@@ -111,7 +111,7 @@ describe('secret values in workspace files (#226)', () => {
   it('artifact_create / artifact_update / restore: content and title are stored redacted', async () => {
     const store = new MemoryStore();
     const l = await launch({ secrets: store, dispatch: false, env: {} });
-    l.engine.secrets.create({ name: 'CANARY_KEY', value: CANARY, description: '', grant: 'all', agents: [], project: null }, { by: 'user' });
+    l.engine.secrets.create({ name: 'CANARY_KEY', value: CANARY, description: '', grant: 'all', project: null }, { by: 'user' });
     const doc = l.engine.documents.create('atlas', { kind: 'markdown', title: `Notes ${CANARY}`, content: `key=${CANARY}\n` }, 'atlas');
     expect(doc.title).toBe('Notes [secret CANARY_KEY]');
     l.engine.documents.update(doc.id, { content: `v2 ${CANARY}`, title: `T ${CANARY}` }, 'atlas');
@@ -132,7 +132,7 @@ describe('secret values in workspace files (#226)', () => {
     expect(a.engine.documents.content(doc.id).content).toContain(LATER);
 
     // The user adds the value now: the stored version and the title are rewritten at once.
-    expect((await a.call('POST', '/secrets', { name: 'LATER_KEY', value: LATER, grant: 'none', agents: [], description: '' })).status).toBe(201);
+    expect((await a.call('POST', '/secrets', { name: 'LATER_KEY', value: LATER, description: '' })).status).toBe(201);
     expect(dump(a.engine.db)).not.toContain(LATER);
     expect(await apiText(a, 'Later')).not.toContain(LATER);
     expect(a.engine.documents.get(doc.id).title).toBe('Later [secret LATER_KEY]');
@@ -159,7 +159,7 @@ describe('secret values in workspace files (#226)', () => {
   it('redactBytes replaces every occurrence and leaves other bytes alone', async () => {
     const store = new MemoryStore();
     const l = await launch({ secrets: store, dispatch: false, env: {} });
-    l.engine.secrets.create({ name: 'CANARY_KEY', value: CANARY, description: '', grant: 'none', agents: [], project: null }, { by: 'user' });
+    l.engine.secrets.create({ name: 'CANARY_KEY', value: CANARY, description: '', project: null }, { by: 'user' });
     const bin = Buffer.from([0, 255, 1]);
     const r = l.engine.secrets.redactBytes(Buffer.concat([bin, Buffer.from(`${CANARY}é${CANARY}`), bin]));
     expect(r.hidden).toBe(2);

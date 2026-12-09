@@ -1095,6 +1095,10 @@ export class Workflows {
 
   /** A manual run's PR (#258): the url of a PR a chat linked. */
   private subjectOf(o: RunWorkflow): WorkflowRunSubject | null {
+    if (o.chat) {
+      if (!this.db.prepare('SELECT 1 FROM cards WHERE id = ?').get(o.chat)) throw new InvalidError(`chat ${o.chat} does not exist`);
+      return { cardId: o.chat, prUrl: null };
+    }
     if (o.pr) {
       const pr = parsePrUrl(o.pr);
       const row = this.db.prepare('SELECT card_id FROM card_prs WHERE lower(repo) = lower(?) AND number = ? ORDER BY linked_at DESC LIMIT 1').get(pr.repo, pr.number) as { card_id: string } | undefined;

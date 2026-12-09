@@ -1105,7 +1105,8 @@ export interface TaskWorkflow {
   step: { nodeId: string; title: string; state: WorkflowStepState; cardId: string | null; couldntRun: string | null; waitsFor?: string | null } | null;
 }
 /** POST /api/workflows/:id/run: a manual run, optionally on a task (#12 or id) or a linked PR (its url). */
-export const RunWorkflow = z.object({ task: z.string().trim().min(1).optional(), pr: z.string().trim().min(1).optional() }).refine((x) => !(x.task && x.pr), 'give a task or a PR, not both');
+/** Run now (#562): on nothing, on a chat (its chat.* fields, « Back to the chat ») or on a PR linked by a chat. */
+export const RunWorkflow = z.object({ chat: z.string().trim().min(1).optional(), pr: z.string().trim().min(1).optional() }).refine((x) => !(x.chat && x.pr), 'give a chat or a PR, not both');
 export type RunWorkflow = z.input<typeof RunWorkflow>;
 
 export interface Workflow extends WorkflowGraph {

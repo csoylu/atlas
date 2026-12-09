@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,7 +40,7 @@ describe('what the agent sees (#305)', () => {
     const fake = new FakeProvider(Array.from({ length: 12 }, () => [{ type: 'text' as const, text: 'ok' }]));
     engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => fake, memoryReview: false });
     const u = engine.url + '/api';
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    const chat = await testChat(engine);
     // Sends a message (with `pane` when given, none at all for a voice message) and returns what the model got.
     const send = async (text: string, pane?: PaneSees | null): Promise<string> => {
       const n = fake.calls.length;

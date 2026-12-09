@@ -8,10 +8,9 @@ import type { ContentBlock, SecretStoreStatus, Workflow, WorkflowNodeInput, Work
 import { eventually, launch, psBlocked, type LaunchOptions } from '../test/kit/index.ts';
 import type { SecretStore } from './secrets.ts';
 import { fieldsEnv, FIELD_VALUE_MAX, processStart } from './workflowCommand.ts';
-import { otherLead } from './context.ts';
 import type { ModelRequest } from './providers/types.ts';
 
-/** #273: « Run a command » steps (approval, secrets, clean checkout, limits, kills) and agent steps in the task thread. */
+/** #273: « Run a command » steps (approval, secrets, clean checkout, limits, kills) and agent steps in the run's chat. */
 
 class MemoryStore implements SecretStore {
   label = 'test store';
@@ -64,6 +63,7 @@ async function setup(o: { dbFile?: string; dataDir?: string; minuteMs?: number; 
     script: o.script ?? [],
     dispatch: false,
     secrets: store,
+    projects: { clone: async (_repo: string, dir: string) => void execFileSync('git', ['clone', '-q', origin, dir]) },
     env: {},
     ...(o.dbFile ? { dbFile: o.dbFile, dataDir: o.dataDir } : {}),
     workflowCommand: {
@@ -76,10 +76,9 @@ async function setup(o: { dbFile?: string; dataDir?: string; minuteMs?: number; 
     },
   });
   const e = l.engine;
-  for (const id of ['zurich', 'munih']) if (!e.agents.list().some((a) => a.id === id)) e.agents.create({ id, modelId: e.agents.get('atlas').modelId });
-  const project = e.projects.list().find((p) => p.name === 'Datinel') ?? e.projects.create({ name: 'Datinel', repo: 'datinel/datinel', lead: 'atlas', members: ['zurich', 'munih'] });
+  const project = e.projects.list().find((p) => p.name === 'Datinel') ?? e.projects.create({ name: 'Datinel', repo: 'datinel/datinel' });
   if (!o.dbFile || !e.db.prepare("SELECT 1 FROM secrets WHERE name = 'DEPLOY_TOKEN'").get()) {
-    expect((await l.call('POST', '/secrets', { name: 'DEPLOY_TOKEN', value: CANARY, grant: 'none' })).status).toBe(201);
+    expect((await l.call('POST', '/secrets', { name: 'DEPLOY_TOKEN', value: CANARY })).status).toBe(201);
   }
   e.workflows.start(3_600_000);
   const wf = e.workflows;
@@ -87,8 +86,8 @@ async function setup(o: { dbFile?: string; dataDir?: string; minuteMs?: number; 
   const make = (command: string, extra: object = {}, by = 'user', more: Partial<Parameters<typeof wf.create>[0]> = {}) =>
     wf.create({ name: 'Deploy', projectId: project.id, nodes: [trigger, cmd(command, extra)], edges: [edge('trigger', 'start', 'c')], ...more }, by);
   /** Run by hand and wait for the command step to end (or to be « couldn't run »). */
-  const runIt = async (w: Workflow, task?: string): Promise<WorkflowRun> => {
-    const r = wf.runNow(w.id, task ? { task } : {});
+  const runIt = async (w: Workflow, chat?: string): Promise<WorkflowRun> => {
+    const r = wf.runNow(w.id, chat ? { chat } : {});
     if (r.state === 'skipped') return r;
     await eventually(
       () => {
@@ -111,7 +110,8 @@ describe('Run a command (#273, design §10b)', { timeout: 30_000 }, () => {
   it('runs in a clean checkout of the default branch, only its secrets in the env, its output redacted, the log saved', async () => {
     const t = await setup();
     // Another agent secret the step doesn't list, and a model key in the engine env: neither reaches the command.
-    expect((await t.call('POST', '/secrets', { name: 'OTHER_SECRET', value: 'other-value-123456789', grant: 'all' })).status).toBe(201);
+    expect((await t.call('POST', '/secrets', { name: 'OTHER_SECRET', value: 'other-value-123456789' })).status).toBe(201);
+    expect((await t.call('POST', `/projects/${t.project.id}/secrets/OTHER_SECRET`)).status).toBe(200);
     const w = t.make('cat README; git status --porcelain | wc -l; echo "token=$DEPLOY_TOKEN"; echo "other=${OTHER_SECRET:-none}"; echo "key=${ANTHROPIC_API_KEY:-none}"; echo "sha=$ATLAS_CHECKOUT_SHA"; touch dirt', { secrets: ['DEPLOY_TOKEN'] });
     expect(w.commandSteps).toEqual([expect.objectContaining({ nodeId: 'c', approved: true, approvedBy: 'user', checkout: { repo: 'datinel/datinel', ref: 'default branch' }, secrets: ['DEPLOY_TOKEN'], limitMin: 5 })]);
     const r = await t.runIt(w);
@@ -143,9 +143,9 @@ describe('Run a command (#273, design §10b)', { timeout: 30_000 }, () => {
     const t = await setup({ dbFile, dataDir });
     const events: string[] = [];
     t.e.bus.on((ev) => events.push(JSON.stringify(ev)));
-    const card = t.e.kanban.create({ title: 'deploy it', projectId: t.project.id }, 'user');
+    const card = await testChat(t.e, { title: 'deploy it', project: t.project.id });
     const w = t.make('echo "$DEPLOY_TOKEN"; echo "$DEPLOY_TOKEN" >&2; printf %s "$DEPLOY_TOKEN" | base64; exit 3', { secrets: ['DEPLOY_TOKEN'] }, 'user', {
-      nodes: [trigger, t.cmd('echo "$DEPLOY_TOKEN"; echo "$DEPLOY_TOKEN" >&2; exit 3', { secrets: ['DEPLOY_TOKEN'] }), node('n', 'action', { do: 'notify', text: 'failed: {{steps.c.summary}}' }), node('back', 'action', { do: 'setStatus', status: 'ready', note: '{{steps.c.summary}}' })],
+      nodes: [trigger, t.cmd('echo "$DEPLOY_TOKEN"; echo "$DEPLOY_TOKEN" >&2; exit 3', { secrets: ['DEPLOY_TOKEN'] }), node('n', 'action', { do: 'notify', text: 'failed: {{steps.c.summary}}' }), node('back', 'action', { do: 'tellChat', note: '{{steps.c.summary}}' })],
       edges: [edge('trigger', 'start', 'c'), edge('c', 'other exit', 'n'), edge('n', 'done', 'back')],
     });
     const r = await t.runIt(w, card.id);
@@ -165,24 +165,24 @@ describe('Run a command (#273, design §10b)', { timeout: 30_000 }, () => {
     const t = await setup();
     const sentinel = join(mkdtempSync(join(tmpdir(), 'atlas-inj-')), 'pwned');
     const evil = `x"; rm -rf "$HOME/nope"; touch ${sentinel}; echo "$(touch ${sentinel})\`touch ${sentinel}\``;
-    const card = t.e.kanban.create({ title: 'deploy', body: evil, projectId: t.project.id }, 'user');
-    const w = t.make('printf "body=[%s]\\n" "$TASK_BODY"; echo "ref=$TASK_REF"');
+    const card = await testChat(t.e, { title: evil, project: t.project.id });
+    const w = t.make('printf "title=[%s]\\n" "$CHAT_TITLE"; echo "id=$CHAT_ID"');
     const r = await t.runIt(w, card.id);
     expect(t.step(r).exit).toBe('exit 0');
-    expect(t.step(r).summary).toContain(`body=[${evil}]`);
-    expect(t.step(r).summary).toContain(`ref=${t.e.kanban.ref(card.id)}`);
+    expect(t.step(r).summary).toContain(`title=[${evil}]`);
+    expect(t.step(r).summary).toContain(`id=${card.id}`);
     expect(existsSync(sentinel)).toBe(false);
     // {{…}} in the command is refused at save, with the env var to use instead.
-    expect(() => t.make('echo {{task.title}}')).toThrow(/no \{\{field\}\} in a command: every run field is an env var/);
+    expect(() => t.make('echo {{chat.title}}')).toThrow(/no \{\{field\}\} in a command: every run field is an env var/);
   });
 
   it('caps: 16 KB per value, 128 KB in all; the summary names each cut or dropped field', () => {
-    const fields: Record<string, string> = { 'task.body': 'b'.repeat(FIELD_VALUE_MAX + 10), 'task.title': 'short' };
+    const fields: Record<string, string> = { 'payload.body': 'b'.repeat(FIELD_VALUE_MAX + 10), 'chat.title': 'short' };
     for (let i = 0; i < 9; i++) fields[`steps.s${i}.summary`] = 's'.repeat(FIELD_VALUE_MAX);
     const { env, notes } = fieldsEnv(fields, new Set());
-    expect(env.TASK_TITLE).toBe('short');
+    expect(env.CHAT_TITLE).toBe('short');
     for (const v of Object.values(env)) expect(Buffer.byteLength(v)).toBeLessThanOrEqual(FIELD_VALUE_MAX);
-    expect(notes).toEqual(expect.arrayContaining([expect.stringMatching(/TASK_BODY cut/), expect.stringMatching(/STEPS_S\d_SUMMARY dropped/)]));
+    expect(notes).toEqual(expect.arrayContaining([expect.stringMatching(/PAYLOAD_BODY cut/), expect.stringMatching(/STEPS_S\d_SUMMARY dropped/)]));
     const total = Object.values(env).reduce((n, v) => n + Buffer.byteLength(v), 0);
     expect(total).toBeLessThanOrEqual(128 * 1024);
     // A field never overrides a secret or the base env.
@@ -191,8 +191,8 @@ describe('Run a command (#273, design §10b)', { timeout: 30_000 }, () => {
 
   it('refused at save: no repo, a global workflow, a model key, another project\'s secret, an unknown one', async () => {
     const t = await setup();
-    const bare = t.e.projects.create({ name: 'NoRepo', repo: null, lead: 'atlas', members: [] });
-    const other = t.e.projects.create({ name: 'Other', repo: 'o/o', lead: 'atlas', members: [] });
+    const bare = t.e.projects.create({ name: 'NoRepo', repo: null });
+    const other = t.e.projects.create({ name: 'Other', repo: 'o/o' });
     expect((await t.call('POST', '/secrets', { name: 'OTHER_ONLY', value: 'other-only-12345678', project: other.id })).status).toBe(201);
     const nodes = (extra: object = {}) => [trigger, t.cmd('make deploy', extra)];
     const edges = [edge('trigger', 'start', 'c')];
@@ -447,7 +447,7 @@ describe('command step approval (#273, design §5)', { timeout: 30_000 }, () => 
     expect(callers).toEqual(['api.ts']);
     let seen: ModelRequest | null = null;
     const t = await setup({ script: [(req: ModelRequest) => ((seen = req), text('ok'))] });
-    const c = t.await testChat(e, { title: 'x' });
+    const c = await testChat(t.e, { title: 'x' });
     t.e.kanban.appendMessage(c.id, 'user', 'user', text('hi'));
     t.e.runner.wake(c.id);
     await t.idle(c.id);
@@ -457,82 +457,33 @@ describe('command step approval (#273, design §5)', { timeout: 30_000 }, () => 
   });
 });
 
-// Real git clones, worktrees and bash: slow under load, not flaky.
-describe('Agent step in the task thread (#273)', { timeout: 30_000 }, () => {
-  it("runs in the run's task, sees another agent's turns marked as theirs; exits done / not done", async () => {
+describe("Agent step in the run's chat (#273, #562)", { timeout: 30_000 }, () => {
+  it("runs in the run's chat on its own model, sees the chat's turns; exits done / not done", async () => {
     let seen: ModelRequest | null = null;
     const t = await setup({ script: [(req: ModelRequest) => ((seen = req), text('Looked: the plan holds.')), () => { throw new Error('model down'); }] });
-    const card = t.e.kanban.create({ title: 'Plan', assignee: 'atlas', status: 'ready' }, 'user');
+    const card = await testChat(t.e, { title: 'Plan' });
     t.e.kanban.appendMessage(card.id, 'user', 'user', text('Write the plan'));
-    t.e.kanban.appendMessage(card.id, 'assistant', 'atlas', text('Here is the plan: A then B.'));
+    t.e.kanban.appendMessage(card.id, 'assistant', 'chat', text('Here is the plan: A then B.'));
     const w = t.wf.create(
       {
         name: 'Second look',
-        nodes: [trigger, node('g', 'agent', { agentId: 'zurich', prompt: 'Check the plan of {{task.ref}}', inThread: true })],
+        nodes: [trigger, node('g', 'agent', { modelId: 'sonnet', prompt: 'Check the plan of {{chat.title}}', inThread: true })],
         edges: [edge('trigger', 'start', 'g')],
       },
       'user',
     );
-    expect(w.nodes.find((n) => n.id === 'g')).toBeTruthy();
-    const r = t.wf.runNow(w.id, { task: card.id });
-    await eventually(() => t.wf.run(r.id).state === 'done', { timeout: 10_000, what: 'the thread step to end' });
-    const req = seen as unknown as ModelRequest;
-    const all = JSON.stringify(req.messages);
-    expect(all).toContain(otherLead('atlas'));
+    const r = t.wf.runNow(w.id, { chat: card.id });
+    await eventually(() => t.wf.run(r.id).state === 'done', { timeout: 10_000, what: 'the chat step to end' });
+    const all = JSON.stringify((seen as unknown as ModelRequest).messages);
     expect(all).toContain('Here is the plan: A then B.');
-    expect(all).toContain(`Check the plan of ${t.e.kanban.ref(card.id)}`);
-    const s = t.wf.run(r.id).steps!.find((x) => x.nodeId === 'g')!;
-    expect(s).toMatchObject({ exit: 'done', cardId: card.id, summary: 'Looked: the plan holds.' });
-    // No task of its own: the run's task keeps its assignee and its one thread.
-    expect(t.e.kanban.get(card.id).assignee).toBe('atlas');
-    expect(t.e.kanban.list().filter((c) => c.title.includes('Second look'))).toEqual([]);
+    expect(all).toContain('Check the plan of Plan');
+    expect(t.wf.run(r.id).steps!.find((x) => x.nodeId === 'g')).toMatchObject({ exit: 'done', cardId: card.id, summary: 'Looked: the plan holds.' });
     // The run fails: not done, with why.
-    const r2 = t.wf.runNow(w.id, { task: card.id });
-    await eventually(() => t.wf.run(r2.id).state !== 'running' && t.wf.run(r2.id).state !== 'waiting', { timeout: 10_000, what: 'the failed thread step' });
-    expect(t.wf.run(r2.id).steps!.find((x) => x.nodeId === 'g')).toMatchObject({ exit: 'not done', summary: expect.stringContaining("@zurich's run failed") });
-    // A run with no task: fails, says why.
-    const bare = t.wf.create({ name: 'Bare', nodes: [trigger, node('g', 'agent', { agentId: 'zurich', prompt: 'Look', inThread: true })], edges: [edge('trigger', 'start', 'g')] }, 'user');
-    expect(t.wf.runNow(bare.id)).toMatchObject({ state: 'failed', reason: "« Look » works in the run's task thread, and this run has none (started by hand, on no task)" });
-  });
-
-  it("a review: the reviewer's pr_validate verdict is the exit (ok → approved, fail → changes asked with the reason)", async () => {
-    let cardId = '';
-    let t: Awaited<ReturnType<typeof setup>> | null = null;
-    const verdict = (v: 'ok' | 'fail', reason: string) => () => {
-      t!.e.kanban.event(cardId, 'pr_verdict', { by: 'zurich', verdict: v, pr: 41, sha: 'abc1234', reason });
-      return text('verdict given');
-    };
-    // After each review the builder answers in the thread (#221: new messages since its turn): its own replies.
-    t = await setup({ script: [verdict('fail', 'tests missing for the limit'), text('builder: on it'), verdict('ok', 'tests and build checked'), text('builder: thanks'), text('no verdict this time'), text('no verdict again'), text('builder: ok')] });
-    // Any workflow's agent step with « Verdict on the PR » (#334): its agent must be a member of the task's project.
-    t.e.projects.update('atlas', { members: [...t.e.projects.get('atlas').members.map((m) => m.agentId), 'zurich'] });
-    const card = t.e.kanban.create({ title: 'Feature', assignee: 'munih', status: 'ready' }, 'user');
-    cardId = card.id;
-    const w = t.wf.create(
-      {
-        name: 'Review',
-        nodes: [trigger, node('rv', 'agent', { agentId: 'zurich', prompt: 'Review {{task.ref}}', inThread: true, verdict: true })],
-        edges: [edge('trigger', 'start', 'rv')],
-      },
-      'user',
-    );
-    const done = async (id: string) => {
-      await eventually(() => !['running', 'waiting'].includes(t!.wf.run(id).state) || t!.wf.run(id).steps!.some((s) => s.couldntRun), { timeout: 10_000, what: 'the review step' });
-      return t!.wf.run(id).steps!.find((s) => s.nodeId === 'rv')!;
-    };
-    const a = await done(t.wf.runNow(w.id, { task: card.id }).id);
-    expect(a).toMatchObject({ exit: 'changes asked', summary: '@zurich on PR #41: tests missing for the limit' });
-    await t.idle(card.id);
-    const rb = t.wf.runNow(w.id, { task: card.id });
-    const b = await done(rb.id);
-    expect(b).toMatchObject({ exit: 'approved', summary: '@zurich on PR #41: tests and build checked' });
-    await t.idle(card.id);
-    // No verdict: started once more by itself, told why (#221); no verdict again: couldn't run, Master told.
-    const c = await done(t.wf.runNow(w.id, { task: card.id }).id);
-    expect(c.couldntRun).toMatchObject({ reason: 'the review by @zurich ended without a verdict (pr_validate)', autoRetry: false, notified: true, negativeExit: 'changes asked' });
-    // The task's reviewer is the step's agent, set as the step started: pr_validate is offered to it.
-    expect(t.e.kanban.get(card.id).reviewer).toBe('zurich');
-    // A verdict is given in the thread only.
-    expect(() => t!.wf.create({ name: 'x', nodes: [trigger, node('rv', 'agent', { agentId: 'zurich', prompt: 'x', verdict: true })], edges: [edge('trigger', 'start', 'rv')] }, 'user')).toThrow(/a verdict on the PR is given in the task thread/);
+    const r2 = t.wf.runNow(w.id, { chat: card.id });
+    await eventually(() => t.wf.run(r2.id).state !== 'running' && t.wf.run(r2.id).state !== 'waiting', { timeout: 10_000, what: 'the failed chat step' });
+    expect(t.wf.run(r2.id).steps!.find((x) => x.nodeId === 'g')).toMatchObject({ exit: 'not done' });
+    // A run on no chat: fails, says why.
+    const bare = t.wf.create({ name: 'Bare', nodes: [trigger, node('g', 'agent', { modelId: 'sonnet', prompt: 'Look', inThread: true })], edges: [edge('trigger', 'start', 'g')] }, 'user');
+    expect(t.wf.runNow(bare.id).reason).toMatch(/« Look » works in the run's chat, and this run has none/);
   });
 });

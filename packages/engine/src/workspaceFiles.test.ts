@@ -127,7 +127,7 @@ describe('workspace files (#303)', () => {
     };
     const { l, files, ws } = await setup({ secrets: store });
     const VALUE = 'canary-303-ZXCVBN-97531';
-    expect((await l.call('POST', '/secrets', { name: 'K303', value: VALUE, grant: 'all', agents: [], description: '' })).status).toBe(201);
+    expect((await l.call('POST', '/secrets', { name: 'K303', value: VALUE, grant: 'all', description: '' })).status).toBe(201);
     put(ws, '.env', `K303=${VALUE}\n`);
     put(ws, 'big.txt', `key ${VALUE}\n` + 'x\n'.repeat(700_000));
     const r = await l.call<WsFile>('GET', files('read?path=.env'));
