@@ -59,13 +59,13 @@ describe('workspace files (#303)', () => {
     expect((await l.call<WsFile>('GET', files('read?path=in-link'))).body.content).toBe('hello');
     const list = (await l.call<WsListing>('GET', files('list?dir='))).body;
     expect(list.entries.map((e) => e.name).sort()).toEqual(['a.txt', 'in-link']);
-    expect(list.agentId).toBe('atlas');
+    expect(list.agentId).toBe('chat');
     rmSync(outside, { recursive: true, force: true });
   });
 
   it('never reaches another project\'s clone: a link to it is refused', async () => {
     const { l, files, ws } = await setup();
-    const clone = join(l.dataDir, 'projects', 'datinel', 'atlas');
+    const clone = join(l.dataDir, 'projects', 'datinel', 'chat');
     put(clone, 'src/key.ts', 'export const k = 1;');
     symlinkSync(clone, join(ws, 'datinel'));
     expect((await l.call('GET', files('read?path=datinel/src/key.ts'))).status).toBe(409);
@@ -128,7 +128,7 @@ describe('workspace files (#303)', () => {
     const { l, files, ws } = await setup({ secrets: store });
     const VALUE = 'canary-303-ZXCVBN-97531';
     expect((await l.call('POST', '/secrets', { name: 'K303', value: VALUE, description: '' })).status).toBe(201);
-    expect((await l.call('POST', '/projects/atlas/secrets/K303')).status).toBe(200);
+    expect((await l.call('POST', '/projects/home/secrets/K303')).status).toBe(200);
     put(ws, '.env', `K303=${VALUE}\n`);
     put(ws, 'big.txt', `key ${VALUE}\n` + 'x\n'.repeat(700_000));
     const r = await l.call<WsFile>('GET', files('read?path=.env'));
@@ -269,8 +269,8 @@ describe('file tabs in the pane (#303)', () => {
     put(a.workdir, 'docs/spec.md', '# Spec');
     put(a.workdir, 'src/a.ts', 'a');
     put(a.workdir, 'src/b.ts', 'b');
-    const doc = a.engine.documents.indexFile('atlas', 'docs/spec.md', 'atlas');
-    a.engine.documents.open(chat.id, doc.id, 'atlas');
+    const doc = a.engine.documents.indexFile('chat', 'docs/spec.md', 'chat', null, 'home');
+    a.engine.documents.open(chat.id, doc.id, 'user');
     const open = (path: string, line?: number) => a.call<PanelTab[]>('POST', `/chats/${chat.id}/panel/file/open`, { path, line });
     await open('src/a.ts', 42);
     const r = await open('./src/b.ts');
@@ -303,18 +303,18 @@ describe('file tabs in the pane (#303)', () => {
     put(l.workdir, 'images/atlas x.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     put(l.workdir, 'pages/a.html', '<h1>A</h1>');
     mkdirSync(join(l.workdir, 'empty'));
-    const doc = l.engine.documents.indexFile('atlas', 'pages/a.html', 'atlas');
+    const doc = l.engine.documents.indexFile('chat', 'pages/a.html', 'chat', null, 'home');
     const link = (url: unknown) => l.call<PanelTab[]>('POST', `/chats/${chat.id}/panel/link`, { url });
-    const r = await link('http://127.0.0.1:1/api/files/atlas/pages/a.html');
+    const r = await link('http://127.0.0.1:1/api/files/chat@home/pages/a.html');
     const page = r.body;
     expect(page.find((t) => t.active)).toMatchObject({ kind: 'artifact', doc: { id: doc.id } });
-    const image = (await link('/api/files/atlas/images/atlas%20x.png')).body;
+    const image = (await link('/api/files/chat@home/images/atlas%20x.png')).body;
     expect(files(image)).toEqual([
       ['artifact', 'pages/a.html', null, false],
       ['file', 'images/atlas x.png', null, true],
     ]);
-    expect((await link('/api/files/atlas/images/none.png')).status).toBe(404);
-    expect((await link('/api/files/atlas/empty')).status).toBe(404);
+    expect((await link('/api/files/chat@home/images/none.png')).status).toBe(404);
+    expect((await link('/api/files/chat@home/empty')).status).toBe(404);
     expect((await link('/api/files/nobody/a.png')).status).toBe(404);
     expect((await link('/api/cards')).status).toBe(400);
     expect((await link(42)).status).toBe(400);

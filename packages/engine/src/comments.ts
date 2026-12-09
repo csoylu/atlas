@@ -4,7 +4,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { findSection, formatComment, isImageAddress, linkOf, splitSections, type CommentAnchor, type CommentExtra, type CommentWhere, type Doc, type ImageBlock, type PostComment } from '@atlas/shared';
+import { CHAT_AGENT, findSection, formatComment, isImageAddress, linkOf, splitSections, type CommentAnchor, type CommentExtra, type CommentWhere, type Doc, type ImageBlock, type PostComment } from '@atlas/shared';
 import { describeImage, loadSharp, sniff } from './images.ts';
 import { inside } from './tools.ts';
 import { InvalidError } from './kanban.ts';
@@ -96,7 +96,7 @@ async function describe(c: PostComment, d: CommentDeps, n: number): Promise<{ wh
 
   const { doc, version, content, latest } = d.doc(c.target.docId, c.target.version);
   const kind = KIND_NAME[doc.kind];
-  const at = `${doc.agentId}'s workspace`;
+  const at = doc.agentId === CHAT_AGENT ? `the project's files` : `${doc.agentId}'s kept workspace`;
   let what = `${kind} ${doc.path} in ${at}, ${doc.id} v${version}${version !== latest ? ` (the latest is v${latest})` : ''}`;
   const link = doc.kind === 'url' ? linkOf(content) : '';
   if (link) what += `, address ${link}`;

@@ -37,7 +37,7 @@ const results = (req: ModelRequest) => req.messages.at(-1)!.content.flatMap((b) 
 async function setup(script: ConstructorParameters<typeof import('./providers/fake.ts').FakeProvider>[0]) {
   const l = await launch({ script, secrets: new MemoryStore(), dispatch: false, env: {} });
   expect((await l.call('POST', '/secrets', { name: 'S_C', value: V, description: '' })).status).toBe(201);
-  expect((await l.call('POST', '/projects/atlas/secrets/S_C')).status).toBe(200);
+  expect((await l.call('POST', '/projects/home/secrets/S_C')).status).toBe(200);
   const events: ServerEvent[] = [];
   l.engine.bus.on((e) => events.push(e));
   const tails = () => events.flatMap((e) => (e.type === 'toolcall.updated' && e.call.tail !== undefined ? [e.call.tail] : []));
@@ -45,7 +45,7 @@ async function setup(script: ConstructorParameters<typeof import('./providers/fa
 }
 
 async function run(l: Awaited<ReturnType<typeof setup>>) {
-  const card = await testChat(l.engine, { title: 'cut' });
+  const card = await testChat(l.engine, { project: 'home', title: 'cut' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
   l.engine.runner.wake(card.id);
   await l.engine.runner.settled(card.id);
@@ -132,11 +132,14 @@ describe('cut output is redacted before it is cut (#227)', () => {
     nowhere(l);
   });
 
-  it('background: a value across the edge of a shell_output page, one still being written, and in the exit note', async () => {
-    const l = await setup([sh('t1', `${chars(2000 - V.length + 7, 'y')} >&2; printf %s "$S_C"; ${chars(2000 - V.length + 7, 'z')}`, true), text('started'), text('noted'), text('noted'), text('noted')]);
+  it('background: a value across the edge of a shell_output page, one still being written, and in the exit note', { timeout: 30_000 }, async () => {
+    // The chat `own` below is woken by its processes' exit notes too (#562: every chat runs): it only notes them.
+    const main = [sh('t1', `${chars(2000 - V.length + 7, 'y')} >&2; printf %s "$S_C"; ${chars(2000 - V.length + 7, 'z')}`, true), text('started'), text('noted'), text('noted'), text('noted')];
+    const isMain = (req: ModelRequest) => JSON.stringify(req.messages[0]?.content).includes('"go"');
+    const l = await setup(Array.from({ length: 12 }, () => (req: ModelRequest) => (isMain(req) ? main.shift() ?? text('noted') : text('noted'))));
     const reg = l.engine.runner.background;
     const env = { ...process.env, S_C: V };
-    const own = l.engine.kanban.create({ title: 'bg', assignee: null }, 'user');
+    const own = await testChat(l.engine, { project: 'home', title: 'bg' });
     const base = { cwd: l.workdir, logDir: join(l.dataDir, 'outputs', 'atlas'), agentId: 'atlas', cardId: own.id, env };
     // Page edge: the value starts 7 bytes before the end of the first page.
     const a = reg.start({ ...base, command: `${chars(PAGE_BYTES - 7, 'x')}; printf %s "$S_C"; echo` });

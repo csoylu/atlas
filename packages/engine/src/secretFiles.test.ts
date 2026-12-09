@@ -36,7 +36,7 @@ function rawDb(dbFile: string): Buffer {
 }
 
 async function run(l: Launched) {
-  const card = await testChat(l.engine, { title: 'files' });
+  const card = await testChat(l.engine, { project: 'home', title: 'files' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
   l.engine.runner.wake(card.id);
   await l.engine.runner.settled(card.id);
@@ -69,13 +69,13 @@ describe('secret values in workspace files (#226)', () => {
     ];
     const a = await launch({ dbFile, dataDir, secrets: store, dispatch: false, env: {}, script });
     expect((await a.call('POST', '/secrets', { name: 'CANARY_KEY', value: CANARY, description: '' })).status).toBe(201);
-    expect((await a.call('POST', '/projects/atlas/secrets/CANARY_KEY')).status).toBe(200);
+    expect((await a.call('POST', '/projects/home/secrets/CANARY_KEY')).status).toBe(200);
     await run(a);
 
     // The file the agent wrote stays as it is on disk (accepted limit, design §10b)…
     expect(readFileSync(join(a.workdir, 'docs/note.md'), 'utf8')).toContain(CANARY);
     // …its artifact holds [secret NAME], in SQLite, in its title, and through the API.
-    const note = a.engine.documents.byPath('atlas', 'docs/note.md');
+    const note = a.engine.documents.byPath('chat', 'docs/note.md', null, 'home');
     expect(note).not.toBeNull();
     expect(note!.title).toBe('Key [secret CANARY_KEY]');
     expect(a.engine.documents.content(note!.id).content).toBe('# Key [secret CANARY_KEY]\n');
@@ -86,7 +86,7 @@ describe('secret values in workspace files (#226)', () => {
 
     // /api/files: text files are served redacted; the type stays; other files are untouched.
     for (const [path, type] of [['docs/note.md', 'markdown'], ['saved.txt', 'text/plain'], ['pages/p.svg', 'image/svg+xml']] as const) {
-      const r = await fetch(`${a.api}/files/atlas/${path}`);
+      const r = await fetch(`${a.api}/files/chat@home/${path}`);
       expect(r.status).toBe(200);
       expect(r.headers.get('content-type')).toContain(type);
       expect(r.headers.get('content-security-policy')).toContain('sandbox');
@@ -95,7 +95,7 @@ describe('secret values in workspace files (#226)', () => {
       expect(body).not.toContain(CANARY);
     }
     writeFileSync(join(a.workdir, 'plain.txt'), 'nothing secret here');
-    expect(await (await fetch(`${a.api}/files/atlas/plain.txt`)).text()).toBe('nothing secret here');
+    expect(await (await fetch(`${a.api}/files/chat@home/plain.txt`)).text()).toBe('nothing secret here');
 
     await a.engine.stop();
     expect(rawDb(dbFile).includes(Buffer.from(CANARY))).toBe(false);
@@ -113,10 +113,10 @@ describe('secret values in workspace files (#226)', () => {
     const store = new MemoryStore();
     const l = await launch({ secrets: store, dispatch: false, env: {} });
     l.engine.secrets.create({ name: 'CANARY_KEY', value: CANARY, description: '', project: null }, { by: 'user' });
-    engine.secrets.grantProject('CANARY_KEY', 'atlas', { by: 'user' });
-    const doc = l.engine.documents.create('atlas', { kind: 'markdown', title: `Notes ${CANARY}`, content: `key=${CANARY}\n` }, 'atlas');
+    l.engine.secrets.grantProject('CANARY_KEY', 'home', { by: 'user' });
+    const doc = l.engine.documents.create('chat', { kind: 'markdown', title: `Notes ${CANARY}`, content: `key=${CANARY}\n` }, 'chat', null, 'home');
     expect(doc.title).toBe('Notes [secret CANARY_KEY]');
-    l.engine.documents.update(doc.id, { content: `v2 ${CANARY}`, title: `T ${CANARY}` }, 'atlas');
+    l.engine.documents.update(doc.id, { content: `v2 ${CANARY}`, title: `T ${CANARY}` }, 'chat');
     l.engine.documents.restore(doc.id, 1, 'user');
     expect(dump(l.engine.db)).not.toContain(CANARY);
     expect(l.engine.documents.content(doc.id, 1).content).toBe("key=[secret CANARY_KEY]\n");
@@ -130,7 +130,7 @@ describe('secret values in workspace files (#226)', () => {
     mkdirSync(join(a.workdir, 'docs'), { recursive: true });
     writeFileSync(join(a.workdir, 'docs/later.md'), `# Later ${LATER}\n`);
     await a.call('GET', '/documents'); // the Library indexes it: no secret yet, stored as is
-    const doc = a.engine.documents.byPath('atlas', 'docs/later.md')!;
+    const doc = a.engine.documents.byPath('chat', 'docs/later.md', null, 'home')!;
     expect(a.engine.documents.content(doc.id).content).toContain(LATER);
 
     // The user adds the value now: the stored version and the title are rewritten at once.

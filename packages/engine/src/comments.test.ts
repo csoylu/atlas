@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -37,7 +38,9 @@ async function setup(o: { fake?: FakeProvider; pageShots?: false | PageShot; dbF
   const fake = o.fake ?? new FakeProvider([]);
   const engine = await startEngine({ dbFile: o.dbFile ?? ':memory:', dataDir, port: 0, dispatch: false, memoryReview: false, providers: () => fake, env: {}, pageShots: o.pageShots ?? false, ...(o.secrets ? { secrets: o.secrets } : {}) });
   engines.push(engine);
-  const ws = join(dataDir, 'workspaces', 'atlas');
+  // #562: Atlas without a repo, so its chats share one folder (no clone here).
+  engine.db.prepare("UPDATE projects SET repo = NULL WHERE id = 'atlas'").run();
+  const ws = join(dataDir, 'project-files', 'atlas');
   const put = (rel: string, content: string | Buffer) => {
     mkdirSync(dirname(join(ws, rel)), { recursive: true });
     writeFileSync(join(ws, rel), content);
@@ -95,10 +98,10 @@ describe('comments: what reaches the agent (#304)', () => {
     put('diagrams/browser.svg', SVG);
     put('pages/settings.html', PAGE);
     put('packages/ui/src/docPanel.ts', CODE);
-    const md = engine.documents.indexFile('atlas', 'docs/plan.md', 'atlas');
-    const svg = engine.documents.indexFile('atlas', 'diagrams/browser.svg', 'atlas');
-    const page = engine.documents.indexFile('atlas', 'pages/settings.html', 'atlas');
-    const chat = engine.kanban.newChat('atlas');
+    const md = engine.documents.indexFile('chat', 'docs/plan.md', 'chat');
+    const svg = engine.documents.indexFile('chat', 'diagrams/browser.svg', 'chat');
+    const page = engine.documents.indexFile('chat', 'pages/settings.html', 'chat');
+    const chat = await testChat(engine, { project: 'atlas' });
 
     const res = await send(engine, chat.id, {
       text: 'Three things on these, and one in the code.',
@@ -118,7 +121,7 @@ describe('comments: what reaches the agent (#304)', () => {
       ],
     });
     expect(res.status).toBe(201);
-    expect(shots).toEqual([{ page: '/api/files/atlas/pages/settings.html', width: 640, height: 900, region: { x: 20, y: 110, w: 300, h: 60 }, workdir: ws }]);
+    expect(shots).toEqual([{ page: '/api/files/chat%40atlas/pages/settings.html', width: 640, height: 900, region: { x: 20, y: 110, w: 300, h: 60 }, workdir: ws }]);
 
     engine.runner.wake(chat.id);
     await engine.runner.settled(chat.id);
@@ -127,12 +130,12 @@ describe('comments: what reaches the agent (#304)', () => {
     // The comments come first, in their numbers, then Master's text (#367).
     expect(texts.at(-1)).toBe('Three things on these, and one in the code.');
     expect(texts[0]).toBe(
-      `[comment 1] Workflows v2 · build plan · « Editor: the canvas stays. »\n(on markdown docs/plan.md in atlas's workspace, ${md.id} v1, section #decisions, lines 7–8)\nSelected: « Editor: the canvas stays. »\nComment: Say which canvas.`,
+      `[comment 1] Workflows v2 · build plan · « Editor: the canvas stays. »\n(on markdown docs/plan.md in the project's files, ${md.id} v1, section #decisions, lines 7–8)\nSelected: « Editor: the canvas stays. »\nComment: Say which canvas.`,
     );
     expect(texts[1]).toBe(
-      `[comment 2] browser.svg · « Chromium (server) » box\n(on svg diagram diagrams/browser.svg in atlas's workspace, ${svg.id} v1, element svg > g#chromium > rect)\nElement text: « Chromium (server) »\nComment: One process per chat, or one shared?`,
+      `[comment 2] browser.svg · « Chromium (server) » box\n(on svg diagram diagrams/browser.svg in the project's files, ${svg.id} v1, element svg > g#chromium > rect)\nElement text: « Chromium (server) »\nComment: One process per chat, or one shared?`,
     );
-    expect(texts[2]).toContain(`(on html page pages/settings.html in atlas's workspace, ${page.id} v1, area x=20 y=110 w=300 h=60 px of 640×900)`);
+    expect(texts[2]).toContain(`(on html page pages/settings.html in the project's files, ${page.id} v1, area x=20 y=110 w=300 h=60 px of 640×900)`);
     expect(texts[2]).toContain('Inside: div.setting-row « Network »');
     expect(texts[2]).toContain('Picture of the area: screenshots/area.png (attached below)');
     expect(texts[3]).toBe(
@@ -154,12 +157,12 @@ describe('comments: what reaches the agent (#304)', () => {
     let s = await setup({ dataDir, dbFile, fake: ok() });
     s.put('diagrams/browser.svg', SVG);
     s.put('shots/chat.png', await sharp({ create: { width: 200, height: 100, channels: 3, background: '#fff' } }).png().toBuffer());
-    s.put('links/shot.url', '/api/files/atlas/shots/chat.png\n');
+    s.put('links/shot.url', '/api/files/chat@atlas/shots/chat.png\n');
     s.put('pages/settings.html', PAGE);
-    const svg = s.engine.documents.indexFile('atlas', 'diagrams/browser.svg', 'atlas');
-    const link = s.engine.documents.indexFile('atlas', 'links/shot.url', 'atlas');
-    const page = s.engine.documents.indexFile('atlas', 'pages/settings.html', 'atlas');
-    const chat = s.engine.kanban.newChat('atlas');
+    const svg = s.engine.documents.indexFile('chat', 'diagrams/browser.svg', 'chat');
+    const link = s.engine.documents.indexFile('chat', 'links/shot.url', 'chat');
+    const page = s.engine.documents.indexFile('chat', 'pages/settings.html', 'chat');
+    const chat = await testChat(s.engine, { project: 'atlas' });
     const area = (x: number, y: number, w: number, h: number, of: { w: number; h: number }, unit: 'px' | 'svg') => ({ type: 'area', box: { x, y, w, h }, of, unit, inside: [] });
     const res = await send(s.engine, chat.id, {
       comments: [
@@ -175,7 +178,7 @@ describe('comments: what reaches the agent (#304)', () => {
     expect(pics.map((p) => [p.width, p.height])).toEqual([[300, 108], [50, 50]]);
     for (const p of pics) expect(existsSync(p.path)).toBe(true);
     const texts = s.engine.kanban.messages(chat.id).at(-1)!.content.flatMap((b) => (b.type === 'text' ? [b.text] : []));
-    expect(texts[1]).toContain(`address /api/files/atlas/shots/chat.png, area x=100 y=0 w=50 h=50 px of 200×100`);
+    expect(texts[1]).toContain(`address /api/files/chat@atlas/shots/chat.png, area x=100 y=0 w=50 h=50 px of 200×100`);
     expect(texts[2]).toContain('No picture: pages are not shot here');
     expect(texts[3]).toContain('spot x=124 y=38 px of 200×100 (62 %, 38 %)');
 
@@ -192,7 +195,7 @@ describe('comments: what reaches the agent (#304)', () => {
   it('refuses a comment on a file that is not there, or on lines past its end', async () => {
     const { engine, put } = await setup();
     put('a.ts', 'one\ntwo\n');
-    const chat = engine.kanban.newChat('atlas');
+    const chat = await testChat(engine, { project: 'atlas' });
     const bad = await send(engine, chat.id, { comments: [{ target: { kind: 'file', path: 'missing.ts' }, anchor: { type: 'lines', from: 1, to: 1 }, text: 'x' }] });
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { error: string }).error).toMatch(/missing\.ts does not exist/);
@@ -210,7 +213,7 @@ describe('comments: what reaches the agent (#304)', () => {
     put('src/config.ts', `const a = 1;\nconst key = '${CANARY}';\nconst b = 2;\n`);
     put('.env', `CANARY_KEY=${CANARY}\n`);
     put('.git/config', '[core]\n');
-    const chat = engine.kanban.newChat('atlas');
+    const chat = await testChat(engine, { project: 'atlas' });
     for (const path of ['.env', '.git/config']) {
       const hidden = await send(engine, chat.id, { comments: [{ target: { kind: 'file', path }, anchor: { type: 'lines', from: 1, to: 1 }, text: 'x' }] });
       expect(hidden.status).toBe(400);
@@ -234,7 +237,7 @@ describe('comments: a page in the pane (#304)', () => {
   it('?pane=1 serves an html page with the comment helper, secrets still hidden; without it the file is as on disk', async () => {
     const { engine, put } = await setup();
     put('pages/settings.html', PAGE);
-    const url = `${engine.url}/api/files/atlas/pages/settings.html`;
+    const url = `${engine.url}/api/files/chat@atlas/pages/settings.html`;
     const plain = await (await fetch(url)).text();
     expect(plain).toBe(PAGE);
     const res = await fetch(url + '?pane=1');
@@ -245,13 +248,13 @@ describe('comments: a page in the pane (#304)', () => {
     expect(pane).toContain('__atlasPane');
     // Not a page: served as it is.
     put('diagrams/b.svg', SVG);
-    expect(await (await fetch(`${engine.url}/api/files/atlas/diagrams/b.svg?pane=1`)).text()).toBe(SVG);
+    expect(await (await fetch(`${engine.url}/api/files/chat@atlas/diagrams/b.svg?pane=1`)).text()).toBe(SVG);
   });
 
   it('#368: ?pane=1 shows a text file as one escaped pre with the helper (its passages can be quoted), still sandboxed', async () => {
     const { engine, put } = await setup();
     put('notes/run.log', 'line 1\n<b>two</b> & three\n');
-    const url = `${engine.url}/api/files/atlas/notes/run.log`;
+    const url = `${engine.url}/api/files/chat@atlas/notes/run.log`;
     expect(await (await fetch(url)).text()).toBe('line 1\n<b>two</b> & three\n');
     const res = await fetch(url + '?pane=1');
     expect(res.headers.get('content-type')).toMatch(/^text\/html/);
@@ -267,8 +270,8 @@ describe('comments: a chat named by its words (#304)', () => {
     const fake = new FakeProvider([[{ type: 'text', text: 'ok' }]]);
     const { engine, put } = await setup({ fake });
     put('docs/plan.md', PLAN);
-    const md = engine.documents.indexFile('atlas', 'docs/plan.md', 'atlas');
-    const chat = engine.kanban.newChat('atlas');
+    const md = engine.documents.indexFile('chat', 'docs/plan.md', 'chat');
+    const chat = await testChat(engine, { project: 'atlas' });
     const res = await send(engine, chat.id, { text: '', comments: [{ target: { kind: 'doc', docId: md.id, version: 1 }, anchor: { type: 'text', quote: 'Editor: the canvas stays.', section: 'decisions', lines: [7, 7] }, text: 'Say which canvas.' }] });
     expect(res.status).toBe(201);
     expect(engine.kanban.get(chat.id)!.title).toBe('Say which canvas.');
