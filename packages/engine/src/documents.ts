@@ -38,10 +38,11 @@ interface Row {
 /** Documents with the chat they belong to: where first opened, else where their card came from. */
 /** Documents of active projects (#213): archived projects are hidden unless asked. */
 const ACTIVE_PROJECT = "d.project_id IN (SELECT id FROM projects WHERE status = 'active')";
-// files_root (#214, projects.ts filesRoot): the agent's id for its home workspace, <agent>@<project> for a clone.
+// files_root (projects.ts filesRoot): chat@<project> for a project's chats; for a workspace kept from a named agent
+// (#562), its id (home) or <agent>@<project>.
 const DOC_SELECT = `SELECT d.*, COALESCE(d.chat_id, c.origin_card) AS chat,
-  CASE WHEN COALESCE((SELECT m.home FROM project_members m WHERE m.agent_id = d.agent_id AND m.project_id = d.project_id),
-                     (SELECT k.home FROM kept_workspaces k WHERE k.agent_id = d.agent_id AND k.project_id = d.project_id), 1) = 1
+  CASE WHEN d.agent_id = '${CHAT_AGENT}' THEN d.agent_id || '@' || d.project_id
+       WHEN COALESCE((SELECT k.home FROM kept_workspaces k WHERE k.agent_id = d.agent_id AND k.project_id = d.project_id), 1) = 1
        THEN d.agent_id ELSE d.agent_id || '@' || d.project_id END AS files_root
   FROM documents d LEFT JOIN cards c ON c.id = d.card_id`;
 const toDoc = (r: Row): Doc => ({
@@ -174,10 +175,13 @@ export class Documents {
     return (rows as Row[]).map(toDoc);
   }
 
-  /** The Library: every artifact, fresh (re-reads every agent's artifact folders: edits made outside Atlas), latest first. */
+  /**
+   * The Library: every artifact, fresh (re-reads the chats' artifact folders and those kept from named agents: edits
+   * made outside Atlas), latest first.
+   */
   library(filter: { project?: string; archived?: boolean } = {}): Doc[] {
-    const agents = this.db.prepare('SELECT id FROM agents').all() as { id: string }[];
-    for (const a of agents) this.sync(a.id, a.id);
+    this.sync(CHAT_AGENT, CHAT_AGENT);
+    for (const id of this.db.prepare('SELECT DISTINCT agent_id FROM kept_workspaces').pluck().all() as string[]) this.sync(id, id);
     return this.list(filter);
   }
 
@@ -237,67 +241,6 @@ export class Documents {
     this.bus.emit({ type: 'document.deleted', id });
     for (const c of chats) this.emitPanel(c);
     return { doc, versions, file };
-  }
-
-  /**
-   * Artifacts made in a direct chat of another project before #501 were filed under the default project, their file
-   * in the agent's workspace there. Each one goes to its chat's project: the file moves to the agent's workspace of
-   * that project, the row follows (same id, versions, tabs), its folder becomes the folder of that name there (the
-   * old one is removed once empty). Only artifact_create's (named), unattached ones whose chat is the agent's own.
-   * Run at each start; a file in the way or an unreachable workspace leaves the artifact where it is (logged).
-   * Crash-safe: copy, then the row, then delete the old file. Returns how many moved.
-   */
-  refileChatArtifacts(): number {
-    const fallback = defaultProjectOrNull(this.db);
-    if (!fallback) return 0;
-    const rows = this.db
-      .prepare(
-        `SELECT d.id, d.agent_id, d.path, d.project_id, d.folder_id, c.project_id AS chat_project FROM documents d
-           JOIN cards c ON c.id = d.chat_id
-          WHERE d.card_id IS NULL AND d.name IS NOT NULL AND c.board = 'direct' AND c.assignee = d.agent_id
-            AND d.project_id = ? AND c.project_id <> d.project_id`,
-      )
-      .all(fallback) as { id: string; agent_id: string; path: string; project_id: string; folder_id: string | null; chat_project: string }[];
-    let moved = 0;
-    for (const r of rows) {
-      try {
-        const from = inside(this.root(r.agent_id, r.project_id), r.path);
-        const to = inside(this.root(r.agent_id, r.chat_project), r.path);
-        if (from === to) continue;
-        if (this.db.prepare('SELECT 1 FROM documents WHERE agent_id = ? AND project_id = ? AND path = ?').get(r.agent_id, r.chat_project, r.path)) {
-          console.error(`not moving artifact ${r.id} to its chat's project: ${r.path} is already an artifact there`);
-          continue;
-        }
-        const has = (f: string) => statSync(f, { throwIfNoEntry: false })?.isFile() ?? false;
-        if (has(from)) {
-          const text = readFileSync(from);
-          if (has(to) && !readFileSync(to).equals(text)) {
-            console.error(`not moving artifact ${r.id} to its chat's project: another file ${r.path} is in the way`);
-            continue;
-          }
-          mkdirSync(dirname(to), { recursive: true });
-          writeFileSync(to, text);
-        } else if (!has(to)) continue; // the file is gone: nothing to move
-        this.db
-          .transaction(() => {
-            let folder: string | null = null;
-            if (r.folder_id) {
-              const name = this.folder(r.folder_id).name;
-              folder = (this.folderNamed(name, r.chat_project) ?? this.createFolder(name, r.chat_project)).id;
-            }
-            this.db.prepare('UPDATE documents SET project_id = ?, folder_id = ?, file_stamp = ? WHERE id = ?').run(r.chat_project, folder, stampOf(to).stamp, r.id);
-            if (r.folder_id && !this.db.prepare('SELECT 1 FROM documents WHERE folder_id = ?').get(r.folder_id)) this.db.prepare('DELETE FROM folders WHERE id = ?').run(r.folder_id);
-          })
-          .immediate();
-        if (has(from)) unlinkSync(from);
-        moved++;
-        if (r.folder_id) this.emitFolders();
-        this.emitDoc(r.id);
-      } catch (e) {
-        console.error(`moving artifact ${r.id} to its chat's project failed (retried at the next start)`, e);
-      }
-    }
-    return moved;
   }
 
   /* ── Library folders (flat) ──────────────────────────────────────────── */

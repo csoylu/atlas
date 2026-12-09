@@ -54,10 +54,15 @@ const within = (a: string, b: string): boolean => {
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
 };
 
-/** The workspace of `agentId` in `projectId`: the chats' base (#562: CHAT_AGENT is the only one that runs). */
+/**
+ * The workspace of `agentId` in `projectId`: the chats' base for CHAT_AGENT (the only one that runs, #562), else the
+ * workspace kept from a named agent there (its artifacts stay in the Library). Throws when there is none.
+ */
 export function workspaceOf(db: Db, dataDir: string, agentId: string, projectId: string): string {
-  if (agentId !== CHAT_AGENT) throw new ConflictError(`@${agentId} has no workspace: named agents are gone (Atlas v2)`);
-  return chatBase(db, dataDir, projectId);
+  if (agentId === CHAT_AGENT) return chatBase(db, dataDir, projectId);
+  const k = db.prepare('SELECT path FROM kept_workspaces WHERE project_id = ? AND agent_id = ?').get(projectId, agentId) as { path: string } | undefined;
+  if (!k) throw new ConflictError(`@${agentId} has no workspace in this project: named agents are gone (Atlas v2)`);
+  return k.path;
 }
 
 /**
@@ -98,8 +103,23 @@ export function filesDir(db: Db, dataDir: string, root: string): { agentId: stri
   return { agentId, dir: kept.path };
 }
 
-/** The workspaces kept from named agents (#562), one per project: what the Library re-reads for their artifacts. */
-export function workspacesOf(db: Db, _dataDir: string, agentId: string): { projectId: string; dir: string }[] {
+/**
+ * What the Library re-reads for artifacts: for CHAT_AGENT, the chats' base of every active project that has one ready
+ * (and the free chats'); else the workspaces kept from that named agent (#562), one per project.
+ */
+export function workspacesOf(db: Db, dataDir: string, agentId: string): { projectId: string; dir: string }[] {
+  if (agentId === CHAT_AGENT) {
+    const ids = (db.prepare("SELECT id FROM projects WHERE status = 'active' ORDER BY created_at, rowid").pluck().all() as string[]);
+    return ids.flatMap((projectId) => {
+      try {
+        const dir = chatBase(db, dataDir, projectId);
+        return existsSync(dir) ? [{ projectId, dir }] : [];
+      } catch (e) {
+        if (e instanceof ConflictError) return []; // a repo project not cloned yet: no artifact there
+        throw e;
+      }
+    });
+  }
   return (db.prepare('SELECT project_id, path FROM kept_workspaces WHERE agent_id = ? ORDER BY home DESC, kept_at').all(agentId) as { project_id: string; path: string }[]).map((k) => ({ projectId: k.project_id, dir: k.path }));
 }
 

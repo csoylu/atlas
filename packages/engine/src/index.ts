@@ -254,9 +254,6 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     console.error('redacting stored artifact versions failed (retried at the next start)', e);
   }
   secrets.onValues(redactStored);
-  // Artifacts made in another project's chat before #501 go to that project (its Library and its workspace).
-  const refiled = documents.refileChatArtifacts();
-  if (refiled) console.log(`moved ${refiled} artifact(s) made in another project's chat to that project`);
   const fileLog = new FileLog(db, new Snapshots(join(opts.dataDir, 'checkpoints')));
   const review = new MemoryReview(db, kanban, memories, models, settings, usage);
   if (opts.memoryReview === false) review.after = () => {};
