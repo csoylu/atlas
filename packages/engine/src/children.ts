@@ -307,6 +307,11 @@ export class Children {
   }
 
   /** Its own folder, if it is a chat without a named agent (#560). */
+  /** The folder a chat's runs work in (runSpace); a ConflictError while it is being made or failed. */
+  dir(card: { id: string; projectId: string }): string {
+    return runSpace(this.db, this.o.dataDir, CHAT_AGENT, card).dir;
+  }
+
   space(chatId: string): SpaceRow | undefined {
     return spaceRow(this.db, chatId);
   }

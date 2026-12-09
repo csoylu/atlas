@@ -5,13 +5,11 @@ import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { WebSocketServer } from 'ws';
 import type { ChatReads } from './chatReads.ts';
 import { z, ZodError } from 'zod';
-import { AddCardImages, CreateCard, SaveWsFile, CreateModel, CreateSecret, SaveCardSecret, SecretsPassword, UnlockSecrets, UpdateSecret, fileInfo, fileLine, isTimeZone, opensInTab, parseFileLine, PostMessage, RewindRequest, SlashCommand, TriggerPreview, UpdateModel, UpdateVoice } from '@atlas/shared';
-import type { Agents } from './agents.ts';
+import { CHAT_AGENT, SaveWsFile, CreateModel, CreateSecret, SecretsPassword, UnlockSecrets, UpdateSecret, fileInfo, fileLine, isTimeZone, opensInTab, parseFileLine, PostMessage, RewindRequest, SlashCommand, TriggerPreview, UpdateModel, UpdateVoice } from '@atlas/shared';
 import type { Models } from './models.ts';
 import type { Runner } from './runner.ts';
 import type { Rewinds } from './rewind.ts';
 import type { Slash } from './slash.ts';
-import type { Dispatcher } from './dispatcher.ts';
 import type { Settings } from './settings.ts';
 import { parseMemoryRef, type Memories } from './memory.ts';
 import type { MemoryCleanup } from './cleanup.ts';
@@ -25,7 +23,6 @@ import type { Children } from './children.ts';
 import type { Projects } from './projects.ts';
 import type { ReviewFlow } from './reviewFlow.ts';
 import type { Prs } from './prs.ts';
-import type { TriageFlow } from './triageFlow.ts';
 import { ClientEvent, NewChat, PaneSees, servedFile, textPage, withPaneHelper } from '@atlas/shared';
 import type { NotifierStatus, SandboxStatus } from '@atlas/shared';
 import { PanePresence, paneNote } from './pane.ts';
@@ -63,7 +60,6 @@ export const isTextType = (type: string) => (/^text\//.test(type) && !type.start
 
 import { Auth, SESSION_COOKIE } from './auth.ts';
 import { Uploads } from './uploads.ts';
-import { TaskImages } from './taskImages.ts';
 
 /** The desktop app's system notifications (#350): how they are shown and the last failure (Settings → Notifications). */
 export interface NotifierHost {
@@ -72,12 +68,10 @@ export interface NotifierHost {
 
 export function createApi(deps: {
   kanban: Kanban;
-  agents: Agents;
   models: Models;
   runner: Runner;
   rewinds: Rewinds;
   slash: Slash;
-  dispatcher: Dispatcher;
   settings: Settings;
   documents: Documents;
   files: WorkspaceFiles;
@@ -121,27 +115,40 @@ export function createApi(deps: {
   prs: Prs;
   /** The default Review workflow of each project (#263). */
   reviewFlow: ReviewFlow;
-  triageFlow: TriageFlow;
   /** Pictures of commented page areas (#304); null: none. */
   pageShot?: PageShot | null;
   /** The desktop app's notifier (#350); absent: the page shows notifications. */
   notifier?: NotifierHost;
 }): Server {
-  const { kanban, agents, models, runner, rewinds, slash, dispatcher, settings, documents, memories, cleanup, workflows, local, accounts, chatgpt, claude, plans, notifications, reads, usage, bus, auth, projects, reviewFlow, triageFlow } = deps;
+  const { kanban, models, runner, rewinds, slash, settings, documents, memories, cleanup, workflows, local, accounts, chatgpt, claude, plans, notifications, reads, usage, bus, auth, projects, reviewFlow, children } = deps;
   const app = express();
   const uploads = new Uploads(deps.dataDir);
-  const taskImages = new TaskImages(deps.dataDir, uploads);
   const panes = new PanePresence();
   try {
     uploads.prune();
   } catch (e) {
     console.error('pruning staged uploads failed', e);
   }
-  try {
-    taskImages.sweep(kanban.list({ includeArchived: true }).flatMap((c) => [...c.images, ...c.files].map((im) => im.path)));
-  } catch (e) {
-    console.error('sweeping task images failed', e);
-  }
+  /**
+   * Master wrote in a chat, or an undone rewind owes a turn (#562: what the dispatcher did for chats). A model marked
+   * failed is re-tested first (writing is also a retry). Chats with their own folder, sub-agent and workflow run chats
+   * wake through the tree's queue (its project's limit, the folder made first); others (a review chat) at once.
+   */
+  const wakeChat = async (id: string) => {
+    await retest(id);
+    if (children.isChild(id) || children.hasSpace(id) || children.isRunChat(id)) children.userWrote(id);
+    else runner.wake(id);
+  };
+  /** Re-test the chat's model if it is marked failed (clears the mark when it answers). False: it still fails. */
+  const retest = async (id: string): Promise<boolean> => {
+    const modelId = kanban.modelOf(kanban.get(id));
+    if (!modelId || !models.list().find((m) => m.id === modelId)?.lastError) return true;
+    const ok = (await models.test(modelId)).ok;
+    kanban.emit(id);
+    return ok;
+  };
+  /** Where a chat's files go (pasted files, comment pictures): its run folder (children.runSpace). */
+  const chatDir = (card: { id: string; projectId: string }) => children.dir(card);
   // Behind Caddy on the same machine: trust its X-Forwarded-Proto so session cookies get the Secure flag over HTTPS.
   app.set('trust proxy', 'loopback');
   app.disable('x-powered-by');
@@ -291,55 +298,12 @@ export function createApi(deps: {
     const q = req.query as Record<string, unknown>;
     return { project: typeof q.project === 'string' && q.project ? projects.get(q.project).id : undefined, archived: q.archived === '1' || q.archived === 'true' };
   };
-  app.get('/api/cards', (req, res) => {
-    const { project, archived } = projectQuery(req);
-    res.json(kanban.list({ project, archivedProjects: archived }));
-  });
-  // `uploads`: staged files (POST /api/uploads) attached to the new task, placed and listed in its row (#119, #348).
-  app.post('/api/cards', async (req, res) => {
-    refuseRunning(req.body);
-    const input = CreateCard.parse(req.body);
-    res.status(201).json(await taskImages.attach(input.uploads, ({ images, files }) => kanban.create(input, USER, null, images, files)));
-  });
-  /** Add staged files to a task (#119, #348): ATTACH_MAX in all, IMAGE_MAX_PER_TASK pictures (checked by attach). */
-  app.post('/api/cards/:id/images', async (req, res) => {
-    const { uploads: ids } = AddCardImages.parse(req.body);
-    const card = kanban.get(req.params.id);
-    if (card.board === 'direct') throw new InvalidError('a direct chat has no description: send the file as a message');
-    // Read the lists again inside the write: another add may have landed while the files were copied (setImages checks).
-    res.status(201).json(
-      await taskImages.attach(
-        ids,
-        ({ images, files }) => {
-          const now = kanban.get(card.id);
-          return kanban.setImages(card.id, [...now.images, ...images], USER, [...now.files, ...files]);
-        },
-        { images: card.images.length, all: card.images.length + card.files.length },
-      ),
-    );
-  });
-  /** Remove one of a task's pictures or files (?path=): the row first, then its file. */
-  app.delete('/api/cards/:id/images', (req, res) => {
-    const path = String(req.query.path ?? '');
-    const card = kanban.get(req.params.id);
-    const gone = [...card.images.filter((im) => im.path === path), ...card.files.filter((f) => f.path === path)];
-    if (!gone.length) throw new NotFoundError(`no file ${path} on this task`);
-    const updated = kanban.setImages(card.id, card.images.filter((im) => im.path !== path), USER, card.files.filter((f) => f.path !== path));
-    taskImages.drop(gone);
-    res.json(updated);
-  });
   app.get('/api/cards/:id', (req, res) => {
     res.json(kanban.get(req.params.id));
   });
+  /** Rename, pick its model or effort, archive (#562: a chat has no other status). */
   app.patch('/api/cards/:id', (req, res) => {
-    refuseRunning(req.body);
-    res.json(kanban.update(req.params.id, req.body, USER)); // the dispatcher reacts to the change
-  });
-  app.delete('/api/cards/:id', (req, res) => {
-    const { images, files } = kanban.get(req.params.id);
-    kanban.remove(req.params.id);
-    taskImages.drop([...images, ...files]);
-    res.status(204).end();
+    res.json(kanban.update(req.params.id, req.body, USER));
   });
   app.get('/api/cards/:id/messages', (req, res) => {
     res.json(kanban.messages(req.params.id));
@@ -347,14 +311,9 @@ export function createApi(deps: {
   app.post('/api/cards/:id/messages', async (req, res) => {
     const { text, uploads: ids, comments, quotes, pane: sent } = PostMessage.parse(req.body);
     const card = kanban.get(req.params.id);
-    projects.assertActive(card.projectId, 'its tasks and chats'); // archived (#213): read-only
-    if (ids.length && !card.assignee) throw new InvalidError('assign an agent before sending files: they go into its workspace');
-    if (comments.length && !card.assignee) throw new InvalidError('assign an agent before sending comments: their pictures go into its workspace');
-    // The agent's workspace in the chat's project (#214): pasted images and comment pictures go there.
-    // A chat without a named agent (#560): its own folder, once made (files wait for it; a plain message doesn't).
-    const own = deps.children.space(card.id);
-    if (own && own.state !== 'ready' && (ids.length || comments.length)) throw new ConflictError("this chat's workspace is not made yet: send files once it is");
-    const workdir = own ? (own.workspace ?? '') : card.assignee ? projects.workspace(card.assignee, card.projectId) : '';
+    projects.assertActive(card.projectId, 'its chats'); // archived (#213): read-only
+    // Pasted images and comment pictures go into the chat's folder (#560), once made (a plain message doesn't wait).
+    const workdir = ids.length || comments.length ? chatDir(card) : '';
     // Comments on the pane's open tab (#304): one text block each (kind, path, version, anchor, quote) + a picture of an area.
     const commented = comments.length
       ? await commentBlocks(comments, {
@@ -396,8 +355,8 @@ export function createApi(deps: {
       ], null, pane),
     );
     rewinds.record(req.params.id, message.seq, snapshot);
-    dispatcher.onUserMessage(req.params.id); // unblocks, resumes review, or gets a chat reply
-    runner.nameChat(req.params.id); // direct chats: the user's 3rd message has the model title the chat
+    await wakeChat(req.params.id);
+    runner.nameChat(req.params.id); // the user's 3rd message has the model title the chat
     res.status(201).json(message);
   });
   /** What the chat's pane shows now (#305), reported by its UI: a voice message (no composer) sends that. */
@@ -419,21 +378,19 @@ export function createApi(deps: {
     kanban.get(req.params.id);
     await stage(req, res);
   });
-  // No task yet (the New task dialog, #119): staged the same way, attached by POST /api/cards with `uploads`.
   app.post('/api/uploads', stage);
   /**
-   * A file of this conversation that isn't a picture (#348), for a click on its chip in a task: one of the task's files
-   * (absolute path) or a file a message names (its `[file attached: …]` line, a path in the assignee's workspace).
+   * A file of this conversation that isn't a picture (#348), for a click on its chip: a file a message names (its
+   * `[file attached: …]` line, a path in the chat's folder).
    * ?download=1, or a file a browser can't show: downloaded.
    */
   app.get('/api/cards/:id/file', (req, res, next) => {
     const path = String(req.query.path ?? '');
     const card = kanban.get(req.params.id);
-    let abs: string | null = card.files.some((f) => f.path === path) ? path : null;
-    if (!abs && card.assignee && !isAbsolute(path)) {
+    let abs: string | null = null;
+    if (!isAbsolute(path)) {
       const named = kanban.messages(card.id).some((m) => m.author === USER && m.content.some((b) => b.type === 'text' && parseFileLine(b.text)?.path === path));
-      const root = projects.workspace(card.assignee, card.projectId);
-      if (named) abs = inside(root, path);
+      if (named) abs = inside(chatDir(card), path);
     }
     if (!abs) throw new NotFoundError(`no file ${path} in this conversation`);
     sendAttachment(res, next, abs, req.query.download === '1');
@@ -482,9 +439,7 @@ export function createApi(deps: {
   /** A picture of this conversation (a thumbnail in the chat): only a path one of its messages references. */
   app.get('/api/cards/:id/image', (req, res, next) => {
     const path = String(req.query.path ?? '');
-    const known =
-      kanban.get(req.params.id).images.some((im) => im.path === path) ||
-      kanban
+    const known = kanban
       .messages(req.params.id)
       .some((m) => m.content.some((b) => (b.type === 'image' && b.path === path) || (b.type === 'tool_result' && b.images?.some((i) => i.path === path))));
     if (!known) throw new NotFoundError(`no image ${path} in this conversation`);
@@ -495,7 +450,7 @@ export function createApi(deps: {
       else if (err) next(err);
     });
   });
-  /** The workflows acting on a task now, with their current step (#258). */
+  /** The workflows acting on a chat now, with their current step (#258). */
   app.get('/api/cards/:id/workflows', (req, res) => {
     res.json(workflows.onTask(kanban.resolve(req.params.id)));
   });
@@ -510,19 +465,8 @@ export function createApi(deps: {
   /** What the chat shows between messages (#66): unfinished runs, rewinds in effect, where the context summary ends. */
   app.get('/api/cards/:id/timeline', (req, res) => {
     const id = req.params.id;
-    const timeline: Timeline = { runs: runner.endedRuns(id), rewinds: rewinds.events(id), summary: runner.summaryOf(id), clears: slash.events(id), exchanges: kanban.exchanges(id) };
+    const timeline: Timeline = { runs: runner.endedRuns(id), rewinds: rewinds.events(id), summary: runner.summaryOf(id), clears: slash.events(id) };
     res.json(timeline);
-  });
-  /**
-   * « Validate by hand » (#263): Master validates and merges the task's PR at the head shown (`sha`), with the gate of
-   * `scripts/pr/validate.mjs --as master --merge`. Only Master: no agent tool calls this route (pinned by a test).
-   */
-  app.post('/api/cards/:id/validate', async (req, res) => {
-    const sha = typeof req.body?.sha === 'string' ? req.body.sha : '';
-    if (!/^[0-9a-f]{7,40}$/i.test(sha)) throw new InvalidError('sha: the head commit of the PR you checked');
-    const id = kanban.resolve(req.params.id);
-    projects.assertActive(kanban.get(id).projectId, 'its tasks');
-    res.json({ result: await reviewFlow.validateByHand(id, sha), card: kanban.get(id) });
   });
   /**
    * Accept on a sub-agent chat's result card (#544, Master only: no agent tool reaches it): merge its PR `number` at
@@ -539,21 +483,27 @@ export function createApi(deps: {
   });
   /**
    * « Send back… » on a PR waiting for Master's Accept (#549, Master only: no agent tool reaches it): its merge step ends
-   * « refused » with `text`, which the workflow's « Back to the builder » sends to the task or the chat.
+   * « refused » with `text`, which the workflow's « Back to the builder » sends to the chat.
    */
   app.post('/api/cards/:id/send-back', (req, res) => {
     const number = req.body?.number;
     if (!Number.isInteger(number) || number < 1) throw new InvalidError('number: the pull request to send back');
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
     const id = kanban.resolve(req.params.id);
-    projects.assertActive(kanban.get(id).projectId, 'its tasks');
+    projects.assertActive(kanban.get(id).projectId, 'its chats');
     deps.workflows.sendBack(id, number as number, text);
     res.json(kanban.get(id));
   });
+  /** Retry on the chat's « Run failed » row: re-test its model if it failed, then it answers again if it owes a reply. */
   app.post('/api/cards/:id/retry', async (req, res) => {
-    projects.assertActive(kanban.get(req.params.id).projectId, 'its tasks');
-    await dispatcher.retry(req.params.id);
-    res.json(kanban.get(req.params.id));
+    const id = kanban.resolve(req.params.id);
+    projects.assertActive(kanban.get(id).projectId, 'its chats');
+    if (await retest(id)) {
+      kanban.event(id, 'retry', { by: USER });
+      if (runner.owesReply(id)) await wakeChat(id);
+      else kanban.emit(id);
+    }
+    res.json(kanban.get(id));
   });
   /** Stop (and Esc during a run, #374): the run ends, what it wrote stays, files stay as they are; a running command is killed. */
   app.get('/api/cards/:id/children', (req, res) => {
@@ -584,11 +534,11 @@ export function createApi(deps: {
   app.post('/api/rewinds/:id/undo', async (req, res) => {
     const r = await rewinds.undo(req.params.id);
     // The undone rewind (made during a run) had cut the agent off mid-turn: it picks up where it stopped, as if the user had written.
-    if (r.resume) dispatcher.onUserMessage(r.cardId);
+    if (r.resume) await wakeChat(r.cardId);
     res.json(r);
   });
 
-  /** Direct chats (Kanban.newChat), latest first; the card id is used with the card message/stop/retry/delete routes. */
+  /** Chats, latest first; the card id is used with the card message/stop/retry routes. */
   app.get('/api/chats', (req, res) => {
     const { project, archived } = projectQuery(req);
     res.json(kanban.directs({ project, archivedProjects: archived }));
@@ -599,7 +549,7 @@ export function createApi(deps: {
    */
   app.post('/api/chats', (req, res) => {
     const body = NewChat.parse(req.body ?? {});
-    res.status(201).json(kanban.newAgentlessChat(body.project));
+    res.status(201).json(kanban.newChat(body.project));
   });
   /** « Mark as read » (#338): read up to the chat's last message, in every window. */
   app.post('/api/chats/:id/read', (req, res) => {
@@ -611,36 +561,10 @@ export function createApi(deps: {
     reads.readAll();
     res.json({ ok: true });
   });
-  app.post('/api/agents/:id/chats', (req, res) => {
-    if (!agents.list().some((a) => a.id === req.params.id)) throw new NotFoundError(`agent ${req.params.id} not found`);
-    res.status(201).json(kanban.newChat(req.params.id));
-  });
-  /** The agent's main chat (v3) in a project (`?project=`, #214; default project without), created on first use. */
-  app.post('/api/agents/:id/main-chat', (req, res) => {
-    res.json(kanban.mainChat(req.params.id, typeof req.query.project === 'string' ? req.query.project : undefined));
-  });
-  /** A fresh main chat; the previous one stays in History (the composer's /clear clears the context instead, #99). */
-  app.post('/api/agents/:id/main-chat/new', (req, res) => {
-    res.status(201).json(kanban.newMainChat(req.params.id, typeof req.query.project === 'string' ? req.query.project : undefined));
-  });
-  app.get('/api/agents', (_req, res) => {
-    res.json(agents.list());
-  });
-  app.post('/api/agents', (req, res) => {
-    res.status(201).json(agents.create(req.body));
-  });
-  app.patch('/api/agents/:id', (req, res) => {
-    res.json(agents.update(req.params.id, req.body));
-    dispatcher.tick(); // a new model or slot count may unblock cards
-  });
-  app.delete('/api/agents/:id', (req, res) => {
-    agents.remove(req.params.id);
-    res.status(204).end();
-  });
   // ── Memory v2 (design §8): Settings → Memory, the daily digest ────────
   app.get('/api/memories', (req, res) => {
     const q = req.query as Record<string, string | undefined>;
-    res.json(memories.list({ scope: q.scope, project: q.project || undefined, kind: q.kind as never, status: q.status as never, q: q.q || undefined }));
+    res.json(memories.list({ scope: q.scope as never, project: q.project || undefined, kind: q.kind as never, status: q.status as never, q: q.q || undefined }));
   });
   app.post('/api/memories', (req, res) => {
     res.status(201).json(memories.add(req.body, USER));
@@ -661,7 +585,7 @@ export function createApi(deps: {
   });
   /**
    * Edit, pin, archive ({status: 'archived'}), restore ({status: 'active'}) or move (#215): {scope: 'global'} makes it
-   * one of the user's own (every project), {scope: 'shared' | 'agent:<id>', projectId} puts it in a project.
+   * one of the user's own (every project), {scope: 'shared', projectId} puts it in a project.
    */
   app.patch('/api/memories/:id', (req, res) => {
     res.json(memories.update(parseMemoryRef(req.params.id), req.body, USER));
@@ -683,12 +607,11 @@ export function createApi(deps: {
   app.post('/api/memory-proposals/:id/reject', (req, res) => {
     res.json(cleanup.reject(proposalId(req.params.id)));
   });
-  /** An agent's always-on memory in a project (?project=, default the default project) against the budget (#215). */
-  app.get('/api/agents/:id/memory-budget', (req, res) => {
-    agents.get(req.params.id);
+  /** A project's always-on memory (?project=, default the default project) against the budget (#215). */
+  app.get('/api/memory-budget', (req, res) => {
     const projectId = typeof req.query.project === 'string' && req.query.project ? projects.get(req.query.project).id : projects.defaultId();
     const body: MemoryBudget = {
-      used: memories.used({ agentId: req.params.id, projectId }),
+      used: memories.used({ projectId }),
       limit: MEMORY_BUDGET,
       global: memories.usedGlobal(),
       globalLimit: MEMORY_BUDGET_GLOBAL,
@@ -711,7 +634,6 @@ export function createApi(deps: {
   });
   app.post('/api/models/:id/test', async (req, res) => {
     const result = await models.test(req.params.id);
-    dispatcher.tick(); // a model that answers again unblocks its cards
     res.json(result);
   });
   // ── Documents and side panels (design §16) ───────────────────────────
@@ -771,17 +693,7 @@ export function createApi(deps: {
     const b = req.body as { docId?: unknown; section?: unknown; after?: unknown };
     res.json(documents.open(req.params.id, String(b.docId ?? ''), USER, typeof b.section === 'string' ? b.section : null, b.after === true));
   });
-  // Tasks and the Library as tabs of the chat's pane (#505). `after`: right after the active tab (a link inside a tab).
-  app.post('/api/chats/:id/panel/task/open', (req, res) => {
-    const b = req.body as { cardId?: unknown; after?: unknown };
-    res.json(documents.openTask(req.params.id, String(b.cardId ?? ''), USER, b.after === true));
-  });
-  app.post('/api/chats/:id/panel/task/close', (req, res) => {
-    res.json(documents.closeTask(req.params.id, String((req.body as { cardId?: unknown }).cardId ?? '')));
-  });
-  app.post('/api/chats/:id/panel/task/focus', (req, res) => {
-    res.json(documents.focusTask(req.params.id, String((req.body as { cardId?: unknown }).cardId ?? '')));
-  });
+  // The Library as a tab of the chat's pane (#505).
   app.post('/api/chats/:id/panel/library/open', (req, res) => {
     res.json(documents.openLibrary(req.params.id, USER));
   });
@@ -881,9 +793,7 @@ export function createApi(deps: {
   // never runs with the app's origin, even if opened directly in a tab. `:agent` is the agent's id for its home
   // workspace (links made before projects), `<agent>@<project>` for its workspace in another project (#214).
   app.get('/api/files/:agent/{*path}', (req, res, next) => {
-    const where = projects.filesDir(req.params.agent);
-    const agent = agents.get(where.agentId);
-    const root = where.dir;
+    const root = projects.filesDir(req.params.agent).dir;
     const rel = ((req.params as { path?: string[] }).path ?? []).join('/');
     let file = inside(root, rel || '.');
     let size: number;
@@ -891,7 +801,7 @@ export function createApi(deps: {
       if (statSync(file).isDirectory()) file = inside(root, (rel ? rel + '/' : '') + 'index.html');
       size = statSync(file).size;
     } catch {
-      return void res.status(404).json({ error: `no file ${rel} in ${agent.id}'s workspace` });
+      return void res.status(404).json({ error: `no file ${rel} in workspace ${req.params.agent}` });
     }
     res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-modals');
     // Secret values never leave in a served file (#226): a text file (anything but images, audio, video and fonts; svg
@@ -952,21 +862,18 @@ export function createApi(deps: {
   });
   app.post('/api/secrets/unlock', async (req, res) => {
     res.json(await deps.secrets.unlock(UnlockSecrets.parse(req.body).password, 'ui'));
-    dispatcher.tick();
   });
   app.post('/api/secrets/lock', (_req, res) => {
     res.json(deps.secrets.lockNow());
   });
   app.post('/api/secrets/password', async (req, res) => {
     res.json(await deps.secrets.setPassword(SecretsPassword.parse(req.body)));
-    dispatcher.tick();
   });
   app.post('/api/secrets', (req, res) => {
     res.status(201).json(deps.secrets.create(CreateSecret.parse(req.body), { by: 'user' }));
   });
   app.patch('/api/secrets/:name', (req, res) => {
     res.json(deps.secrets.update(req.params.name, UpdateSecret.parse(req.body), { by: 'user' }));
-    dispatcher.tick(); // a grant may let a task waiting on this secret go back to work (#207)
   });
   // A new value: an agent secret's rotation, or a model key (created here when new, like before #206).
   app.put('/api/secrets/:name', (req, res) => {
@@ -977,14 +884,6 @@ export function createApi(deps: {
     deps.env[name] = value;
     if (name.startsWith('ATLAS_CLAUDE_')) claude.notify();
     res.status(204).end();
-    dispatcher.tick();
-  });
-  // The box in the chat (#297): the value of the secret a blocked task waits for. 204: the value never comes back.
-  app.post('/api/cards/:id/secret', (req, res) => {
-    const { value } = SaveCardSecret.parse(req.body ?? {});
-    deps.secrets.fillFor(req.params.id, value);
-    res.status(204).end();
-    dispatcher.tick();
   });
   app.delete('/api/secrets/:name', (req, res) => {
     if (!deps.secrets.store) throw new ConflictError('this engine reads keys from its environment');
@@ -1001,8 +900,6 @@ export function createApi(deps: {
     const next = settings.update(req.body);
     bus.emit({ type: 'settings.updated', settings: next });
     res.json(next);
-    projects.resume(); // a new lead joins the project: its workspace there, if it needs a clone
-    dispatcher.tick();
   });
 
   // ── Token usage (usage.ts) ────────────────────────────────────────────
@@ -1113,11 +1010,9 @@ export function createApi(deps: {
   });
   app.post('/api/accounts', (req, res) => {
     res.status(201).json(accounts.create(req.body));
-    dispatcher.tick();
   });
   app.patch('/api/accounts/:id', (req, res) => {
     res.json(accounts.update(req.params.id, req.body));
-    dispatcher.tick();
   });
   app.put('/api/accounts/order', (req, res) => {
     res.json(accounts.reorder((req.body as { ids?: string[] }).ids ?? []));
@@ -1232,45 +1127,36 @@ export function createApi(deps: {
   app.post('/api/projects', (req, res) => {
     res.status(201).json(projects.create(req.body));
   });
-  /** Name, lead, members, colour; a repo only while it has none. */
+  /** Name, colour, instructions, default model; a repo only while it has none. */
   app.patch('/api/projects/:id', (req, res) => {
     res.json(projects.update(req.params.id, req.body));
   });
-  /** A workspace's own internet setting (#298 §2.4): {network, allowedHosts}, each null = the project's. */
-  app.patch('/api/projects/:id/members/:agent', (req, res) => {
-    res.json(projects.updateMember(req.params.id, req.params.agent, req.body));
-  });
-  /** Hosts the allow-list refused in this project, per workspace, newest first (#298 §2.1). */
+  /** Hosts the allow-list refused in this project, newest first (#298 §2.1). */
   app.get('/api/projects/:id/refusals', (req, res) => {
     const p = projects.get(req.params.id);
     res.json(deps.network.refusals(p.id));
   });
-  /** Background commands still running on an older internet level, per workspace (#308, « Change pending »). */
+  /** Background commands still running on an older internet level (#308, « Change pending »). */
   app.get('/api/projects/:id/pending', (req, res) => {
     const p = projects.get(req.params.id);
     res.json(deps.network.pending(p.id));
   });
-  /** « Clear browser data » (#298 §2.5): the workspace's browser profile (cookies, logins, storage, cache). */
-  app.post('/api/projects/:id/members/:agent/browser-data/clear', async (req, res) => {
+  /** « Clear browser data » (#298 §2.5): the project's browser profile (cookies, logins, storage, cache). */
+  app.post('/api/projects/:id/browser-data/clear', async (req, res) => {
     const p = projects.get(req.params.id);
-    if (!p.members.some((m) => m.agentId === req.params.agent)) throw new NotFoundError(`@${req.params.agent} is not a member of project ${p.name}`);
-    await deps.browser.clearData(p.id, req.params.agent);
+    await deps.browser.clearData(p.id, CHAT_AGENT);
     res.status(204).end();
   });
-  /** Archive (nothing deleted): its workflows go off, its runs stop, its tasks and chats become read-only. */
+  /** Archive (nothing deleted): its workflows go off, its runs stop, its chats become read-only. */
   app.post('/api/projects/:id/archive', (req, res) => {
     const p = projects.get(req.params.id);
     const on = workflows.list({ project: p.id, archived: true }).filter((w) => w.projectId === p.id && w.enabled);
     const archived = projects.archive(p.id); // turns its workflows off in the same transaction
     for (const w of on) bus.emit({ type: 'workflow.updated', workflow: workflows.get(w.id) });
-    for (const c of [...kanban.list({ project: p.id, includeArchived: true }), ...kanban.directs({ project: p.id })]) runner.stop(c.id, `project ${p.name} archived`);
+    for (const c of kanban.directs({ project: p.id })) runner.stop(c.id, `project ${p.name} archived`);
     res.json(archived);
   });
-  /** « Try again » on a member's failed clone (#214). */
-  app.post('/api/projects/:id/members/:agent/retry', (req, res) => {
-    res.json(projects.retry(req.params.id, req.params.agent));
-  });
-  /** Delete a removed member's kept workspace from disk: only on Master's explicit action (#214). */
+  /** Delete a workspace kept from a named agent (#562) from disk: only on Master's explicit action (#214). */
   app.delete('/api/projects/:id/kept/:agent', (req, res) => {
     res.json(projects.deleteKept(req.params.id, req.params.agent));
   });
@@ -1309,7 +1195,6 @@ export function createApi(deps: {
   });
   app.post('/api/projects/:id/restore', (req, res) => {
     res.json(projects.restore(req.params.id));
-    dispatcher.tick();
   });
 
   // ── Workflows (#170, design §9) ─────────────────────────────────────────
@@ -1347,17 +1232,13 @@ export function createApi(deps: {
   app.post('/api/workflows/:id/reject', (req, res) => {
     res.json(workflows.reject(req.params.id));
   });
-  /** « Reset to default » of a project's Review (#263) or Triage (#423) workflow: its steps, links and layout come back. */
+  /** « Reset to default » of a project's Review workflow (#263): its steps, links and layout come back. */
   app.post('/api/workflows/:id/reset', (req, res) => {
     res.json(workflows.resetReview(req.params.id));
   });
   /** « Turn it on » (#263): the project's Review workflow on again, or made again from the default if deleted. */
   app.post('/api/projects/:id/review-workflow', (req, res) => {
     res.json(reviewFlow.turnOn(projects.get(req.params.id).id));
-  });
-  /** « Turn it on » (#423): the project's Triage workflow on again, or made again from the default if deleted. */
-  app.post('/api/projects/:id/triage-workflow', (req, res) => {
-    res.json(triageFlow.turnOn(projects.get(req.params.id).id));
   });
   app.patch('/api/workflows/:id', (req, res) => {
     res.json(workflows.update(req.params.id, req.body));
@@ -1484,10 +1365,4 @@ function parseJson(text: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-/** « running » means a run holds the card: only the dispatcher sets it, when a run starts (design §7). By hand it would strand the card. */
-function refuseRunning(body: unknown): void {
-  if ((body as { status?: unknown } | null)?.status === 'running')
-    throw new InvalidError('a task cannot be set to Running by hand: Running is set by the dispatcher when a run starts (move it to Ready instead)');
 }

@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { openDb, type Db } from './store/db.ts';
 import { Bus } from './events.ts';
 import { Kanban } from './kanban.ts';
-import { Agents } from './agents.ts';
 import { Models, realProviders, type ProviderFactory } from './models.ts';
 import { Runner, SHUTDOWN_LIMIT_MS, stuckText, type RunnerOptions } from './runner.ts';
 import { SideEffects } from './sideEffects.ts';
@@ -11,7 +10,6 @@ import { Rewinds } from './rewind.ts';
 import { Slash } from './slash.ts';
 import { FileLog } from './fileLog.ts';
 import { Snapshots } from './snapshots.ts';
-import { Dispatcher } from './dispatcher.ts';
 import { Settings } from './settings.ts';
 import { ChatReads } from './chatReads.ts';
 import { Documents } from './documents.ts';
@@ -41,12 +39,10 @@ import { ShellEnv, type ShellPathOptions } from './shellEnv.ts';
 import type { CheckoutOptions } from './workflowCommand.ts';
 import { Prs, ghReader, type GhRead } from './prs.ts';
 import { Projects, ghClone, ghRunner, type CloneRun, type GhRun } from './projects.ts';
-import { Stalls } from './stalls.ts';
 import { Sandbox, type SandboxOptions } from './sandbox.ts';
 import { Network, type NetworkOptions } from './network.ts';
 import { Favicons, type FaviconOptions } from './favicons.ts';
-import { ReviewFlow, openReviewRun } from './reviewFlow.ts';
-import { TriageFlow } from './triageFlow.ts';
+import { ReviewFlow } from './reviewFlow.ts';
 import { Browser, type BrowserHost } from './browser.ts';
 import { Children } from './children.ts';
 
@@ -74,9 +70,7 @@ export interface EngineOptions {
   maxRunningChildren?: number;
   /** Background memory review after runs (v3); default on. Tests with a scripted provider turn it off. */
   memoryReview?: boolean;
-  /** The stall checker's clock (#237 tests). */
-  stallsNow?: () => number;
-  /** Start the dispatcher (default true). Runner-only tests turn it off. */
+  /** Start the clocks: workflows, the Review watch, PR polling (default true). Runner-only tests turn it off. */
   dispatch?: boolean;
   /**
    * Desktop: keys kept in the OS keychain, editable from Settings. Server (main.ts): secrets.enc, locked until its
@@ -104,11 +98,11 @@ export interface EngineOptions {
    * (a fake login shell).
    */
   shellPath?: 'login' | 'engine' | ShellPathOptions;
-  /** Pull requests of tasks In review (#189): how they are read (default: gh api) and how often (false: never by itself). */
+  /** Linked pull requests (#189): how they are read (default: gh api) and how often (false: never by itself). */
   prs?: { read?: GhRead; intervalMs?: number | false; validate?: RunnerOptions['prTool'] };
   /**
-   * Projects (#213): how the repo check runs gh (default: gh with the engine's login-shell env); how a member's
-   * workspace is cloned (#214, default: gh repo clone, same env).
+   * Projects (#213): how the repo check runs gh (default: gh with the engine's login-shell env); how a project's
+   * checkout is cloned (#214, default: gh repo clone, same env).
    */
   projects?: { gh?: GhRun; clone?: CloneRun };
   /** « Run a command » steps (#273) in tests: the first clone of a repo (default gh repo clone), and a shorter minute for limits. */
@@ -146,11 +140,9 @@ export interface Engine {
   db: Db;
   bus: Bus;
   kanban: Kanban;
-  agents: Agents;
   runner: Runner;
   rewinds: Rewinds;
   slash: Slash;
-  dispatcher: Dispatcher;
   settings: Settings;
   documents: Documents;
   memories: Memories;
@@ -171,9 +163,7 @@ export interface Engine {
   voiceChat: VoiceChat | null;
   updater: Updater;
   prs: Prs;
-  stalls: Stalls;
   reviewFlow: ReviewFlow;
-  triageFlow: TriageFlow;
   secrets: Secrets;
   projects: Projects;
   children: Children;
@@ -192,7 +182,6 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const db = openDb(opts.dbFile);
   const bus = new Bus();
   const kanban = new Kanban(db, bus);
-  const agents = new Agents(db);
   // The environment the engine started with, kept apart: process.env is scrubbed below (#322).
   const startEnv = { ...(opts.env ?? process.env) };
   const env = envWithSecrets(startEnv, opts.secrets);
@@ -233,22 +222,18 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   });
   const cleanup = new MemoryCleanup(db, bus, memories);
   const settings = new Settings(db);
-  const secrets = new Secrets(db, bus, opts.secrets, env, startEnv, kanban);
+  const secrets = new Secrets(db, bus, opts.secrets, env, startEnv);
   // Every process the engine starts inherits process.env, readable by other processes of the user while it runs
   // (#322): no model key, plan token or engine password in it. The engine reads them from `env` and `startEnv`.
   if (!opts.env) secrets.scrubEngineEnv(process.env);
   secrets.sync();
   models.setLockedNames(() => secrets.lockedNames());
-  secrets.resume(); // a value added just before a crash: its waiting task goes back to work (#207)
   const shellEnv = new ShellEnv(typeof opts.shellPath === 'object' ? opts.shellPath : { mode: opts.shellPath ?? 'engine' });
-  const projects = new Projects(db, bus, opts.projects?.gh ?? ghRunner(() => shellEnv.engineEnv()), kanban, {
+  const projects = new Projects(db, bus, opts.projects?.gh ?? ghRunner(() => shellEnv.engineEnv()), {
     dataDir: opts.dataDir,
     clone: opts.projects?.clone ?? ghClone(),
     env: () => shellEnv.engineEnv(),
   });
-  // #245: clones made inside an agent's own workdir move out of it, before any run, rewind or clone touches them.
-  const relocated = projects.relocateClones();
-  if (relocated) console.log(`moved ${relocated} project workspace(s) to data/projects/`);
   const voice = opts.voice ? new Voice(db, bus, opts.voice) : null;
   let url = '';
   const voiceChat = opts.voice ? new VoiceChat(db, bus, kanban, () => url) : null;
@@ -276,8 +261,8 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const review = new MemoryReview(db, kanban, memories, models, settings, usage);
   if (opts.memoryReview === false) review.after = () => {};
   const effects = new SideEffects(db, kanban, memories, workflows);
-  const runner = new Runner(db, bus, kanban, agents, models, memories, workflows, { fileLog, effects, sandbox, dataDir: opts.dataDir, leaseMs: opts.leaseMs, letGoMs: opts.letGoMs, maxTurns: opts.maxTurns, usage, user: () => settings.user(), documents, cleanup, review, isVoiceChat: voiceChat ? (id) => voiceChat.isVoiceChat(id) : undefined, engine: () => ({ url, cookie: () => (auth.enabled ? auth.issue().token : null), answer: (method, path) => screenshotAnswer(kanban, method, path) }), shellEnv, secrets, prTool: opts.prs?.validate, browser, reads });
-  // Agent steps in the task thread (#273): the agent starts on the run's task, the prompt posted as its kick (#221).
+  const runner = new Runner(db, bus, kanban, models, memories, workflows, { fileLog, effects, sandbox, dataDir: opts.dataDir, leaseMs: opts.leaseMs, letGoMs: opts.letGoMs, maxTurns: opts.maxTurns, usage, user: () => settings.user(), documents, cleanup, review, isVoiceChat: voiceChat ? (id) => voiceChat.isVoiceChat(id) : undefined, engine: () => ({ url, cookie: () => (auth.enabled ? auth.issue().token : null), answer: (method, path) => screenshotAnswer(method, path) }), shellEnv, secrets, prTool: opts.prs?.validate, browser, reads });
+  // Chat steps (#273, #561): the step's chat starts with its prompt posted as its kick (#221).
   // #549: a review chat's step runs as a chat run; « Back to the builder » and the merge note wake the builder chat (pump).
   workflows.threads = {
     wake: (cardId, prompt) => runner.wake(cardId, { kick: prompt, kickAlways: true }),
@@ -286,7 +271,6 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     space: (chatId) => children.prepareSpace(chatId),
   };
   const rewinds = new Rewinds(db, bus, kanban, runner, opts.dataDir, fileLog, effects);
-  const dispatcher = new Dispatcher(bus, kanban, agents, models, settings, runner);
   // The chat tree (#542): agent_run, message_parent, child results, the project limit and tree stops.
   const children = new Children(db, bus, kanban, runner, {
     dataDir: opts.dataDir,
@@ -295,8 +279,8 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     ...(opts.maxRunningChildren ? { maxRunning: opts.maxRunningChildren } : {}),
   });
   runner.tree = children;
-  dispatcher.tree = children;
-  kanban.onAgentlessChat = (id) => children.prepareSpace(id);
+  kanban.onNewChat = (id) => children.prepareSpace(id);
+  kanban.waitingReason = (c) => children.reason(c);
   kanban.onChatArchive = (id) => void children.stopTree(id, { why: 'stopped: its parent chat was archived', self: 'chat archived' });
   const slash = new Slash(db, bus, kanban, runner);
   const prs = new Prs(db, bus, kanban, runner, {
@@ -305,26 +289,11 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     gh: ghFor,
   });
   // The review is each project's Review workflow (#263): prs.ts reads GitHub, reviewFlow.ts seeds and watches it.
-  const reviewFlow = new ReviewFlow(db, bus, kanban, workflows, { gh: ghFor });
-  reviewFlow.poll = () => void prs.poll();
-  prs.reviewNow = (id) => workflows.reviewNow(id);
+  const reviewFlow = new ReviewFlow(db, bus, workflows);
   prs.acceptWait = (id, n) => !!workflows.acceptWait(id, n);
   notifications.acceptWaits = () => workflows.acceptWaits();
   notifications.workflowNeeds = () => workflows.needs();
   prs.accepted = (id, n, summary) => workflows.accepted(id, n, summary);
-  dispatcher.reviewReason = (c) => prs.reason(c);
-  dispatcher.recheck = (id) => reviewFlow.retry(id);
-  // Triage is each project's Triage workflow (#423): triageFlow.ts seeds it and shows « nothing triages it ».
-  const triageFlow = new TriageFlow(db, bus, kanban, workflows);
-  dispatcher.triageReason = (c) => triageFlow.reason(c);
-  dispatcher.retriage = (id) => triageFlow.retry(id);
-  // Stuck tasks (#237): looked at on the dispatcher's tick.
-  const stalls = new Stalls(db, bus, kanban, runner, opts.stallsNow);
-  stalls.startProblem = (c) => dispatcher.startProblem(c);
-  stalls.notStarting = (c) => dispatcher.notStarting(c);
-  stalls.reviewRun = (c) => !!openReviewRun(db, c.id);
-  stalls.deliver = (id) => dispatcher.onAgentMessage(id);
-  dispatcher.stalls = stalls;
   const updater = new Updater(db, bus, {
     version: opts.version ?? 'dev',
     dataDir: opts.dataDir,
@@ -355,12 +324,10 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     favicons: new Favicons(db, opts.favicons),
     pageShot,
     kanban,
-    agents,
     models,
     runner,
     rewinds,
     slash,
-    dispatcher,
     settings,
     documents,
     files,
@@ -389,7 +356,6 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     children,
     prs,
     reviewFlow,
-    triageFlow,
     sandbox,
     network,
     browser,
@@ -408,20 +374,15 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   runner.start();
   // What the chat tree owes after a restart (a child's prompt, a result note) starts, within the project's limit.
   children.start();
-  // A removed member's runs in that project stop (#214); clones a stopped engine left half done start again.
-  projects.onRelease = (ids, why) => {
-    for (const id of ids) runner.stop(id, why);
-  };
+  // The shared folder of each project without a repo, made again if it went missing.
   projects.resume();
   // Watch/autostart the local server; off by default for in-memory (test) engines so they never touch a real Ollama.
   if (opts.manageLocal ?? (opts.dispatch !== false && opts.dbFile !== ':memory:')) void local.startWatching();
   if (opts.dispatch !== false) {
-    dispatcher.start();
-    // Built-in workflows come with the trigger clock (tests without a dispatcher start from an empty list).
-    cleanup.ensureSchedule(workflows, agents);
+    // Built-in workflows come with the trigger clock (tests without it start from an empty list).
+    cleanup.ensureSchedule(workflows, settings.get().defaultModel);
     workflows.start();
     reviewFlow.start();
-    triageFlow.start();
     prs.start();
   }
   voice?.start();
@@ -439,11 +400,9 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     browser,
     bus,
     kanban,
-    agents,
     runner,
     rewinds,
     slash,
-    dispatcher,
     settings,
     documents,
     memories,
@@ -464,8 +423,6 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     updater,
     prs,
     reviewFlow,
-    triageFlow,
-    stalls,
     url,
     stop: async () => {
       // After Update, each step goes to update/quit.log: the helper names the one that hangs (#324).
@@ -485,12 +442,10 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
       step('stopping the engine: timers, workflows');
       prs.stop();
       reviewFlow.stop();
-      triageFlow.stop();
       updater.stop();
       workflows.stop();
       await bounded('waiting for the workflow commands', workflows.commandsIdle());
       voice?.stop();
-      dispatcher.stop();
       children.stop();
       step('waiting for the pull request checks');
       await bounded('waiting for the pull request checks', prs.idle());
