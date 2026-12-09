@@ -110,7 +110,8 @@ describe('secret_set and secret_delete', () => {
       text('done'),
     ]);
     l.engine.agents.create({ id: 'zurich', rolePrompt: '', modelId: 'sonnet' } as Parameters<typeof l.engine.agents.create>[0]);
-    expect((await l.call('POST', '/secrets', { name: 'USERS', value: 'user-value-123456789', grant: 'all' })).status).toBe(201);
+    expect((await l.call('POST', '/secrets', { name: 'USERS', value: 'user-value-123456789' })).status).toBe(201);
+    expect((await l.call('POST', '/projects/atlas/secrets/USERS')).status).toBe(200);
     l.engine.secrets.agentSet('zurich', 'atlas', null, 'ZURICHS', 'zurich-value-12345678');
     await run(l);
     const r = (i: number) => results(l.fake.calls[i]!)[0]!;
@@ -169,7 +170,8 @@ describe('needs secret X (task_block with secret)', () => {
       use('t3', 'task_block', { kind: 'capability', question: 'q', secret: 'HAVE_IT' }),
       text('ok'),
     ]);
-    expect((await l.call('POST', '/secrets', { name: 'HAVE_IT', value: 'have-it-value-1234567', grant: 'all' })).status).toBe(201);
+    expect((await l.call('POST', '/secrets', { name: 'HAVE_IT', value: 'have-it-value-1234567' })).status).toBe(201);
+    expect((await l.call('POST', '/projects/atlas/secrets/HAVE_IT')).status).toBe(200);
     const card = await run(l);
     expect(results(l.fake.calls[1]!)[0]).toMatch(/model key/);
     expect(results(l.fake.calls[2]!)[0]).toMatch(/kind capability/);

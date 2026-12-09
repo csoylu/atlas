@@ -288,7 +288,8 @@ describe('a chat without a named agent: secrets and memory (#560)', () => {
     const e = t.engine;
     await t.call('PATCH', '/settings', { defaultModel: 'sonnet' });
     // Granted to every agent (the old grant) and to Immobilier.
-    expect((await t.call('POST', '/secrets', { name: 'GH_TOKEN', value: GH, grant: 'all' })).status).toBe(201);
+    expect((await t.call('POST', '/secrets', { name: 'GH_TOKEN', value: GH })).status).toBe(201);
+    expect((await t.call('POST', '/projects/atlas/secrets/GH_TOKEN')).status).toBe(200);
     expect(e.secrets.envFor('chat', 'immobilier', {}, 'echo').GH_TOKEN).toBeUndefined();
     await t.call('POST', '/projects/immobilier/secrets/GH_TOKEN');
     expect(e.secrets.envFor('chat', 'immobilier', {}, 'echo').GH_TOKEN).toBe(GH);

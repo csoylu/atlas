@@ -205,7 +205,8 @@ describe('comments: what reaches the agent (#304)', () => {
     const CANARY = 'canary-304-ZXCVBN-97531';
     const fake = new FakeProvider([[{ type: 'text', text: 'ok' }]]);
     const { engine, put } = await setup({ fake, secrets: new MemoryStore() });
-    engine.secrets.create({ name: 'CANARY_KEY', value: CANARY, description: '', grant: 'all', project: null }, { by: 'user' });
+    engine.secrets.create({ name: 'CANARY_KEY', value: CANARY, description: '', project: null }, { by: 'user' });
+    engine.secrets.grantProject('CANARY_KEY', 'atlas', { by: 'user' });
     put('src/config.ts', `const a = 1;\nconst key = '${CANARY}';\nconst b = 2;\n`);
     put('.env', `CANARY_KEY=${CANARY}\n`);
     put('.git/config', '[core]\n');

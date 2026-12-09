@@ -61,7 +61,8 @@ describe('server secrets (secrets.enc)', () => {
     expect(made.status).toBe(200);
     expect(made.body).toMatchObject({ kind: 'file', exists: true, locked: false, source: 'ui' });
     expect(events.some((e) => e.type === 'secrets.status')).toBe(true);
-    expect((await l.raw('POST', '/secrets', { name: 'S_B', value: B, grant: 'all' })).status).toBe(201);
+    expect((await l.raw('POST', '/secrets', { name: 'S_B', value: B })).status).toBe(201);
+    expect((await l.raw('POST', '/projects/atlas/secrets/S_B')).status).toBe(200);
     expect((await l.raw('PUT', '/secrets/OPENROUTER_KEY', { value: MODEL_KEY })).status).toBe(204);
 
     const locked = await l.raw('POST', '/secrets/lock');
@@ -69,7 +70,7 @@ describe('server secrets (secrets.enc)', () => {
     // Locked: the list still has names and metadata, writes stop with the clear error.
     const list = (await l.raw('GET', '/secrets')).body as SecretList;
     expect(list.status.locked).toBe(true);
-    expect(list.secrets.find((s: SecretInfo) => s.name === 'S_B')).toMatchObject({ kind: 'agent', grant: 'all', hasValue: true });
+    expect(list.secrets.find((s: SecretInfo) => s.name === 'S_B')).toMatchObject({ kind: 'agent', projects: ['atlas'], hasValue: true });
     expect(list.secrets.find((s: SecretInfo) => s.name === 'OPENROUTER_KEY')).toMatchObject({ kind: 'model_key', hasValue: true });
     for (const [m, p, b] of [
       ['POST', '/secrets', { name: 'S_NEW', value: 'new-value-1234567' }],
@@ -113,7 +114,8 @@ describe('server secrets (secrets.enc)', () => {
       { env: { ENV_KEY } },
     );
     await l.raw('POST', '/secrets/password', { next: PW });
-    await l.raw('POST', '/secrets', { name: 'S_B', value: B, grant: 'all' });
+    await l.raw('POST', '/secrets', { name: 'S_B', value: B });
+    expect((await l.raw('POST', '/projects/atlas/secrets/S_B')).status).toBe(200);
     await l.raw('PUT', '/secrets/STORE_KEY', { value: MODEL_KEY });
     for (const [id, env] of [['in-store', 'STORE_KEY'], ['in-env', 'ENV_KEY']])
       expect((await l.raw('POST', '/models', { id, provider: 'anthropic', name: 'claude-x', credentialEnv: env })).status).toBe(201);
@@ -143,7 +145,8 @@ describe('server secrets (secrets.enc)', () => {
     const env = { ATLAS_SECRETS_PASSWORD: PW };
     const first = await server([], { dataDir, dbFile, env });
     expect(first.engine.secrets.status()).toMatchObject({ locked: false, source: 'env' });
-    expect((await first.raw('POST', '/secrets', { name: 'S_B', value: B, grant: 'all' })).status).toBe(201);
+    expect((await first.raw('POST', '/secrets', { name: 'S_B', value: B })).status).toBe(201);
+    expect((await first.raw('POST', '/projects/atlas/secrets/S_B')).status).toBe(200);
     // The engine dies with a work run in progress (its lease ran out).
     const card = first.engine.kanban.create({ title: 'needs S_B', status: 'running', assignee: 'atlas' }, 'user');
     first.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));

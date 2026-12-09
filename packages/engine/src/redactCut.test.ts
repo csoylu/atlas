@@ -36,7 +36,8 @@ const results = (req: ModelRequest) => req.messages.at(-1)!.content.flatMap((b) 
 
 async function setup(script: ConstructorParameters<typeof import('./providers/fake.ts').FakeProvider>[0]) {
   const l = await launch({ script, secrets: new MemoryStore(), dispatch: false, env: {} });
-  expect((await l.call('POST', '/secrets', { name: 'S_C', value: V, grant: 'all', description: '' })).status).toBe(201);
+  expect((await l.call('POST', '/secrets', { name: 'S_C', value: V, description: '' })).status).toBe(201);
+  expect((await l.call('POST', '/projects/atlas/secrets/S_C')).status).toBe(200);
   const events: ServerEvent[] = [];
   l.engine.bus.on((e) => events.push(e));
   const tails = () => events.flatMap((e) => (e.type === 'toolcall.updated' && e.call.tail !== undefined ? [e.call.tail] : []));

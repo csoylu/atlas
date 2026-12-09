@@ -229,7 +229,8 @@ describe('agent secrets', () => {
     const dbFile = join(dataDir, 'atlas.db');
     const store = new MemoryStore();
     const a = await launch({ dbFile, dataDir, secrets: store, dispatch: false, env: {} });
-    expect((await a.call('POST', '/secrets', { name: 'S_B', value: B, grant: 'all', description: 'kept' })).status).toBe(201);
+    expect((await a.call('POST', '/secrets', { name: 'S_B', value: B, description: 'kept' })).status).toBe(201);
+    expect((await a.call('POST', '/projects/atlas/secrets/S_B')).status).toBe(200);
     await a.engine.stop();
     store.set('LEGACY_KEY', 'legacy-key-1234567890'); // e.g. written by an older Atlas
     const b = await launch({ dbFile, dataDir, secrets: store, dispatch: false, env: {}, script: [shell('t1', 'printf "%s" "$S_B" | rev; echo " $LEGACY_KEY."'), text('done')] });

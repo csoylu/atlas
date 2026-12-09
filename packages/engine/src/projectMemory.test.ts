@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MEMORY_BUDGET, MEMORY_BUDGET_GLOBAL, type ContentBlock, type Memory, type SecretList } from '@atlas/shared';
-import { launch } from '../test/kit/index.ts';
+import { launch, testChat } from '../test/kit/index.ts';
 import type { ModelRequest } from './providers/types.ts';
 import type { SecretStore } from './secrets.ts';
 
@@ -31,18 +31,19 @@ async function twoProjects(script: ContentBlock[][]) {
   const store = new MemoryStore();
   const l = await launch({ script, secrets: store, dispatch: false, env: {}, memoryReview: false });
   const e = l.engine;
-  const datinel = e.projects.create({ name: 'Datinel', repo: null, lead: 'atlas', members: [] });
+  const datinel = e.projects.create({ name: 'Datinel', repo: null });
   const add = (m: Parameters<typeof e.memories.add>[0]) => e.memories.add(m, 'user');
   const a = {
     shared: add({ kind: 'rule', scope: 'shared', projectId: 'atlas', text: A_SHARED }),
-    own: add({ kind: 'rule', scope: 'agent:atlas', projectId: 'atlas', text: A_OWN }),
+    own: add({ kind: 'rule', scope: 'shared', projectId: 'atlas', text: A_OWN }),
     fact: add({ kind: 'fact', scope: 'shared', projectId: 'atlas', text: A_FACT }),
   };
   const g = add({ kind: 'preference', scope: 'global', text: GLOBAL_PREF });
   const call = l.call;
-  expect((await call('POST', '/secrets', { name: 'A_KEY', value: A_SECRET, grant: 'all', project: 'atlas' })).status).toBe(201);
-  expect((await call('POST', '/secrets', { name: 'B_KEY', value: B_SECRET, grant: 'all', project: 'Datinel' })).status).toBe(201);
-  expect((await call('POST', '/secrets', { name: 'G_KEY', value: G_SECRET, grant: 'all' })).status).toBe(201);
+  expect((await call('POST', '/secrets', { name: 'A_KEY', value: A_SECRET, project: 'atlas' })).status).toBe(201);
+  expect((await call('POST', '/secrets', { name: 'B_KEY', value: B_SECRET, project: 'Datinel' })).status).toBe(201);
+  expect((await call('POST', '/secrets', { name: 'G_KEY', value: G_SECRET })).status).toBe(201);
+  for (const [name, p] of [['A_KEY', 'atlas'], ['B_KEY', 'datinel'], ['G_KEY', 'atlas'], ['G_KEY', 'datinel']]) expect((await call('POST', `/projects/${p}/secrets/${name}`)).status).toBe(200);
   return { ...l, store, datinel, a, g };
 }
 
@@ -52,13 +53,13 @@ describe('memory and secrets per project (#215)', () => {
       use('t1', 'memory_search', { query: 'ClickHouse port' }),
       use('t2', 'memory_update', { id: 'm1', text: 'hijacked' }),
       use('t3', 'shell', { command: 'echo "A=[$A_KEY] B=[$B_KEY] G=[$G_KEY]"; env | grep -c _KEY=' }),
-      use('t4', 'memory_add', { kind: 'fact', scope: 'shared', text: 'Datinel ingests DVOL every hour' }),
+      use('t4', 'memory_add', { kind: 'fact', scope: 'project', text: 'Datinel ingests DVOL every hour' }),
       use('t5', 'secret_set', { name: 'NEW_KEY', value: 'new-secret-value-424242' }),
       text('done'),
     ]);
     const e = l.engine;
-    const card = e.kanban.create({ title: 'ClickHouse port check', body: 'which port does ClickHouse answer on', projectId: 'datinel', assignee: 'atlas' }, 'user');
-    e.kanban.appendMessage(card.id, 'user', 'user', text('go'));
+    const card = await testChat(e, { project: 'datinel', title: 'ClickHouse port check' });
+    e.kanban.appendMessage(card.id, 'user', 'user', text('which port does ClickHouse answer on? go'));
     e.runner.wake(card.id);
     await e.runner.settled(card.id);
 
@@ -75,7 +76,7 @@ describe('memory and secrets per project (#215)', () => {
     // The env holds B's and the global secret, never A's (the output is redacted: names, not values).
     expect(results(l.fake.calls[3]!)[0]).toBe('exit 0\nA=[] B=[[secret B_KEY]] G=[[secret G_KEY]]\n2\n');
     // Written from B: in B.
-    expect(results(l.fake.calls[4]!)[0]).toMatch(/^saved m\d+ \(fact, shared\)/);
+    expect(results(l.fake.calls[4]!)[0]).toMatch(/^saved m\d+/);
     const added = e.memories.list({ q: 'DVOL' })[0]!;
     expect(added).toMatchObject<Partial<Memory>>({ scope: 'shared', projectId: 'datinel' });
     const secrets = (await l.call<SecretList>('GET', '/secrets?project=datinel')).body.secrets.map((s) => s.name).sort();
@@ -84,20 +85,20 @@ describe('memory and secrets per project (#215)', () => {
     expect((await l.call<SecretList>('GET', '/secrets?project=global')).body.secrets.map((s) => s.name)).not.toContain('A_KEY');
 
     // A run in Atlas does not see B's new memory or secret.
-    expect(e.memories.search({ agentId: 'atlas', projectId: 'atlas' }, 'DVOL')).toEqual([]);
-    expect(e.secrets.granted('atlas', 'atlas').map((s) => s.name).sort()).toEqual(['A_KEY', 'G_KEY']);
-    const env = e.secrets.envFor('atlas', 'atlas', { B_KEY: 'from-the-engine-env' }, 'echo');
+    expect(e.memories.search({ projectId: 'atlas' }, 'DVOL')).toEqual([]);
+    expect(e.secrets.granted('atlas').map((s) => s.name).sort()).toEqual(['A_KEY', 'G_KEY']);
+    const env = e.secrets.envFor('atlas', { B_KEY: 'from-the-engine-env' }, 'echo');
     expect(env.B_KEY).toBeUndefined();
     expect(env.A_KEY).toBe(A_SECRET);
     // A's own budget is untouched by B's memories; global counts in both.
-    expect(e.memories.used({ agentId: 'atlas', projectId: 'atlas' })).toBe(A_SHARED.length + A_OWN.length + GLOBAL_PREF.length);
-    expect(e.memories.used({ agentId: 'atlas', projectId: 'datinel' })).toBe(GLOBAL_PREF.length);
+    expect(e.memories.used({ projectId: 'atlas' })).toBe(A_SHARED.length + A_OWN.length + GLOBAL_PREF.length);
+    expect(e.memories.used({ projectId: 'datinel' })).toBe(GLOBAL_PREF.length);
   });
 
   it('a change in project A reaches only runs of A as a [memory] note; recall in B never returns A facts', async () => {
     const l = await twoProjects([text('first'), text('second')]);
     const e = l.engine;
-    const card = e.kanban.create({ title: 'ClickHouse sandbox', projectId: 'datinel', assignee: 'atlas', board: 'direct' } as never, 'user');
+    const card = await testChat(e, { project: 'datinel', title: 'ClickHouse sandbox' });
     e.kanban.appendMessage(card.id, 'user', 'user', text('ClickHouse sandbox port?'));
     e.runner.wake(card.id);
     await e.runner.settled(card.id);
@@ -106,8 +107,8 @@ describe('memory and secrets per project (#215)', () => {
     e.runner.wake(card.id);
     await e.runner.settled(card.id);
     expect(JSON.stringify(l.fake.calls)).not.toContain('publish-atlas');
-    expect(e.memories.recall({ agentId: 'atlas', projectId: 'datinel' }, 'ClickHouse sandbox port').map((m) => m.id)).toEqual([]);
-    expect(e.memories.recall({ agentId: 'atlas', projectId: 'atlas' }, 'ClickHouse sandbox port').map((m) => m.id)).toEqual([l.a.fact.id]);
+    expect(e.memories.recall({ projectId: 'datinel' }, 'ClickHouse sandbox port').map((m) => m.id)).toEqual([]);
+    expect(e.memories.recall({ projectId: 'atlas' }, 'ClickHouse sandbox port').map((m) => m.id)).toEqual([l.a.fact.id]);
   });
 
   it('budget: global counts for every project and has its own cap; a project fills only its own members', async () => {
@@ -119,15 +120,15 @@ describe('memory and secrets per project (#215)', () => {
     const room = MEMORY_BUDGET_GLOBAL - m.usedGlobal();
     expect(() => m.add({ kind: 'rule', scope: 'global', text: r(room + 1, 'g') }, 'user')).toThrow(/global always-on memory .* would be \d+\/2000/);
     // Datinel has the rest of the per-run budget, Atlas has less (its own memories).
-    const inB = MEMORY_BUDGET - m.used({ agentId: 'atlas', projectId: 'datinel' });
+    const inB = MEMORY_BUDGET - m.used({ projectId: 'datinel' });
     m.add({ kind: 'rule', scope: 'shared', projectId: 'datinel', text: r(Math.min(inB, 500), 'b') }, 'user');
-    expect(m.used({ agentId: 'atlas', projectId: 'atlas' })).toBe(m.usedGlobal() + A_SHARED.length + A_OWN.length);
+    expect(m.used({ projectId: 'atlas' })).toBe(m.usedGlobal() + A_SHARED.length + A_OWN.length);
     // A global rule that would push a project over the per-run budget is refused, naming that project.
-    const fillA = MEMORY_BUDGET - m.used({ agentId: 'atlas', projectId: 'atlas' });
+    const fillA = MEMORY_BUDGET - m.used({ projectId: 'atlas' });
     for (let left = fillA; left > 0; left -= 500) m.add({ kind: 'rule', scope: 'shared', projectId: 'atlas', text: r(Math.min(500, left), String(left % 9)) }, 'user');
-    expect(m.used({ agentId: 'atlas', projectId: 'atlas' })).toBe(MEMORY_BUDGET);
+    expect(m.used({ projectId: 'atlas' })).toBe(MEMORY_BUDGET);
     const left = MEMORY_BUDGET_GLOBAL - m.usedGlobal();
-    if (left > 0) expect(() => m.add({ kind: 'rule', scope: 'global', text: r(left, 'z') }, 'user')).toThrow(/@atlas in Atlas would be/);
+    if (left > 0) expect(() => m.add({ kind: 'rule', scope: 'global', text: r(left, 'z') }, 'user')).toThrow(/of Atlas would be/);
   });
 
   it('PATCH /api/memories/:id moves a memory to global and back; undo restores its project', async () => {
@@ -135,10 +136,9 @@ describe('memory and secrets per project (#215)', () => {
     const moved = await l.call<Memory>('PATCH', `/memories/${l.a.shared.id}`, { scope: 'global' });
     expect(moved.status).toBe(200);
     expect(moved.body).toMatchObject({ scope: 'global', projectId: null });
-    expect(l.engine.memories.alwaysOn({ agentId: 'atlas', projectId: 'datinel' }).map((x) => x.id)).toContain(l.a.shared.id);
+    expect(l.engine.memories.alwaysOn({ projectId: 'datinel' }).map((x) => x.id)).toContain(l.a.shared.id);
     const change = l.engine.memories.changes('2000-01-01')[0]!;
     expect(l.engine.memories.undo(change.id, 'user')).toMatchObject({ scope: 'shared', projectId: 'atlas' });
-    expect((await l.call('PATCH', `/memories/${l.a.own.id}`, { scope: 'global', projectId: 'atlas' })).status).toBe(400);
     expect((await l.call<Memory[]>('GET', '/memories?project=datinel')).body.map((x) => x.projectId)).toEqual([]);
     expect((await l.call<Memory[]>('GET', '/memories?scope=global')).body.map((x) => x.id)).toEqual([l.g.id]);
   });
