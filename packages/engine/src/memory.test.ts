@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -212,7 +213,7 @@ describe('memory v2: in the system prompt', () => {
   it('a project memory saved on a work card belongs to it and goes stale when it is done; a direct chat recalls on its first message', async () => {
     const fake = new FakeProvider([text('a')]);
     const e = await start(fake);
-    const card = e.kanban.create({ title: 'Ship the DVOL ingest', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'Ship the DVOL ingest' });
     const out = runTeamTool('memory_add', { kind: 'project', text: 'DVOL ingest: PR not opened yet' }, ctxFor(e, 'atlas', card.id));
     expect(out.output).toMatch(/until #\d+ ends/);
     const mem = e.memories.list()[0]!;

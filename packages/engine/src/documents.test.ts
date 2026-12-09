@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -380,7 +381,7 @@ describe('panel tools', () => {
 
   it('panel_open on a card without a chat only indexes and attaches', async () => {
     const { docs, put, engine } = await setup();
-    const card = engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'x' });
     put('pages/p.html', '<h1>P</h1>');
     const r = runDocTool('panel_open', { path: 'pages/p.html' }, { documents: docs, agentId: 'atlas', chatId: null, cardId: card.id });
     expect(r.output).toContain('opens it from the task');

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -446,7 +447,7 @@ describe('command step approval (#273, design §5)', { timeout: 30_000 }, () => 
     expect(callers).toEqual(['api.ts']);
     let seen: ModelRequest | null = null;
     const t = await setup({ script: [(req: ModelRequest) => ((seen = req), text('ok'))] });
-    const c = t.e.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const c = t.await testChat(e, { title: 'x' });
     t.e.kanban.appendMessage(c.id, 'user', 'user', text('hi'));
     t.e.runner.wake(c.id);
     await t.idle(c.id);

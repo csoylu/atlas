@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -52,7 +53,7 @@ async function setup(script: ConstructorParameters<typeof import('./providers/fa
 }
 
 async function run(l: Awaited<ReturnType<typeof setup>>, msg = 'go') {
-  const card = l.engine.kanban.create({ title: 'secrets', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'secrets' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', text(msg));
   l.engine.runner.wake(card.id);
   await l.engine.runner.settled(card.id);
@@ -235,7 +236,7 @@ describe('agent secrets', () => {
     const list = (await b.call<SecretList>('GET', '/secrets')).body.secrets;
     expect(list.find((s) => s.name === 'S_B')).toMatchObject({ kind: 'agent', grant: 'all', description: 'kept', hasValue: true });
     expect(list.find((s) => s.name === 'LEGACY_KEY')).toMatchObject({ kind: 'model_key', grant: 'none' });
-    const card = b.engine.kanban.create({ title: 'after restart', assignee: 'atlas' }, 'user');
+    const card = await testChat(b.engine, { title: 'after restart' });
     b.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     b.engine.runner.wake(card.id);
     await b.engine.runner.settled(card.id);

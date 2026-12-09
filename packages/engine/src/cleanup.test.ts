@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -174,7 +175,7 @@ describe('weekly memory cleanup (#83)', () => {
   it('only cleanup cards get the proposal tools', async () => {
     const fake = new FakeProvider([[{ type: 'text', text: 'ok' }]]);
     const e = await setup(fake, { dispatch: false });
-    const card = e.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'x' });
     e.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'hi' }]);
     e.runner.wake(card.id);
     await e.runner.settled(card.id);

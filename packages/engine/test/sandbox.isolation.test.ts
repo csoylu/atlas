@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { testChat } from './kit/index.ts';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -112,7 +113,7 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     });
     engineUrl = l.engine.url;
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toEqual({ enabled: true, kind: mac ? 'seatbelt' : 'bwrap', ok: true, reason: null });
-    const card = l.engine.kanban.create({ title: 'escape', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'escape' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
@@ -161,7 +162,7 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
         text('done'),
       ],
     });
-    const card = l.engine.kanban.create({ title: 'push', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'push' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);

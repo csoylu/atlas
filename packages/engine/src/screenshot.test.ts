@@ -1,5 +1,6 @@
 // screenshot tool (#133): everything that can be checked without Chrome. The real browser run is in
 // test/screenshot.chrome.test.ts (slow project, skipped when Chrome is missing).
+import { testChat } from '../test/kit/index.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -117,7 +118,7 @@ describe('in the engine', () => {
       const fake = new FakeProvider([[{ type: 'tool_use', id: 't1', name: 'screenshot', input: { target: '#/board' } }], text('ok')]);
       const engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, dispatch: false, providers: () => fake, env: {} });
       engines.push(engine);
-      const card = engine.kanban.create({ title: 'shot', assignee: 'atlas' }, 'user');
+      const card = await testChat(engine, { title: 'shot' });
       engine.kanban.appendMessage(card.id, 'user', 'user', text('take it'));
       engine.runner.wake(card.id);
       await engine.runner.settled(card.id);

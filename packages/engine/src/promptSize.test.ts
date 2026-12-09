@@ -1,4 +1,5 @@
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { testChat } from '../test/kit/index.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -24,7 +25,7 @@ describe('prompt size', () => {
   it('keeps the fixed part of a request under its budget', async () => {
     const fake = new FakeProvider([[{ type: 'text', text: 'ok' }]]);
     engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, dispatch: false, providers: () => fake, env: {}, memoryReview: false });
-    const card = engine.kanban.create({ title: 'p', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'p' });
     engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'hi' }]);
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);

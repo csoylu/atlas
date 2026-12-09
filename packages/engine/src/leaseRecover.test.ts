@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import type { ContentBlock } from '@atlas/shared';
 import { eventually, launch } from '../test/kit/index.ts';
 import { LEASE_LOST } from './runner.ts';
@@ -25,7 +26,7 @@ const sleepCall: ContentBlock[] = [{ type: 'tool_use', id: 't_sleep', name: 'she
 /** An engine with a work run blocked in a shell command. */
 async function blocked(leaseMs?: number) {
   const l = await launch({ dispatch: false, env: {}, provider: new Waiting([sleepCall]), ...(leaseMs ? { leaseMs } : {}) });
-  const card = l.engine.kanban.create({ title: 'blocked in a tool', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'blocked in a tool' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
   const runId = l.engine.runner.wake(card.id, { kind: 'work' })!;
   expect(runId).toBeTruthy();

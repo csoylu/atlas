@@ -96,11 +96,11 @@ describe('models: context window re-read after a run (#336)', () => {
     ]);
     engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, memoryReview: false, providers: () => fake });
     engine.models.create({ id: 'loc', provider: 'openai_compat', name: 'inkling:latest', baseUrl: url, contextWindow: 16_384 });
-    const chat = engine.kanban.newChat('atlas');
+    const chat = engine.kanban.newChat(null);
     engine.kanban.update(chat.id, { modelId: 'loc' }, 'user');
     const u = engine.url + '/api';
     await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'hi' }) });
-    await eventually(() => engine!.kanban.messages(chat.id).some((m) => m.author === 'atlas' && m.content.some((b) => b.type === 'text' && b.text === 'done')), { timeout: 5000, what: 'the run to answer' });
+    await eventually(() => engine!.kanban.messages(chat.id).some((m) => m.author === 'chat' && m.content.some((b) => b.type === 'text' && b.text === 'done')), { timeout: 5000, what: 'the run to answer' });
     expect(fake.calls).toHaveLength(2);
     return { model: () => engine!.models.get('loc') };
   }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { testChat } from '../../test/kit/index.ts';
 import type { ContentBlock } from '@atlas/shared';
 import { eventually, launch } from '../../test/kit/index.ts';
 import type { ModelRequest, ModelResponse, OnDelta, Provider } from '../providers/types.ts';
@@ -27,7 +28,7 @@ class Hanging implements Provider {
 
 async function engine(provider: Provider, o: { leaseMs?: number; letGoMs?: number } = {}) {
   const l = await launch({ dispatch: false, env: {}, provider, ...o });
-  const card = l.engine.kanban.create({ title: 'a task', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'a task' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
   const db = l.engine.db;
   const row = (id: string) => db.prepare('SELECT status, error, owner, resumes FROM runs WHERE id = ?').get(id) as { status: string; error: string | null; owner: string; resumes: string | null };

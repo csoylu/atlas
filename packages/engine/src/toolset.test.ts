@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,7 +50,7 @@ describe('background shell', () => {
       text('It ended with code 4.'),
     ]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'bg', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'bg' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('run it in the background'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -76,7 +77,7 @@ describe('background shell', () => {
       text('ok'),
     ]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'bg', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'bg' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -93,7 +94,7 @@ describe('background shell', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-'));
     const dbFile = join(dataDir, 'bg.db');
     const first = await setup(new FakeProvider([]), dbFile, dataDir);
-    const card = first.engine.kanban.create({ title: 'bg', assignee: 'atlas' }, 'user');
+    const card = await testChat(first.engine, { title: 'bg' });
     const p = first.engine.runner.background.start({ command: 'sleep 30', cwd: dataDir, logDir: join(dataDir, 'outputs/atlas'), agentId: 'atlas', cardId: card.id });
     expect(alive(p.pid!)).toBe(true);
     // The first engine "dies": its lease is never renewed.
@@ -123,7 +124,7 @@ describe('provider web search in the loop', () => {
     const result: ContentBlock = { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [{ type: 'web_search_result', url: 'https://ex.com', title: 'Ex', encrypted_content: 'e' }] };
     const fake = new FakeProvider([[search], [result, { type: 'text', text: 'Ex says hi.' }]]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'web', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'web' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('search'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -144,7 +145,7 @@ describe('project instructions', () => {
     writeFileSync(join(wd, 'CLAUDE.md'), 'C'.repeat(PROJECT_FILE_CAP + 500));
     const fake = new FakeProvider([text('ok')]);
     const { engine } = await setup(fake, ':memory:', dataDir);
-    const card = engine.kanban.create({ title: 'p', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'p' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hi'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);

@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import http from 'node:http';
 import { connect } from 'node:net';
 import type { ContentBlock, NetworkRefusal, Project } from '@atlas/shared';
@@ -182,7 +183,7 @@ describe('internet levels (#298 S3)', () => {
       });
       const pid = l.engine.projects.list()[0]!.id;
       l.engine.projects.update(pid, { network: 'off' });
-      const card = l.engine.kanban.create({ title: 'fetch', assignee: 'atlas' }, 'user');
+      const card = await testChat(l.engine, { title: 'fetch' });
       l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
       l.engine.runner.wake(card.id);
       await l.engine.runner.settled(card.id);

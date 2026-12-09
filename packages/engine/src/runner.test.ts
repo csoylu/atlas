@@ -1,4 +1,5 @@
 import { cardRef } from '@atlas/shared';
+import { testChat } from '../test/kit/index.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,7 +41,7 @@ describe('runner', () => {
   it('streams thinking as run.thinking, before the text, and never as run.delta (#80)', async () => {
     const fake = new FakeProvider([[{ type: 'thinking', thinking: 'Let me see.', signature: 's' }, { type: 'text', text: 'Hi there.' }]]);
     const { engine, events } = await setup(fake);
-    const card = engine.kanban.create({ title: 'Think', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Think' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hello'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -57,7 +58,7 @@ describe('runner', () => {
       text('Done: hero.html written.'),
     ]);
     const { engine, events, dataDir } = await setup(fake);
-    const card = engine.kanban.create({ title: 'Hero', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Hero' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('make a hero'));
     const runId = engine.runner.wake(card.id);
     expect(runId).toBeTruthy();
@@ -98,7 +99,7 @@ describe('runner', () => {
       text('Done.'),
     ]);
     const { engine, events } = await setup(fake);
-    const card = engine.kanban.create({ title: 'Files', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Files' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -136,7 +137,7 @@ describe('runner', () => {
     ]);
     const { engine } = await setup(fake);
     engineRef = engine;
-    const card = engine.kanban.create({ title: 'Page', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Page' });
     cardId = card.id;
     engine.kanban.appendMessage(card.id, 'user', 'user', text('make a hero'));
     engine.runner.wake(card.id);
@@ -150,7 +151,7 @@ describe('runner', () => {
 
   it('fails loudly when the model has no credential', async () => {
     const { engine } = await setup(null);
-    const card = engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'x' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hi'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -167,7 +168,7 @@ describe('runner', () => {
       text('Written.'),
     ]);
     const { engine, dataDir } = await setup(fake);
-    const card = engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'x' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -198,7 +199,7 @@ describe('runner', () => {
       text('ok'),
     ]);
     const { engine, dataDir } = await setup(fake);
-    const card = engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'x' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -223,7 +224,7 @@ describe('runner', () => {
     const badCall = (id: string) => [{ type: 'tool_use' as const, id, name: 'shell', input: toolInput('{"command": "ls') }];
     const fake = new FakeProvider([badCall('t1'), badCall('t2'), badCall('t3'), text('never')]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'x' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -240,7 +241,7 @@ describe('runner', () => {
       [{ type: 'tool_use', id: 't1', name: 'shell', input: { command: 'sleep 5' } }],
     ]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'x' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.runner.wake(card.id);
     await new Promise((r) => setTimeout(r, 100));
@@ -254,7 +255,7 @@ describe('runner', () => {
     const dbFile = join(dataDir, 'h.db');
     // First process: the model asks for a tool, then the process "dies" mid-tool (we simulate the stored state).
     const first = await setup(new FakeProvider([]), dbFile, dataDir);
-    const card = first.engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(first.engine, { title: 'x' });
     first.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     first.engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [
       { type: 'tool_use', id: 't9', name: 'shell', input: { command: 'make' } },
@@ -278,7 +279,7 @@ describe('runner', () => {
     const dbFile = join(dataDir, 'h.db');
     // The stored state of that kill: the answer is the card's last message, the run row is still « running », its lease gone.
     const first = await setup(new FakeProvider([]), dbFile, dataDir);
-    const card = first.engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(first.engine, { title: 'x' });
     first.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     first.engine.kanban.appendMessage(card.id, 'assistant', 'atlas', text('finished'));
     first.engine.db
@@ -298,7 +299,7 @@ describe('runner', () => {
 
   it('a kicked run and its kick are stored together: a failure between them leaves neither, so no run is ever answered-looking without having run (#321)', async () => {
     const { engine } = await setup(new FakeProvider([text('never asked')]));
-    const card = engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'x' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.kanban.appendMessage(card.id, 'assistant', 'atlas', text('Which option, A or B?'));
     // The kill window of the old code: the run row stored, the kick not yet.
@@ -319,7 +320,7 @@ describe('context management (design §8)', () => {
     const s = await setup(fake);
     const { engine } = s;
     engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
-    const card = engine.kanban.create({ title: 'Long job', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Long job' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('build the importer'));
     if (kind === 'text') {
       // Prose can't be pruned: only a summary helps. An early todo list gets folded into it.
@@ -465,7 +466,7 @@ describe('context management (design §8)', () => {
     const { engine } = await setup(fake);
     // The tool schemas count in the window: small enough to prune, large enough that pruning (not a summary) reaches the pair.
     engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 33_000 });
-    const card = engine.kanban.create({ title: 'Search and work', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Search and work' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('look it up, then run the steps'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -491,7 +492,7 @@ describe('context management (design §8)', () => {
   it('a conversation stored pruned between the two halves of a search (#142) is sent valid', async () => {
     const fake = new FakeProvider([text('Back on track.')]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'Poisoned', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Poisoned' });
     const add = (role: 'user' | 'assistant', content: Parameters<typeof engine.kanban.appendMessage>[3]) =>
       engine.kanban.appendMessage(card.id, role, role === 'user' ? 'tool' : 'atlas', content, role === 'assistant' ? engine.kanban.messages(card.id).at(-1)!.seq : undefined);
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
@@ -511,7 +512,7 @@ describe('context management (design §8)', () => {
   it("a search left open by a tool turn, then the tool's result and notes (#395's stored shape), is sent valid", async () => {
     const fake = new FakeProvider([text('Carrying on.')]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'Open search', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Open search' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     const search = { type: 'server_tool_use' as const, id: 'srv_open', name: 'web_search', input: { query: 'x' } };
     engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [{ type: 'thinking', thinking: 'hm', signature: 'sig' }, { type: 'tool_use', id: 'a', name: 'shell', input: { command: 'ls' } }, search], 1);
@@ -532,7 +533,7 @@ describe('context management (design §8)', () => {
     const fake = new FakeProvider(responder(3, 'They looked it up.', 'Carrying on.'));
     const { engine } = await setup(fake);
     engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
-    const card = engine.kanban.create({ title: 'Prefill', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Prefill' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('look into it'));
     const fetch = { type: 'tool_use' as const, id: 'f', name: 'web_fetch', input: { url: 'https://ex.com' } };
     const search = { type: 'server_tool_use' as const, id: 'srv_426', name: 'web_search', input: { query: 'x' } };
@@ -562,7 +563,7 @@ describe('context management (design §8)', () => {
     const fake = new FakeProvider(responder(4, 'They said hello.', 'Hi again.'));
     const { engine } = await setup(fake);
     engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
-    const card = engine.kanban.create({ title: 'Small', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Small' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hello'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -599,7 +600,7 @@ describe('context management (design §8)', () => {
     ]);
     const { engine } = await setup(fake);
     engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
-    const card = engine.kanban.create({ title: 'Small', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Small' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hello'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -615,7 +616,7 @@ describe('context management (design §8)', () => {
   it('splits the system prompt into a cached stable prefix and a volatile tail', async () => {
     const fake = new FakeProvider([text('a'), text('b')]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'Cache', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Cache' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('one'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -638,7 +639,7 @@ describe('context management (design §8)', () => {
     const shell = (i: number) => [{ type: 'tool_use' as const, id: 's' + i, name: 'shell', input: { command: 'echo ' + i } }];
     const fake = new FakeProvider([shell(1), shell(2), text('All three steps done.')]);
     const { engine } = await setup(fake, ':memory:', undefined, { maxTurns: 2 });
-    const card = engine.kanban.create({ title: 'Steps', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Steps' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('run the steps'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -661,7 +662,7 @@ describe('context management (design §8)', () => {
       text('Working on b.'),
     ]);
     const { engine } = await setup(fake);
-    const card = engine.kanban.create({ title: 'Todos', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'Todos' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('plan it'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);

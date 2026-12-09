@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -36,7 +37,7 @@ async function server(script: NonNullable<Parameters<typeof launch>[0]>['script'
 }
 
 async function run(l: Awaited<ReturnType<typeof server>>) {
-  const card = l.engine.kanban.create({ title: 'secrets', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'secrets' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
   l.engine.runner.wake(card.id);
   await l.engine.runner.settled(card.id);

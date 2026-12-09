@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
@@ -42,7 +43,7 @@ describe('uploads', () => {
   it('takes any file up to 100 MB; a picture is read from its bytes, the rest is a file; over 100 MB is refused, nothing staged', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-'));
     const e = await start(new FakeProvider([]), ':memory:', dataDir);
-    const card = e.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'x' });
     const notImage = await upload(e, card.id, 'evil.png', Buffer.from('<script>alert(1)</script>'));
     expect(notImage.status).toBe(201);
     expect(await notImage.json()).toMatchObject({ kind: 'file', name: 'evil.png', bytes: 25 });
@@ -75,14 +76,14 @@ describe('uploads', () => {
   it('exactly 100 MB is taken', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-'));
     const e = await start(new FakeProvider([]), ':memory:', dataDir);
-    const card = e.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'x' });
     const res = await upload(e, card.id, 'logs.zip', Buffer.alloc(100 * 1024 * 1024));
     expect(res.status).toBe(201);
     const up = (await res.json()) as Upload;
     expect(up).toMatchObject({ kind: 'file', bytes: 100 * 1024 * 1024, media_type: 'application/zip' });
     expect((await send(e, card.id, { uploads: [up.id] })).status).toBe(201);
     const date = new Date().toISOString().slice(0, 10);
-    expect(statSync(join(dataDir, 'workspaces/atlas/uploads', `${date}-logs.zip`)).size).toBe(100 * 1024 * 1024);
+    expect(statSync(join(card.dir, 'uploads', `${date}-logs.zip`)).size).toBe(100 * 1024 * 1024);
   });
 
   it('files: placed in uploads/, named to the agent in one line (never sent as bytes), restart-safe between the two steps', async () => {
@@ -90,7 +91,7 @@ describe('uploads', () => {
     const db = join(dataDir, 'atlas.db');
     const fake = new FakeProvider([[{ type: 'text', text: 'Got them.' }]]);
     let e = await start(fake, db, dataDir);
-    const card = e.kanban.create({ title: 'Files', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'Files' });
     const csv = (await (await upload(e, card.id, 'q3 volumes.csv', Buffer.from('date,chain\n2026-07-01,solana\n'))).json()) as Upload;
     const bare = (await (await upload(e, card.id, 'README', Buffer.from('no extension here'))).json()) as Upload;
     const zip = (await (await upload(e, card.id, '../../evil/../logs.zip', Buffer.from('PK\x03\x04 not really'))).json()) as Upload;
@@ -104,7 +105,7 @@ describe('uploads', () => {
     const sent = await send(e, card.id, { text: 'the numbers', uploads: [csv.id, pic.id, bare.id, zip.id] });
     expect(sent.status).toBe(201);
     const date = new Date().toISOString().slice(0, 10);
-    const ws = join(dataDir, 'workspaces/atlas');
+    const ws = card.dir;
     expect(readdirSync(join(ws, 'uploads')).sort()).toEqual([`${date}-README`, `${date}-board.png`, `${date}-logs.zip`, `${date}-q3-volumes.csv`].sort());
     expect(readFileSync(join(ws, 'uploads', `${date}-q3-volumes.csv`), 'utf8')).toBe('date,chain\n2026-07-01,solana\n');
     expect(readdirSync(join(dataDir, 'uploads'))).toEqual([]); // staged copies gone
@@ -162,7 +163,7 @@ describe('uploads', () => {
   it('limits: 10 attachments per message, of which 5 pictures', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-'));
     const e = await start(new FakeProvider([]), ':memory:', dataDir);
-    const card = e.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'x' });
     const stageFile = async (n: string, b: Buffer) => ((await (await upload(e, card.id, n, b)).json()) as Upload).id;
     const pics = [];
     for (let i = 0; i < 6; i++) pics.push(await stageFile(`p${i}.png`, await png(10 + i, 10)));
@@ -183,7 +184,7 @@ describe('uploads', () => {
     const db = join(dataDir, 'atlas.db');
     const fake = new FakeProvider([[{ type: 'text', text: 'A blue square.' }]]);
     let e = await start(fake, db, dataDir);
-    const card = e.kanban.create({ title: 'Look', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'Look' });
     const res = await upload(e, card.id, 'Screen Shot.png', await png());
     expect(res.status).toBe(201);
     const up = (await res.json()) as Upload;
@@ -200,7 +201,7 @@ describe('uploads', () => {
     expect(img).toMatchObject({ type: 'image', media_type: 'image/png', width: 64, height: 48 });
     expect(img.data).toBeUndefined(); // no bytes in SQLite
     const date = new Date().toISOString().slice(0, 10);
-    expect(img.path).toBe(join(dataDir, 'workspaces/atlas/uploads', `${date}-Screen-Shot.png`));
+    expect(img.path).toBe(join(card.dir, 'uploads', `${date}-Screen-Shot.png`));
     expect(msg.content[1]).toEqual({ type: 'text', text: `[attached: uploads/${date}-Screen-Shot.png]` });
     expect(readdirSync(join(dataDir, 'uploads'))).toEqual([]); // staged copy gone
     // Sent once only.
@@ -225,8 +226,8 @@ describe('uploads', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-'));
     const fake = new FakeProvider([[{ type: 'tool_use', id: 'r1', name: 'read_file', input: { path: 'shot.png' } }], [{ type: 'text', text: 'I see it.' }]]);
     const e = await start(fake, ':memory:', dataDir);
-    const card = e.kanban.create({ title: 'Shot', assignee: 'atlas' }, 'user');
-    const ws = join(dataDir, 'workspaces/atlas');
+    const card = await testChat(e, { title: 'Shot' });
+    const ws = card.dir;
     mkdirSync(ws, { recursive: true });
     writeFileSync(join(ws, 'shot.png'), await png(200, 100));
     e.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'look at shot.png' }]);

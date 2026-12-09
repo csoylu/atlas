@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -67,7 +68,7 @@ class FrozenHost implements BrowserHost {
 
 async function start(provider: Provider, extra: Parameters<typeof launch>[0] = {}) {
   const l = await launch({ dispatch: false, env: {}, provider, ...extra });
-  const card = l.engine.kanban.create({ title: 'long tool', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'long tool' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
   l.engine.runner.wake(card.id);
   return { ...l, card };
@@ -151,7 +152,7 @@ describe.skipIf(!mac)('the quit after Update with a run that ignores the abort (
       updates: { host: { appPath: fakeApp(apps, '0.4.0'), arch: 'arm64', quit: () => void (stopped = e.stop().finally(() => atlas.kill())) }, api: gh.url, intervalMs: false, pid: atlas.pid, openCommand: 'true' },
     } as Parameters<typeof startEngine>[0]);
     engines.push(e);
-    const card = e.kanban.create({ title: 'long tool', assignee: 'atlas' }, 'user');
+    const card = await testChat(e, { title: 'long tool' });
     e.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
     e.runner.wake(card.id);
     await eventually(() => stuck.calls === 1, { what: 'the model call' });

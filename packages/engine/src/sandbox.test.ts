@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -240,7 +241,7 @@ describe('sandbox (#298 S1, S2)', () => {
   it('off (test harnesses only): GET /api/sandbox says so and commands run on the host', async () => {
     const l = await launch({ dispatch: false, env: {}, script: [tool('u1', 'shell', { command: 'echo "home=$HOME"' }), text('done')] });
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toMatchObject({ enabled: false, ok: false });
-    const card = l.engine.kanban.create({ title: 'off', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'off' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
@@ -257,7 +258,7 @@ describe('sandbox (#298 S1, S2)', () => {
       const st = (await l.call<SandboxStatus>('GET', '/sandbox')).body;
       expect(st).toMatchObject({ enabled: true, kind: 'seatbelt', ok: false });
       expect(st.reason).toContain('/nonexistent/sandbox-exec');
-      const card = l.engine.kanban.create({ title: 'probe', assignee: 'atlas' }, 'user');
+      const card = await testChat(l.engine, { title: 'probe' });
       l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
       l.engine.runner.wake(card.id);
       await l.engine.runner.settled(card.id);
@@ -283,7 +284,7 @@ describe('sandbox (#298 S1, S2)', () => {
       script: [tool('u1', 'shell', { command: 'echo "home=$HOME tmp=$TMPDIR ssh=${SSH_AUTH_SOCK:-none} askpass=${GIT_ASKPASS:-none} git=$GIT_CONFIG_COUNT prompt=$GIT_TERMINAL_PROMPT shell=$BASH_VERSION nohup=$(command -v nohup)"' }), text('done')],
     });
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toEqual({ enabled: true, kind: 'seatbelt', ok: true, reason: null });
-    const card = l.engine.kanban.create({ title: 'on', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'on' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
@@ -378,7 +379,7 @@ describe('sandbox (#298 S1, S2)', () => {
       script: [tool('u1', 'shell', { command: 'echo "home=$HOME tmp=$TMPDIR prompt=$GIT_TERMINAL_PROMPT shell=$BASH_VERSION"' }), text('done')],
     });
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toEqual({ enabled: true, kind: 'bwrap', ok: true, reason: null });
-    const card = l.engine.kanban.create({ title: 'on', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'on' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);

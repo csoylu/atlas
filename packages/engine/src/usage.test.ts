@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,16 +29,16 @@ describe('token usage', () => {
     };
     engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => provider });
     const u = engine.url + '/api';
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    const chat = await testChat(engine);
     const empty = (await (await fetch(u + `/cards/${chat.id}/usage`)).json()) as ChatUsage;
     expect(empty).toMatchObject({ calls: 0, input: 0, output: 0, lastInput: null });
 
     for (const t of ['one', 'two']) {
       await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: t }) });
-      await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.author === 'atlas').length, { timeout: 5000 }).toBe(t === 'one' ? 1 : 2);
+      await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.author === 'chat').length, { timeout: 5000 }).toBe(t === 'one' ? 1 : 2);
     }
     const used = (await (await fetch(u + `/cards/${chat.id}/usage`)).json()) as ChatUsage;
-    const agentModel = engine.models.get(engine.agents.get('atlas').modelId);
+    const agentModel = engine.models.get('sonnet');
     expect(used).toMatchObject({ calls: 2, input: 120_000, output: 1000, cached: 60_000, cacheWrite: 4_000, lastInput: 80_000, lastModelId: agentModel.id, contextWindow: agentModel.contextWindow });
 
     const s = (await (await fetch(u + '/usage?days=7')).json()) as UsageSummary;

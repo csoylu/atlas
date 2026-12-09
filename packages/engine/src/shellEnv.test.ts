@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -99,13 +100,13 @@ describe('agent shells in the engine', () => {
       text('noted'),
     ]);
     engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, dispatch: false, providers: () => fake, env: {}, shellPath: { mode: 'login', shell, platform: 'darwin' }, sandbox: { enabled: false } });
-    const card = engine.kanban.create({ title: 'env', assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: 'env' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
-    expect(lastText(fake.calls[1]!)).toBe(`exit 0\n${LOGIN_PATH}|atlas|atlas`);
+    expect(lastText(fake.calls[1]!)).toBe(`exit 0\n${LOGIN_PATH}|chat|chat`);
     expect(bgLog).toMatch(/started bg_/);
-    const workdir = engine.agents.get('atlas')!.workdir ?? join(dataDir, 'workspaces/atlas');
+    const workdir = card.dir;
     const end = Date.now() + 5000;
     let bg = '';
     while (Date.now() < end && !bg) {
@@ -115,7 +116,7 @@ describe('agent shells in the engine', () => {
         await new Promise((r) => setTimeout(r, 20));
       }
     }
-    expect(bg).toBe(`${LOGIN_PATH}|atlas|atlas`);
+    expect(bg).toBe(`${LOGIN_PATH}|chat|chat`);
 
     const about = (await (await fetch(`${engine.url}/api/about`)).json()) as { shellPath: unknown };
     expect(about.shellPath).toEqual({ path: LOGIN_PATH, source: 'login', shell, error: null });

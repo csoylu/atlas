@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -35,7 +36,7 @@ function rawDb(dbFile: string): Buffer {
 }
 
 async function run(l: Launched) {
-  const card = l.engine.kanban.create({ title: 'files', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'files' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
   l.engine.runner.wake(card.id);
   await l.engine.runner.settled(card.id);

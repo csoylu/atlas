@@ -1,4 +1,5 @@
 // Child engine for crash.test.ts: started and SIGKILLed repeatedly.
+import { testChat } from './kit/index.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { startEngine } from '../src/index.ts';
@@ -37,7 +38,7 @@ if (engine.kanban.list().length === 0) {
     'user',
   );
   for (let i = 0; i < 3; i++) {
-    const card = engine.kanban.create({ title: `crash ${i}`, assignee: 'atlas' }, 'user');
+    const card = await testChat(engine, { title: `crash ${i}` });
     engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
     engine.runner.wake(card.id);
   }

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -221,7 +222,7 @@ describe('projects (#213)', () => {
     expect(runDocTool('artifact_list', {}, docs('munih', atlasRun.id)).output).not.toMatch(/Datinel spec/);
     expect(runDocTool('artifact_list', {}, docs('zurich', own.id)).output).toMatch(/Datinel spec/);
     expect(runDocTool('artifact_read', { artifact: spec.id }, docs('munih', atlasRun.id)).isError).toBe(true);
-    expect(runDocTool('artifact_list', { project: 'datinel' }, docs('atlas', e.kanban.create({ title: 'lead run', assignee: 'atlas' }, 'user').id)).output).toMatch(/Datinel spec/);
+    expect(runDocTool('artifact_list', { project: 'datinel' }, docs('atlas', await testChat(e, { title: 'lead run' }).id)).output).toMatch(/Datinel spec/);
   });
 
   it("puts the run's project, its lead and its members in the system prompt", async () => {

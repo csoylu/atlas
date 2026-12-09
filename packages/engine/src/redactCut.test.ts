@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ContentBlock, ServerEvent } from '@atlas/shared';
@@ -43,7 +44,7 @@ async function setup(script: ConstructorParameters<typeof import('./providers/fa
 }
 
 async function run(l: Awaited<ReturnType<typeof setup>>) {
-  const card = l.engine.kanban.create({ title: 'cut', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'cut' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
   l.engine.runner.wake(card.id);
   await l.engine.runner.settled(card.id);

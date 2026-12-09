@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { testChat } from '../test/kit/index.ts';
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -32,7 +33,7 @@ async function setup(script: ConstructorParameters<typeof import('./providers/fa
 }
 
 async function run(l: Awaited<ReturnType<typeof setup>>, msg = 'go') {
-  const card = l.engine.kanban.create({ title: 'secrets', assignee: 'atlas' }, 'user');
+  const card = await testChat(l.engine, { title: 'secrets' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', text(msg));
   l.engine.runner.wake(card.id);
   await l.engine.runner.settled(card.id);
@@ -141,7 +142,7 @@ describe('needs secret X (task_block with secret)', () => {
 
   it('blocks with a « no value » row; adding the value restarts the task by itself; Dismiss deletes the row', async () => {
     const l = await setup(blockThenUse(), { dispatch: true });
-    const card = l.engine.kanban.create({ title: 'dune query', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'dune query' });
     await eventually(() => l.engine.kanban.get(card.id).status === 'blocked', { timeout: 8000, what: 'the task to block' });
     const c = l.engine.kanban.get(card.id);
     expect(c.block).toMatchObject({ kind: 'capability' });
@@ -182,7 +183,7 @@ describe('needs secret X (task_block with secret)', () => {
     const dbFile = join(dataDir, 'atlas.db');
     const store = new MemoryStore();
     const a = await setup(blockThenUse().slice(0, 1), { dbFile, dataDir, secrets: store, dispatch: true });
-    const card = a.engine.kanban.create({ title: 'dune query', assignee: 'atlas' }, 'user');
+    const card = await testChat(a.engine, { title: 'dune query' });
     await eventually(() => a.engine.kanban.get(card.id).status === 'blocked', { timeout: 8000, what: 'the task to block' });
     await a.engine.stop();
     // The value reached the store, then the engine died before the task moved.
@@ -227,7 +228,7 @@ describe('the secret box in the chat (#297)', () => {
       return r;
     };
     try {
-      const card = l.engine.kanban.create({ title: 'dune query', assignee: 'atlas' }, 'user');
+      const card = await testChat(l.engine, { title: 'dune query' });
       await eventually(() => l.engine.kanban.get(card.id).status === 'blocked', { timeout: 8000, what: 'the task to block' });
       const blocked = (await call<Card>('GET', `/cards/${card.id}`)).body;
       expect(blocked.block?.secret).toEqual({ name: 'DUNE_API_KEY', description: 'Dune Analytics API key' });
@@ -270,7 +271,7 @@ describe('the secret box in the chat (#297)', () => {
 
   it("grants an existing row to the asking agent, and never overwrites a value that is already there", async () => {
     const l = await setup([text('ok')]);
-    const card = l.engine.kanban.create({ title: 'x', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'x' });
     // A row the user made without granting it (no value yet), then one with a value.
     expect((await l.call('POST', '/secrets', { name: 'HAS_VALUE', value: 'kept-value-1234567' })).status).toBe(201);
     l.engine.db.prepare("INSERT INTO secrets (name, kind, created_by, created_at, updated_at, updated_by) VALUES ('NO_VALUE', 'agent', 'user', 'x', 'x', 'user')").run();
@@ -279,7 +280,7 @@ describe('the secret box in the chat (#297)', () => {
     expect((await l.call('POST', `/cards/${card.id}/secret`, { value: 'new-value-1234567' })).status).toBe(204);
     expect(await info(l, 'NO_VALUE')).toMatchObject({ hasValue: true, grant: 'agents', agents: ['atlas'], waitingCard: null });
 
-    const other = l.engine.kanban.create({ title: 'y', assignee: 'atlas' }, 'user');
+    const other = await testChat(l.engine, { title: 'y' });
     l.engine.secrets.need('atlas', 'atlas', other.id, 'HAS_VALUE');
     l.engine.kanban.block(other.id, { kind: 'capability', reason: 'Needs secret HAS_VALUE' }, 'atlas');
     const r = await l.call<{ error: string }>('POST', `/cards/${other.id}/secret`, { value: 'replaced-value-1234567' });

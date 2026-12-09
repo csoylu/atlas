@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { testChat } from '../test/kit/index.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -226,7 +227,7 @@ describe('browser tools (#298 S7)', () => {
     for (const withHost of [true, false]) {
       const store = new MemoryStore();
       const l = await launch({ dispatch: false, env: {}, secrets: store, script: [use('t1', 'browser_snapshot', {}), [{ type: 'text', text: 'ok' }]], ...(withHost ? { browser: new FakeHost() } : {}) });
-      const card = l.engine.kanban.create({ title: 'b', assignee: 'atlas' }, 'user');
+      const card = await testChat(l.engine, { title: 'b' });
       l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
       l.engine.runner.wake(card.id);
       await l.engine.runner.settled(card.id);
@@ -246,7 +247,7 @@ describe('browser tools (#298 S7)', () => {
     const host = new FakeHost();
     const l = await launch({ dispatch: false, env: {}, secrets: store, browser: host, script: [use('t1', 'browser_open', { url: 'http://127.0.0.1:5173/login' }), [{ type: 'text', text: 'ok' }]] });
     expect((await l.call('POST', '/secrets', { name: 'TOK', value: SECRET, grant: 'none' })).status).toBe(201);
-    const card = l.engine.kanban.create({ title: 'b', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'b' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
@@ -390,7 +391,7 @@ describe('browser tools (#298 S7)', () => {
         [{ type: 'text', text: 'carried on without it' }],
       ],
     });
-    const card = l.engine.kanban.create({ title: 'b', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'b' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
     // browser_open's page answers; the scroll hangs (the page never answers) until Master stops it.
     host.silent.add('Input.dispatchMouseEvent');
@@ -512,7 +513,7 @@ describe('a page that never answers (#452)', () => {
     });
     l.engine.browser.callMs = 1_000;
     host.silent.add('Input.dispatchMouseEvent');
-    const card = l.engine.kanban.create({ title: 'b', assignee: 'atlas' }, 'user');
+    const card = await testChat(l.engine, { title: 'b' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
