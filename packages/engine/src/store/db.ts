@@ -16,7 +16,7 @@ export function openDb(file: string): Db {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   try {
-    migrate(db, file === ':memory:' ? {} : { backup: (name) => backupBefore(db, file, name) });
+    migrate(db, file === ':memory:' ? {} : { backup: (name) => backupBefore(db, file, name), dataDir: dirname(file) });
   } catch (e) {
     db.close();
     throw e;
@@ -31,7 +31,7 @@ export const FOREIGN_KEYS_OFF = '-- atlas: foreign_keys off';
  * Migrations that convert Master's data in code (#562): run in the migration's transaction, before its SQL. The
  * database is copied to data/backups/ first (openDb); no copy, no conversion.
  */
-const DATA_STEPS: Record<string, (db: Db) => void> = { '0088_v2_cut.sql': v2Cut };
+const DATA_STEPS: Record<string, (db: Db, dataDir: string) => void> = { '0088_v2_cut.sql': v2Cut };
 
 /**
  * Copy the database before a data step (#562): data/backups/atlas-<date>-before-<migration>.db, next to atlas.db. A
@@ -58,7 +58,7 @@ export function backupBefore(db: Db, file: string, migration: string): string | 
  * Apply pending migrations. `backup` (openDb): called before a data step; it throws when it can't copy the database.
  * `before` (tests of a migration): only those whose name sorts before it.
  */
-export function migrate(db: Db, o: { backup?: (migration: string) => void; before?: string } = {}): string[] {
+export function migrate(db: Db, o: { backup?: (migration: string) => void; before?: string; dataDir?: string } = {}): string[] {
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
   const applied = new Set(
     db.prepare('SELECT name FROM schema_migrations').all().map((r) => (r as { name: string }).name),
@@ -78,7 +78,7 @@ export function migrate(db: Db, o: { backup?: (migration: string) => void; befor
     if (fkOff) db.pragma('foreign_keys = OFF');
     try {
       db.transaction(() => {
-        step?.(db);
+        step?.(db, o.dataDir ?? '');
         db.exec(sql);
         if (fkOff) {
           const broken = db.pragma('foreign_key_check') as unknown[];

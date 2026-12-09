@@ -142,7 +142,6 @@ export class Children {
    */
   spawn(fromChat: string, agentId: string, prompt: string, modelId?: string, toolUseId: string | null = null): { chat: Card; output: string } {
     const parent = this.kanban.get(fromChat);
-    if (parent.board !== 'direct') throw new InvalidError('agent_run works in chats only for now, not in task runs');
     if (parent.status === 'archived') throw new ConflictError('this chat is archived: it starts no sub-agent');
     const depth = this.depthOf(fromChat) + 1;
     if (depth > MAX_DEPTH)
@@ -153,7 +152,7 @@ export class Children {
     let message!: string;
     this.db.transaction(() => {
       assertActive(this.db, parent.projectId, 'it starts no sub-agent');
-      chat = this.kanban.insertChildChat(agentId, parent.projectId, model ?? null, agentId);
+      chat = this.kanban.insertChildChat(parent.projectId, model ?? null, agentId);
       this.db
         .prepare('INSERT INTO chat_children (chat_id, parent_id, depth, tool_use_id, created_at) VALUES (?, ?, ?, ?, ?)')
         .run(chat.id, fromChat, depth, toolUseId, new Date().toISOString());
@@ -551,7 +550,7 @@ export class Children {
       return {
         chatId: l.chat_id,
         title: card.title,
-        agentId: card.assignee ?? '',
+        agentId: CHAT_AGENT,
         modelId: card.modelId,
         depth: l.depth,
         state,
@@ -636,8 +635,7 @@ export class Children {
 
   private async make(chatId: string): Promise<{ dir: string; branch: string | null }> {
     const card = this.kanban.get(chatId);
-    if (!card.assignee) throw new Error('it has no agent');
-    const base = workspaceOf(this.db, this.o.dataDir, card.assignee, card.projectId);
+    const base = workspaceOf(this.db, this.o.dataDir, CHAT_AGENT, card.projectId);
     const dir = childFilesDir(base, chatId);
     const src = await this.checkout(base, projectRow(this.db, card.projectId).repo);
     if (!src) {

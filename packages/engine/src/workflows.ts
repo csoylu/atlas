@@ -6,7 +6,6 @@ import {
   FREE_PROJECT,
   cardRef,
   chatModeOf,
-  isModelStep,
   CreateWorkflow,
   LOOP_GUARD_DEFAULT,
   RunWorkflow,
@@ -44,12 +43,11 @@ import {
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanban.ts';
-import { assertActive, defaultProjectId, isMember, projectRow, resolveProject } from './projects.ts';
+import { assertActive, defaultProjectId, projectRow, resolveProject } from './projects.ts';
 import { insertNotification, type NewNotification } from './notifications.ts';
 import { parsePrUrl } from './prs.ts';
 import type { EventData } from './workflowEvents.ts';
-import { REVIEW_NAME, reviewGraph, reviewGraphV2, type Reviewers, type ReviewSetup } from './reviewFlow.ts';
-import { TRIAGE_NAME, triageGraph, userNameOf } from './triageFlow.ts';
+import { REVIEW_NAME, reviewGraphV2, type ReviewSetup } from './reviewFlow.ts';
 import { payloadFields, type HookBody, type HookTokens } from './webhooks.ts';
 import { validate, type Gh } from '../../../scripts/pr/validate.mjs';
 import { SecretsUnavailable, type Secrets } from './secrets.ts';
@@ -732,111 +730,24 @@ export class Workflows {
 
   /**
    * « Reset to default »: the nine steps, their links and the layout come back (a new revision; on/off and runs stay).
-   * The agents chosen now stay (Master, #335 2a): the review steps' agents, else the first two verdict steps', in order.
+   * The review model and how PRs merge, picked now, stay (#561).
    */
   resetReview(id: string, by = 'user'): Workflow {
     this.tx(() => {
       const w = this.row(id);
-      if (w.origin === 'triage') {
-        // Triage (#423): the five steps come back; the agent of « Triage the task » chosen now stays.
-        const agent = this.get(id).nodes.find((n): n is AgentNode => n.kind === 'agent' && n.id === 'triage') ?? this.get(id).nodes.find((n): n is AgentNode => n.kind === 'agent');
-        this.saveGraph(id, { revision: w.revision, ...triageGraph(agent?.config.agentId ?? null, userNameOf(this.db)) }, by);
-        return;
-      }
       if (w.origin !== 'review') throw new InvalidError(`workflow « ${w.name} » is not a default workflow: nothing to reset it to`);
-      // A v2 Review (#561): its review model and how PRs merge stay.
-      const v2 = this.reviewSetupOf(id);
-      this.saveGraph(id, { revision: w.revision, ...(v2 ? reviewGraphV2(v2) : reviewGraph(this.reviewersOf(id))) }, by);
+      this.saveGraph(id, { revision: w.revision, ...reviewGraphV2(this.reviewSetupOf(id)) }, by);
     });
     return this.get(id);
   }
 
-  /** A v2 Review's picks (#561): its first verdict model step's model and its first merge step's « how »; null: not v2. */
-  private reviewSetupOf(id: string): ReviewSetup | null {
+  /** A Review's picks (#561): its first verdict step's model and its first merge step's « how ». */
+  private reviewSetupOf(id: string): ReviewSetup {
     const nodes = this.get(id).nodes;
-    const review = nodes.find((n): n is AgentNode => n.kind === 'agent' && !!n.config.verdict && isModelStep(n.config));
-    if (!review) return null;
+    const review = nodes.find((n): n is AgentNode => n.kind === 'agent' && !!n.config.verdict);
     const merge = nodes.find((n) => n.kind === 'action' && n.config.do === 'mergePr');
     const when = merge?.kind === 'action' && merge.config.do === 'mergePr' ? merge.config.when : null;
-    return { modelId: review.config.modelId ?? null, effort: review.config.effort ?? null, when };
-  }
-
-  /** The agents of a Review workflow's two review steps, read from its agent steps with « Verdict on the PR » on. */
-  private reviewersOf(id: string): Reviewers {
-    const steps = this.get(id).nodes.filter((n): n is AgentNode => n.kind === 'agent' && !!n.config.verdict);
-    const byId = (nid: string) => steps.find((n) => n.id === nid)?.config.agentId;
-    const rest = steps.filter((n) => n.id !== 'review' && n.id !== 'review2').map((n) => n.config.agentId);
-    const reviewer = byId('review') ?? rest.shift() ?? null;
-    const other = byId('review2') ?? rest.shift() ?? null;
-    return { reviewer, other };
-  }
-
-  /* ── The default Triage workflow (#423) ── */
-
-  /** Create the project's default Triage workflow (on), its agent step's agent `agentId` (null: none yet); its id. */
-  createTriage(projectId: string, agentId: string | null, user: string): string {
-    const g = triageGraph(agentId, user);
-    const id = 'wf_' + randomUUID().slice(0, 8);
-    this.tx(() => {
-      this.create({ name: TRIAGE_NAME, enabled: true, projectId, ...g }, 'atlas', id);
-      this.db.prepare("UPDATE workflows SET origin = 'triage' WHERE id = ?").run(id);
-    });
-    return id;
-  }
-
-  /** A Triage run on a task already in Triage (#423): at the update, once Triage is on again, or Retry. */
-  startTriage(id: string, cardId: string, how: string): string | null {
-    return this.startOn(id, cardId, 'created', how);
-  }
-
-  /**
-   * A Review run on a task already In review (#263): at the update, or once its project's Review is on again. `how`
-   * says so on the trigger step. Null: one is going, or the loop guard turned the workflow off.
-   */
-  startReview(id: string, cardId: string, how: string): string | null {
-    return this.startOn(id, cardId, 'review_requested', how);
-  }
-
-  private startOn(id: string, cardId: string, eventName: string, how: string): string | null {
-    let runId: string | null = null;
-    this.tx(() => {
-      const w = this.row(id);
-      if (!w.enabled) throw new ConflictError(`workflow « ${w.name} » is off`);
-      runId = this.fire(w, 'task', { subject: { cardId, prUrl: null }, eventName, how });
-      if (runId && this.runRow(runId).state === 'skipped') runId = null;
-    });
-    return runId;
-  }
-
-  /** Where the task's open Review run is (#263), in words for the task's « Now » line, or null (none open). */
-  reviewNow(cardId: string): string | null {
-    return this.openRunNow(cardId, 'review', { starting: 'starting the review…', working: 'is reviewing' });
-  }
-
-  /** Where the task's open Triage run is (#423), in words for its card line, or null (none open). */
-  triageNow(cardId: string): string | null {
-    return this.openRunNow(cardId, 'triage', { starting: 'starting…', working: 'is triaging' });
-  }
-
-  private openRunNow(cardId: string, origin: 'review' | 'triage', words: { starting: string; working: string }): string | null {
-    const r = this.db
-      .prepare(`SELECT r.* FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id WHERE w.origin = ? AND r.subject_card = ? AND r.${OPEN_RUN} ORDER BY r.started_at DESC LIMIT 1`)
-      .get(origin, cardId) as RunRow | undefined;
-    if (!r) return null;
-    const step = this.steps(r.id).filter((s) => !s.ended_at).at(-1);
-    const run = `${origin === 'review' ? 'Review' : 'Triage'} run ${r.number}`;
-    if (!step) return `${run}: moving on…`;
-    const n = this.node(r.workflow_id, step.node_id);
-    const title = n ? stepTitle(n) : step.node_id;
-    if (step.couldnt) return `${run} couldn't run « ${title} »: ${step.couldnt}. Retry now in the run${step.manual_retry ? '' : ' (Atlas retries every minute)'}`;
-    if (step.kind === 'wait') return `${run} · ${title}: waiting${step.deadline_at ? ` until ${stamp(new Date(step.deadline_at), localTimeZone())}` : ''}`;
-    if (step.kind === 'agent') {
-      const d = dataOf(step);
-      if (!d.agent) return `${run} · ${title}: ${words.starting}`;
-      const r2 = d.runId ? (this.db.prepare('SELECT status FROM runs WHERE id = ?').get(d.runId) as { status: string } | undefined) : undefined;
-      return r2?.status === 'running' || r2?.status === 'interrupted' ? `${whoIs(d.agent)} ${words.working} (${run})` : `${run} · ${title}: waiting for ${whoIs(d.agent)}`;
-    }
-    return `${run} · ${title}…`;
+    return { modelId: review?.config.modelId ?? null, effort: review?.config.effort ?? null, when };
   }
 
   /* ── Running ── */
@@ -1166,9 +1077,7 @@ export class Workflows {
   }
 
   private matches(t: Extract<TriggerConfig, { kind: 'task' | 'pr' }>, d: EventData): boolean {
-    if (t.status.length && !(t.status as string[]).includes(d.status)) return false;
-    if (t.assignee.length && !(d.assignee && t.assignee.includes(d.assignee))) return false;
-    if (t.kind === 'task') return !t.from.length || (!!d.from && (t.from as string[]).includes(d.from));
+    if (t.kind === 'task') return true;
     if (t.repo && t.repo.toLowerCase() !== (d.pr?.repo ?? '').toLowerCase()) return false;
     if (t.base && t.base !== d.pr?.base) return false;
     return !t.result || t.result === d.result;
@@ -1193,22 +1102,12 @@ export class Workflows {
     return r ? this.ctxOf(r.context) : null;
   }
 
-  /** A manual run's task or PR (#258): a task reference, or the url of a PR linked to a task. */
+  /** A manual run's PR (#258): the url of a PR a chat linked. */
   private subjectOf(o: RunWorkflow): WorkflowRunSubject | null {
-    if (o.task) {
-      let id: string;
-      try {
-        id = this.kanban.resolve(o.task);
-      } catch {
-        throw new InvalidError(`task ${o.task} does not exist`);
-      }
-      if (this.kanban.get(id).board !== 'main') throw new InvalidError(`${o.task} is a direct chat, not a task`);
-      return { cardId: id, prUrl: null };
-    }
     if (o.pr) {
       const pr = parsePrUrl(o.pr);
       const row = this.db.prepare('SELECT card_id FROM card_prs WHERE lower(repo) = lower(?) AND number = ? ORDER BY linked_at DESC LIMIT 1').get(pr.repo, pr.number) as { card_id: string } | undefined;
-      if (!row) throw new InvalidError(`${pr.url} is not linked to a task: a task links its PR with task_request_review`);
+      if (!row) throw new InvalidError(`${pr.url} is not linked to a chat: a chat links its PR with pr_link`);
       return { cardId: row.card_id, prUrl: pr.url };
     }
     return null;
@@ -1381,7 +1280,7 @@ export class Workflows {
           ? [node.config.prompt]
           : node.kind === 'approval'
             ? [node.config.question]
-            : node.kind === 'action' && (node.config.do === 'setStatus' || node.config.do === 'setAssignee')
+            : node.kind === 'action' && node.config.do === 'tellChat'
               ? [node.config.note]
               : node.kind === 'action' && node.config.do === 'notify'
                 ? [node.config.text]
@@ -1399,35 +1298,25 @@ export class Workflows {
       const c = node.config;
       if (!c.prompt.trim()) return this.endRun(runId, 'failed', `${name} has no prompt`);
       if (c.inThread) {
-        // In the thread of the run's task (#273): the step's task is that one; driveThreads posts the prompt and wakes the agent.
+        // In the run's chat (#273): the step's chat is that one; driveThreads posts the prompt and wakes it.
         const card = run.subject_card ? this.cardOrNull(run.subject_card) : null;
         if (!card) {
-          this.insertStep(runId, node.id, 'agent', 'failed', { exit: negativeExit(node)!, summary: 'no task thread', ended: true });
-          return this.endRun(runId, 'failed', `${name} works in the run's task thread, and ${run.subject_card ? `task ${run.subject_card} was deleted` : `this run has none (started ${this.startedHow(run)})`}`);
+          this.insertStep(runId, node.id, 'agent', 'failed', { exit: negativeExit(node)!, summary: 'no chat', ended: true });
+          return this.endRun(runId, 'failed', `${name} works in the run's chat, and ${run.subject_card ? `chat ${run.subject_card} was deleted` : `this run has none (started ${this.startedHow(run)})`}`);
         }
-        // No agent chosen (#334): the step couldn't run, in the thread wake below, so Master chooses one and retries.
+        // No model picked (#561): the step couldn't run, so Master picks one and retries.
         const id = this.insertStep(runId, node.id, 'agent', 'running', { card: card.id });
-        if (isModelStep(c) && !c.modelId) {
+        if (!c.modelId) {
           this.db.prepare('UPDATE workflow_run_steps SET data = ? WHERE id = ?').run(JSON.stringify({ thread: true, prompt: fill(c.prompt) + why, posted: false, runsBefore: 0, agent: null, runId: null, eventsBefore: 0, seqBefore: 0 } satisfies ThreadData), id);
           return this.markCouldnt(runId, id, `no model picked: pick one in « ${stepTitle(node)} » of workflow « ${w.name} »`);
         }
         const data: ThreadData = { thread: true, prompt: fill(c.prompt) + why, posted: false, runsBefore: 0, agent: null, runId: null, eventsBefore: 0, seqBefore: 0 };
-        // A review the hardcoded flow started before the update (#263): adopted, not started a second time.
-        const old = c.verdict ? this.oldReview(card.id) : null;
-        if (old) Object.assign(data, { posted: true, agent: old.by, runId: old.runId, eventsBefore: old.eventId });
         this.db.prepare('UPDATE workflow_run_steps SET data = ? WHERE id = ?').run(JSON.stringify(data), id);
         this.setRunState(runId, 'running');
         return;
       }
-      // A model step (#561): a chat without a named agent, new each run or one that keeps its history.
-      if (isModelStep(c)) return this.startModelChat(runId, node, fill(c.prompt) + why, null);
-      if (!c.agentId) return this.endRun(runId, 'failed', `${name} has no agent chosen`);
-      // Its agent was deleted since the save: no answer, not an outcome (#261). The run waits; Atlas retries.
-      if (!this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(c.agentId)) {
-        const id = this.insertStep(runId, node.id, 'agent', 'waiting', {});
-        return this.markCouldnt(runId, id, `agent @${c.agentId} does not exist`);
-      }
-      return this.startAgent(runId, node, fill(c.prompt) + why, null);
+      // A model step (#561): its own chat, new each run or one that keeps its history.
+      return this.startModelChat(runId, node, fill(c.prompt) + why, null);
     }
     if (node.kind === 'action' || node.kind === 'wait') {
       const id = this.insertStep(runId, node.id, node.kind, node.kind === 'wait' ? 'waiting' : 'running', {});
@@ -1463,35 +1352,6 @@ export class Workflows {
   }
 
   /**
-   * Give an agent step its task (a new one, or its own reopened) and the prompt. `stepId`: the step that couldn't run
-   * until now (its agent was missing), else a new step.
-   */
-  private startAgent(runId: string, node: Extract<WorkflowNode, { kind: 'agent' }>, prompt: string, stepId: number | null): void {
-    const w = this.row(this.runRow(runId).workflow_id);
-    const by = 'workflow:' + w.id;
-    const c = node.config;
-    let card: Card;
-    if (c.newTaskEachRun) {
-      const title = `${stepTitle(node)} · ${stamp(this.now(), this.zone(w.id), true)}`.slice(0, 200);
-      card = this.kanban.create({ title, body: prompt, assignee: c.agentId, status: 'ready', projectId: this.projectOf(w.id) }, by);
-    } else {
-      card = this.ownCard(w.id, node, by);
-      if (card.assignee !== c.agentId) card = this.kanban.update(card.id, { assignee: c.agentId }, by);
-      this.kanban.appendMessage(card.id, 'user', 'workflow', [{ type: 'text', text: prompt }]);
-      // Reopen a finished card. Running: the agent reads it at its next turn. Blocked or in review: it waits for the user.
-      if (card.status === 'done' || card.status === 'todo' || card.status === 'closed') this.kanban.update(card.id, { status: 'ready' }, by);
-    }
-    if (stepId === null) this.insertStep(runId, node.id, 'agent', 'running', { card: card.id });
-    else {
-      this.db.prepare("UPDATE workflow_run_steps SET card_id = ?, state = 'running' WHERE id = ?").run(card.id, stepId);
-      this.clearCouldnt(stepId);
-    }
-    this.setRunState(runId, 'running');
-    // Already blocked or in review (own task): the step waits for the user from the start.
-    this.reconcile(runId);
-  }
-
-  /**
    * A model step's own chat (#561), inside the run's transaction: a new chat each run (« <step> · Tue 8 Dec »), or the
    * one chat of the step that keeps its history (made by its first run, reused while it is not archived). Run as the
    * built-in `chat` on the step's model, in the workflow's project, kept out of the sidebar (workflow_chats). The prompt
@@ -1514,7 +1374,7 @@ export class Workflows {
       if (own.own_card_id && this.db.prepare("SELECT 1 FROM workflow_chats k JOIN cards c ON c.id = k.chat_id WHERE k.chat_id = ? AND c.status != 'archived'").get(own.own_card_id)) chatId = own.own_card_id;
     }
     if (!chatId) {
-      const chat = this.kanban.insertChildChat(CHAT_AGENT, project, c.modelId, 'workflow:' + w.id);
+      const chat = this.kanban.insertChildChat(project, c.modelId, 'workflow:' + w.id);
       const title = mode === 'new' ? `${stepTitle(node)} · ${stamp(this.now(), this.zone(w.id), true)}` : stepTitle(node);
       this.db.prepare('UPDATE cards SET title = ?, effort = ? WHERE id = ?').run(title.slice(0, 200), c.effort ?? null, chat.id);
       this.db.prepare('INSERT INTO workflow_chats (chat_id, workflow_id, node_id, created_at) VALUES (?, ?, ?, ?)').run(chat.id, w.id, node.id, this.now().toISOString());
@@ -1707,10 +1567,7 @@ export class Workflows {
         this.setRunState(run.id, 'running');
         return;
       }
-      if (node.kind === 'agent') {
-        if (!this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(node.config.agentId)) throw new CouldntRun(`agent @${node.config.agentId} does not exist`);
-        return this.startAgent(run.id, node, fill(node.config.prompt) + this.footer(run, w), step.id);
-      }
+      if (node.kind === 'agent') return this.startModelChat(run.id, node, fill(node.config.prompt) + this.footer(run, w), step.id);
       if (node.kind !== 'action') return;
       const c = node.config;
       if (c.do === 'notify') {
@@ -1726,28 +1583,13 @@ export class Workflows {
         return;
       }
       const card = run.subject_card ? this.cardOrNull(run.subject_card) : null;
-      if (!card) return this.failStep(run.id, step, `${name} acts on the run's task, and ${run.subject_card ? `task ${run.subject_card} was deleted` : `this run has none (started ${this.startedHow(run)})`}`);
-      if ((c.do === 'setStatus' || c.do === 'setAssignee') && card.board === 'direct') {
-        // A sub-agent chat (#549) has no status or assignee: the note is a message that wakes it (« Back to the builder »).
+      if (!card) return this.failStep(run.id, step, `${name} acts on the run's chat, and ${run.subject_card ? `chat ${run.subject_card} was deleted` : `this run has none (started ${this.startedHow(run)})`}`);
+      if (c.do === 'tellChat') {
+        // « Back to the chat » (#562): the note is a message that wakes the chat that asked.
         const note = fill(c.note).trim();
-        if (!note) return this.finishStep(run.id, step, 'done', `chat ${card.id} has no ${c.do === 'setStatus' ? 'status' : 'assignee'}: nothing to change`);
+        if (!note) return this.finishStep(run.id, step, 'done', 'no note: nothing to tell');
         this.tellChat(card.id, `${note}\n\n(In this chat: fix it, push, then pr_link again; that starts a new review.)`);
-        return this.finishStep(run.id, step, 'done', `told chat ${card.id}: ${cut(note, 200)}`);
-      }
-      if (c.do === 'setStatus' || c.do === 'setAssignee') {
-        if (c.do === 'setAssignee' && c.assignee && !this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(c.assignee)) throw new CouldntRun(`agent @${c.assignee} does not exist`);
-        const note = fill(c.note).trim();
-        // The note first: an agent woken by the change reads it.
-        if (note) this.kanban.appendMessage(card.id, 'user', 'workflow', [{ type: 'text', text: note }]);
-        try {
-          if (c.do === 'setStatus') this.kanban.update(card.id, { status: c.status }, by);
-          else this.kanban.update(card.id, { assignee: c.assignee }, by);
-        } catch (e) {
-          if (e instanceof InvalidError || e instanceof ConflictError) return this.failStep(run.id, step, `${name}: ${e.message}`);
-          throw e;
-        }
-        const what = c.do === 'setStatus' ? `${this.kanban.ref(card.id)} → ${c.status}` : `${this.kanban.ref(card.id)} assigned to ${c.assignee ? '@' + c.assignee : 'nobody'}`;
-        return this.finishStep(run.id, step, 'done', note ? `${what}, with a note: ${cut(note, 200)}` : what);
+        return this.finishStep(run.id, step, 'done', `told chat « ${card.title} »: ${cut(note, 200)}`);
       }
       // mergePr: pin the PR and its head now; driveMerges talks to GitHub (outside the transaction).
       // Not picked yet (#561, 3a): couldn't run until Master picks « By itself » or « After your Accept ».
@@ -1756,9 +1598,9 @@ export class Workflows {
         const project = projectRow(this.db, card.projectId);
         if (!project.repo) return this.failStep(run.id, step, `${name}: project ${project.name} has no GitHub repo (Settings → Projects)`);
         const pr = this.prOf(run, project.repo);
-        if (!pr) return this.failStep(run.id, step, `${name}: ${this.kanban.ref(card.id)} has no pull request of ${project.repo} linked`);
+        if (!pr) return this.failStep(run.id, step, `${name}: chat « ${card.title} » has no pull request of ${project.repo} linked`);
         // The head the review validated (#325): a commit pushed since makes the gate refuse (« a commit was pushed after
-        // your review »), the task goes back to its builder, and its next request gets a new review.
+        // your review »), the PR goes back to its chat, and its next request gets a new review.
         const reviewed = this.steps(run.id).filter((s) => s.kind === 'agent' && s.ended_at && dataOf(s).verdictSha).at(-1);
         const data: MergeData = { repo: pr.repo, number: pr.number, url: pr.url, sha: (reviewed && dataOf(reviewed).verdictSha) || pr.head_sha };
         // « after Master's Accept » (#549): the step waits for Master (Inbox → Needs you), never for driveMerges.
@@ -1856,62 +1698,22 @@ export class Workflows {
       this.setStepState(step, 'waiting');
       return this.setRunState(runId, 'waiting');
     }
-    const card = step.card_id ? this.cardOrNull(step.card_id) : null;
-    if (!card) return this.finishStep(runId, step, step.kind === 'approval' ? 'rejected' : 'failed', 'its task was deleted');
-    const by = 'workflow:' + this.runRow(runId).workflow_id;
-
-    if (step.kind === 'agent') {
-      if (card.status === 'done') return this.finishStep(runId, step, 'done', this.handoff(card.id, step.started_at));
-      if (card.status === 'closed' || card.status === 'archived') return this.finishStep(runId, step, 'failed', `task ${cardRef(card)} was ${card.status}`);
-      // The run failed, or the agent said it can't do it: the failed exit (the task is closed, its work moves on).
-      if (card.status === 'blocked' && card.block?.kind === 'capability') {
-        const why = card.block.reason;
-        this.kanban.update(card.id, { status: 'closed' }, by);
-        return this.finishStep(runId, step, 'failed', why);
-      }
-      const waiting = card.status === 'blocked' || card.status === 'review';
-      this.setStepState(step, waiting ? 'waiting' : 'running');
-      this.setRunState(runId, waiting ? 'waiting' : 'running');
-      return;
-    }
-    if (step.kind === 'approval') {
-      if (card.status === 'done') return this.finishStep(runId, step, 'approved', 'approved by you');
-      if (card.status === 'closed' || card.status === 'archived') return this.finishStep(runId, step, 'rejected', `rejected by you (task ${card.status})`);
-      if (card.status === 'blocked') return;
-      // The user answered in the task (an Inbox option or their own words): the dispatcher moved it out of blocked.
-      const said = this.lastUserText(card.id, step.started_at);
-      const answer = said === null ? null : APPROVE.test(said) ? 'approved' : REJECT.test(said) ? 'rejected' : null;
-      if (answer) {
-        this.kanban.update(card.id, { status: answer === 'approved' ? 'done' : 'closed' }, 'user');
-        const extra = said && !/^\s*(approve|reject)\s*$/i.test(said) ? `: ${cut(said.trim(), 200)}` : '';
-        return this.finishStep(runId, step, answer, `${answer} by you${extra}`);
-      }
-      const reason = said === null ? (card.block?.reason ?? 'Approve or reject?') : `Not understood (« ${cut(said.trim(), 60)} »): answer Approve or Reject.`;
-      this.kanban.block(card.id, { kind: 'needs_input', reason, options: ['Approve', 'Reject'] }, by);
-      return;
-    }
+    // A step of a task (before Atlas v2, #562): tasks are gone, so it ends like one whose task was deleted.
+    if (step.kind === 'agent' || step.kind === 'approval') return this.finishStep(runId, step, step.kind === 'approval' ? 'rejected' : 'failed', 'its task was removed (Atlas v2: no tasks)');
     this.endRun(runId, 'failed', `a ${step.kind} step cannot wait`);
   }
 
   /**
-   * A Review run (#263) whose task moved on without it: the task left In review (Master moved it, the builder asked
-   * again…), or its PR was merged or closed on GitHub (Master's terminal, by hand) while the run waited for CI or for a
-   * reviewer. The run stops and says why; the task is then GitHub's (prs.ts: merged → Done, closed → Ready). A step
-   * acting on the PR now (a review going, the merge) carries on: it reads the merge itself.
+   * A Review run (#263) whose chat moved on without it: the chat was archived, or its PR was merged or closed on GitHub
+   * (by hand) while the run waited for CI or for a review. The run stops and says why. A step acting on the PR now (a
+   * review going, the merge) carries on: it reads the merge itself.
    */
   private reviewGone(run: RunRow, step: StepRow): boolean {
     const card = run.subject_card ? this.cardOrNull(run.subject_card) : null;
     if (!card) return false; // the steps say so themselves
-    // A sub-agent chat (#549) has no status: only its archive ends its review.
-    if (card.board === 'direct') {
-      if (card.status === 'archived') {
-        this.endRun(run.id, 'stopped', `chat ${card.id} was archived`);
-        return true;
-      }
-    }
-    // Blocked: the reviewer asked Master something mid-review; the run waits for the answer like the task does.
-    else if (card.status !== 'review' && card.status !== 'blocked') {
-      this.endRun(run.id, 'stopped', `${this.kanban.ref(card.id)} left In review (now ${card.status})`);
+    // A chat has no status: only its archive ends its review.
+    if (card.status === 'archived') {
+      this.endRun(run.id, 'stopped', `chat « ${card.title} » was archived`);
       return true;
     }
     const pr = this.prOf(run, null);
@@ -1932,7 +1734,7 @@ export class Workflows {
     if (exit === 'merged' && step.kind === 'action') {
       const run = this.runRow(runId);
       const chat = run.subject_card ? this.cardOrNull(run.subject_card) : null;
-      if (chat?.board === 'direct' && chat.status !== 'archived') this.tellChat(chat.id, `Your pull request was merged by the « ${this.row(run.workflow_id).name} » workflow: ${summary ?? 'merged'}.`);
+      if (chat && chat.status !== 'archived') this.tellChat(chat.id, `Your pull request was merged by the « ${this.row(run.workflow_id).name} » workflow: ${summary ?? 'merged'}.`);
     }
     this.follow(runId, step.node_id, exit);
   }
@@ -1975,12 +1777,10 @@ export class Workflows {
     if (!node || node.kind !== 'wait') return this.failStep(run.id, step, `step ${step.node_id} is no longer a Wait step`);
     const c = node.config;
     const card = run.subject_card ? this.cardOrNull(run.subject_card) : null;
-    if (!card) return this.failStep(run.id, step, `« ${stepTitle(node)} » waits on the run's task, and ${run.subject_card ? `task ${run.subject_card} was deleted` : `this run has none (started ${this.startedHow(run)})`}`);
+    if (!card) return this.failStep(run.id, step, `« ${stepTitle(node)} » waits on the run's chat, and ${run.subject_card ? `chat ${run.subject_card} was deleted` : `this run has none (started ${this.startedHow(run)})`}`);
     let hit: string | null = null;
-    if (c.for === 'unblocked') hit = card.status !== 'blocked' ? `${this.kanban.ref(card.id)} is ${card.status}` : null;
-    else if (c.for === 'status') hit = card.status === c.status ? `${this.kanban.ref(card.id)} is ${card.status}` : null;
-    else if (c.for === 'reply') {
-      // #423: you wrote in the run's task since the step started (an agent's or the engine's message doesn't count).
+    if (c.for === 'reply') {
+      // #423: you wrote in the run's chat since the step started (an agent's or the engine's message doesn't count).
       const text = this.lastUserText(card.id, step.started_at);
       hit = text !== null ? `you wrote: ${cut(text.replace(/\s+/g, ' ').trim(), 120)}` : null;
     }
@@ -2708,21 +2508,6 @@ export class Workflows {
     this.finishStep(run.id, step, 'not done', `${whoIs(d.agent)}'s run ${r.status}${r.error ? `: ${r.error}` : ''}${said ? ` (last words: ${cut(said, 300)})` : ''}`);
   }
 
-  /**
-   * The review the flow of prs.ts (before #263) started on the task's current request, if any: its review_started
-   * event (after the last review_requested) with the reviewer's run. Ended or not, the step adopts it.
-   */
-  private oldReview(cardId: string): { by: string; runId: string; eventId: number } | null {
-    const req = this.db.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM card_events WHERE card_id = ? AND kind = 'review_requested'").get(cardId) as { id: number };
-    const ev = this.db.prepare("SELECT id, payload FROM card_events WHERE card_id = ? AND kind = 'review_started' AND id > ? ORDER BY id DESC LIMIT 1").get(cardId, req.id) as
-      | { id: number; payload: string }
-      | undefined;
-    if (!ev) return null;
-    const p = JSON.parse(ev.payload) as { by?: string; runId?: string };
-    if (!p.by || !p.runId || !this.db.prepare('SELECT 1 FROM runs WHERE id = ?').get(p.runId)) return null;
-    return { by: p.by, runId: p.runId, eventId: ev.id };
-  }
-
   /** What the agent last wrote in the thread during its run. */
   private lastAgentText(cardId: string, agentId: string, seqBefore: number): string | null {
     const m = this.kanban
@@ -3059,7 +2844,7 @@ export class Workflows {
       id: r.id,
       name: r.name,
       enabled: !!r.enabled,
-      origin: r.origin === 'schedules' || r.origin === 'review' || r.origin === 'triage' ? r.origin : null,
+      origin: r.origin === 'schedules' || r.origin === 'review' ? r.origin : null,
       revision: r.revision,
       nextRunAt: r.next_run_at,
       lastFiredAt: r.last_fired_at,

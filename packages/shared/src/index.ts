@@ -20,31 +20,10 @@ import type { BrowserSelection, BrowserTab } from './browser.ts';
 import { PaneSees } from './pane.ts';
 import type { Project } from './projects.ts';
 
-/** Kanban statuses, in board order (design §7, §16). 'closed' = cancelled: nothing (more) is done; unlike 'done' it
- * doesn't satisfy a child's parents. */
-export const CARD_STATUSES = ['triage', 'todo', 'ready', 'running', 'blocked', 'review', 'done', 'closed', 'archived'] as const;
+/** A chat is live (done: no status of its own since Atlas v2, #562) or archived (read-only, still searchable). */
+export const CARD_STATUSES = ['done', 'archived'] as const;
 export const CardStatus = z.enum(CARD_STATUSES);
 export type CardStatus = z.infer<typeof CardStatus>;
-
-/** Why a card is blocked (design §7). */
-export const BLOCK_KINDS = ['needs_input', 'dependency', 'capability', 'transient'] as const;
-export const BlockKind = z.enum(BLOCK_KINDS);
-export type BlockKind = z.infer<typeof BlockKind>;
-
-export const Block = z.object({
-  kind: BlockKind,
-  reason: z.string(),
-  /** Suggested answers, recommended first. */
-  options: z.array(z.string()),
-  /** Transient blocks: when the dispatcher retries. */
-  until: z.string().nullable(),
-  /**
-   * « Needs secret X » (#207, #297): the secret this blocked task waits for (name and the agent's description, never a
-   * value). The chat, the task and the Inbox show a box to type its value (POST /api/cards/:id/secret).
-   */
-  secret: z.object({ name: z.string(), description: z.string() }).nullable().optional(),
-});
-export type Block = z.infer<typeof Block>;
 
 /* ── Images (#103) ─────────────────────────────────────────────────────────── */
 
@@ -55,11 +34,9 @@ export type ImageMediaType = z.infer<typeof ImageMediaType>;
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 /** Images per user message (of its ATTACH_MAX attachments). */
 export const IMAGE_MAX_PER_MESSAGE = 5;
-/** Images attached to a task (its description, #119), of its ATTACH_MAX attachments. */
-export const IMAGE_MAX_PER_TASK = 5;
-/** Any file attached to a message or a task (#348) over this size is refused. */
+/** Any file attached to a message (#348) over this size is refused. */
 export const FILE_MAX_BYTES = 100 * 1024 * 1024;
-/** Attachments (pictures and other files) per message, and per task (#348). */
+/** Attachments (pictures and other files) per message (#348). */
 export const ATTACH_MAX = 10;
 /** An id from POST /api/uploads (a staged file). */
 export const UploadId = z.string().regex(/^up_[a-z0-9-]+$/);
@@ -123,127 +100,46 @@ export const CardPr = z.object({
 export type CardPr = z.infer<typeof CardPr>;
 
 /**
- * What unsticks a stuck task (#237): retry_review starts the reviewer again, restart a new work run, ready moves a
- * todo whose parents are done to Ready, open just opens it (Master decides).
+ * A chat (Atlas v2, #562: the board, tasks and named agents are gone). Stored as a card on the direct board, run as the
+ * built-in chat (CHAT_AGENT) on its own model.
  */
-export const STALL_ACTIONS = ['retry_review', 'restart', 'ready', 'open'] as const;
-export const CardStall = z.object({
-  /** The rule that matched: the state it is stuck in. */
-  rule: z.enum(['review', 'running', 'ready', 'todo']),
-  /** Plain words, without the duration: « CI is green, no review is running ». */
-  reason: z.string(),
-  /** When the stuck stretch began (the card shows the time in state from statusSince). */
-  since: z.string(),
-  action: z.enum(STALL_ACTIONS),
-});
-export type CardStall = z.infer<typeof CardStall>;
-
-/** « 35 min », « 2 h », « 1 d »: a time in state, rounded down. */
-export function sinceLabel(iso: string, now = Date.now()): string {
-  const m = Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
-  if (m < 1) return 'now';
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} h`;
-  return `${Math.floor(h / 24)} d`;
-}
-
-/** The words for a status in « In review for 2 h » (stalls, #237). */
-export const STALL_STATE: Record<CardStall['rule'], string> = { review: 'In review', running: 'Working', ready: 'Ready', todo: 'Todo' };
-/** The card's stuck mark and Inbox text: « In review for 2 h: CI is green, no review is running ». */
-export const stallText = (s: CardStall, statusSince: string | null, now = Date.now()): string =>
-  `${STALL_STATE[s.rule]} for ${sinceLabel(statusSince ?? s.since, now)}: ${s.reason}`;
-
 export const Card = z.object({
   id: z.string(),
-  /** Board cards: sequential number shown as #N (never reused). Direct chats: null. */
-  number: z.number().int().nullable().default(null),
   title: z.string(),
-  body: z.string(),
   status: CardStatus,
-  assignee: z.string().nullable(),
-  priority: z.number().int(),
-  /** 'main': the kanban board. 'direct': the user's direct chat with the assignee (one per agent, never on the board). */
-  board: z.enum(['main', 'direct']).default('main'),
-  parents: z.array(z.string()),
-  /** Why it is blocked: only on a 'blocked' card, and a blocked card always needs the user (#131). */
-  block: Block.nullable(),
-  /**
-   * A temporary failure (rate limit, 5xx, plan paused until a reset, or task_block transient): the card waits in 'todo'
-   * and the dispatcher moves it to 'ready' at `at`. Not the user's problem, so not a block (#131).
-   */
-  retry: z.object({ at: z.string(), reason: z.string() }).nullable().default(null),
-  /** Plain-words reason a card isn't moving (« why not running »), computed from the tables. */
+  /** Plain-words reason a chat isn't moving (a sub-agent waiting for its turn, a folder being made), else null. */
   waiting: z.string().nullable(),
   conversationId: z.string(),
   createdBy: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
-  /** Model and effort chosen for this card/chat (null = the agent's model, the model's default effort). */
+  /** Model and effort chosen for this chat (null = its project's default model, then the app's; the model's default effort). */
   modelId: z.string().nullable().default(null),
   effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).nullable().default(null),
-  /** Direct chats: a better title is being generated by the model (at the user's 3rd message). */
+  /** A better title is being generated by the model (at the user's 3rd message). */
   naming: z.boolean().default(false),
-  /** Direct chats: its agent is running a turn right now (a direct chat's status stays 'done'; this is the live signal). */
+  /** Its agent is running a turn right now (the live signal). */
   working: z.boolean().default(false),
   /**
-   * Direct chats (#338): the agent's final reply (the message its run ended with) came while Master wasn't looking: bold
-   * name and a dot in the sidebar, counted on the Chats tab, the Dock and the title.
+   * The final reply (the message its run ended with) came while Master wasn't looking (#338): bold name and a dot in
+   * the sidebar, counted on the Chats tab, the Dock and the title.
    */
   unread: z.boolean().default(false),
-  /** Direct chats (#338): the last message Master has seen (0: none). The « New » line goes above the first one after it. */
+  /** The last message Master has seen (0: none). The « New » line goes above the first one after it. */
   readSeq: z.number().int().default(0),
-  /** The direct chat this card was created from (card_create in a chat): told when it finishes, closes, stops or needs the user. */
-  originCard: z.string().nullable().default(null),
-  /** A sub-agent chat (#542): the chat that started it with agent_run. null = a chat Master opened, or a task. */
+  /** A sub-agent chat (#542): the chat that started it with agent_run. null = a chat Master opened. */
   parentChat: z.string().nullable().default(null),
   /**
    * A chat opened by a workflow run (#560, decision 1a: a review chat, #549): kept out of the sidebar, shown in the
    * workflow's Runs and in the Inbox when it needs Master.
    */
   runChat: z.boolean().default(false),
-  /** Pictures attached to the task itself (#119): files in <data>/task-images/, shown to its assignee at each run. */
-  images: z.array(ImageBlock).default([]),
-  /** Other files attached to the task (#348), in <data>/task-images/ beside its pictures; the assignee gets a copy. */
-  files: z.array(TaskFile).default([]),
-  /** The agent that checks this task's pull requests while it is In review (#189); null = none yet. */
-  reviewer: z.string().nullable().default(null),
   /** Its pull requests (#189), oldest link first. */
   prs: z.array(CardPr).default([]),
-  /** The project it belongs to (#213): set at creation, never changes. */
+  /** Its project (#213): set at creation, never changes. FREE_PROJECT: a free chat. */
   projectId: z.string().default('atlas'),
-  /** Since when it is in its current status (#237): « In review · 2 h ». */
-  statusSince: z.string().nullable().default(null),
-  /** Stuck in its state with nothing moving it (#237): why, since when, and what the Inbox offers. Null = moving. */
-  stall: CardStall.nullable().default(null),
-  /**
-   * In review in a project whose Review workflow is off or deleted (#263): nothing reviews it. The task offers « Turn
-   * it on » and « Validate by hand ». null otherwise.
-   */
-  reviewOff: z.object({ projectId: z.string(), projectName: z.string(), workflowId: z.string().nullable() }).nullable().default(null),
-  /**
-   * In Triage in a project whose Triage workflow is off or deleted, with no Triage run on it (#423): nothing triages
-   * it. The task says so, with « Turn it on ». null otherwise.
-   */
-  triageOff: z.object({ projectId: z.string(), projectName: z.string(), workflowId: z.string().nullable() }).nullable().default(null),
 });
 export type Card = z.infer<typeof Card>;
-
-export const CreateCard = z.object({
-  title: z.string().trim().min(1).max(200),
-  body: z.string().max(20_000).default(''),
-  status: CardStatus.default('triage'),
-  assignee: z.string().nullable().default(null),
-  priority: z.number().int().default(0),
-  parents: z.array(z.string()).default([]),
-  /** Staged images (POST /api/uploads) to attach to the new task (#119): the API moves them, the row lists them. */
-  uploads: z.array(UploadId).max(ATTACH_MAX).default([]),
-  /** Its project (#213), fixed for good; omitted = the default project (the oldest active one). */
-  projectId: z.string().min(1).optional(),
-});
-export type CreateCard = z.input<typeof CreateCard>;
-/** POST /api/cards/:id/images: staged files (pictures or others, #348) added to an existing task. */
-export const AddCardImages = z.object({ uploads: z.array(UploadId).min(1).max(ATTACH_MAX) });
 
 /** How hard the model thinks: Claude output_config.effort, OpenAI reasoning.effort; Ollama gets low/medium/high. */
 export const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -251,16 +147,13 @@ export type Effort = z.infer<typeof Effort>;
 
 export const UpdateCard = z
   .object({
-    /** This card's or chat's model instead of its agent's; null = the agent's model. */
+    /** This chat's model; null = its project's default (then the app's). */
     modelId: z.string().nullable(),
     /** null = the model's default effort. */
     effort: Effort.nullable(),
     title: z.string().trim().min(1).max(200),
-    body: z.string().max(20_000),
-    status: CardStatus,
-    assignee: z.string().nullable(),
-    priority: z.number().int(),
-    parents: z.array(z.string()),
+    /** Archive the chat (out of the sidebar; the row stays, searchable). */
+    status: z.literal('archived'),
   })
   .partial();
 export type UpdateCard = z.infer<typeof UpdateCard>;
@@ -392,8 +285,8 @@ export type Upload =
 
 export const RUN_STATUSES = ['running', 'done', 'failed', 'stopped', 'interrupted'] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
-/** 'triage': runs of the dispatcher's triage before #423 (history only: a Triage workflow's step runs as 'work'). */
-export const RUN_KINDS = ['chat', 'work', 'triage'] as const;
+/** Every run is a chat's (Atlas v2, #562: no work or triage runs). */
+export const RUN_KINDS = ['chat'] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
 
 export interface Run {
@@ -410,9 +303,6 @@ export interface Run {
 }
 
 /** The prompts that start an agent without a user message (author 'system'): the chat shows them as rows (#66). */
-export const WORK_KICK = 'This card is ready and assigned to you. Do it.';
-/** The kick of the dispatcher's triage before #423: old transcripts still show it. */
-export const TRIAGE_KICK = 'New card in triage. Triage it.';
 export const RESUME_KICK = 'The engine restarted during your work. Continue where you left off.';
 
 /** A run that ended without finishing (failed, stopped, interrupted): a row in the chat. `next`: when the card's next run started. */
@@ -579,45 +469,8 @@ export interface ToolCallTiming {
  */
 export type ToolCallDetail = { kind: 'edit'; lines: number[] } | { kind: 'write'; created: boolean; before: string | null };
 
-export interface Agent {
-  id: string;
-  rolePrompt: string;
-  modelId: string;
-  /** Default effort (#380), sent when the chat or task has effort on Auto; null = the model's default. */
-  effort: Effort | null;
-  workdir: string | null;
-  enabled: boolean;
-  /** Work runs this agent may have at once. */
-  maxRuns: number;
-  /**
-   * Its main chat (v3) in the default project: the direct chat the sidebar and voice open; null until first opened.
-   * One per project (#214): `Project.members[].mainChat`.
-   */
-  mainChat: string | null;
-}
 /** Starts a user message that came by voice (speech-to-text): the agent answers it in short spoken sentences. */
 export const VOICE_MARK = '🎙 ';
-export const UpdateAgent = z
-  .object({
-    rolePrompt: z.string().max(50_000),
-    modelId: z.string(),
-    effort: Effort.nullable(),
-    workdir: z.string().nullable(),
-    enabled: z.boolean(),
-    maxRuns: z.number().int().min(1).max(10),
-  })
-  .partial();
-export type UpdateAgent = z.infer<typeof UpdateAgent>;
-export const CreateAgent = z.object({
-  id: z.string().regex(/^[a-z][a-z0-9_-]{1,30}$/, 'lowercase letters, digits, - or _'),
-  rolePrompt: z.string().max(50_000).default(''),
-  modelId: z.string(),
-  effort: Effort.nullable().default(null),
-  workdir: z.string().nullable().default(null),
-  maxRuns: z.number().int().min(1).max(10).default(1),
-});
-export type CreateAgent = z.input<typeof CreateAgent>;
-
 export interface Settings {
   /** The human's name, as agents address them (asked on first launch; null until then). */
   userName: string | null;
@@ -791,7 +644,8 @@ export const MemoryKind = z.enum(['rule', 'preference', 'fact', 'project']);
 export type MemoryKind = z.infer<typeof MemoryKind>;
 export const MemoryStatus = z.enum(['active', 'stale', 'archived']);
 export type MemoryStatus = z.infer<typeof MemoryStatus>;
-export const MemoryScope = z.string().regex(/^(global|shared|agent:[a-z][a-z0-9_-]*)$/, 'global, shared or agent:<id>');
+/** global: every project; shared: one project's (its chats). Agents' private scopes went with named agents (#562). */
+export const MemoryScope = z.enum(['global', 'shared']);
 export const GLOBAL_SCOPE = 'global';
 export interface Memory {
   id: number;
@@ -980,31 +834,28 @@ export const TimeTrigger = z.object({
   at: z.iso.datetime({ offset: true }).nullable().default(null),
   timezone: z.string().refine(isTimeZone, 'unknown time zone (use an IANA name like Europe/Paris)'),
 });
-/** Task events a workflow can start on (#258), written with the change that caused them. */
-export const TASK_EVENTS = ['created', 'status_changed', 'assignee_changed', 'review_requested', 'blocked', 'done'] as const;
+/**
+ * Chat events a workflow can start on: since Atlas v2 (#562) only review_requested, a chat linking its PR (pr_link)
+ * to ask for a review. The trigger keeps its kind 'task' (stored graphs), shown as « When a chat asks for review ».
+ */
+export const TASK_EVENTS = ['review_requested'] as const;
 export type TaskEvent = (typeof TASK_EVENTS)[number];
-/** Pull request events (#258), seen when Atlas reads a linked PR from GitHub (opened = linked to a task). */
+/** Pull request events (#258), seen when Atlas reads a PR a chat linked from GitHub (opened = linked). */
 export const PR_EVENTS = ['opened', 'pushed', 'ci_finished', 'conflict', 'validated', 'merged', 'closed'] as const;
 export type PrEvent = (typeof PR_EVENTS)[number];
-/** Runs on the same task or PR per hour before the workflow turns itself off (the loop guard, #258). */
+/** Runs on the same chat or PR per hour before the workflow turns itself off (the loop guard, #258). */
 export const LOOP_GUARD_DEFAULT = 5;
 const eventTriggerBase = {
-  /** Only when the task (after the event) is in one of these statuses; status_changed: the new status. Empty = any. */
-  status: z.array(CardStatus).max(CARD_STATUSES.length).default([]),
-  /** Only when the task is assigned to one of these agents. Empty = anyone, or nobody. */
-  assignee: z.array(z.string().min(1)).max(50).default([]),
-  /** The loop guard: runs on the same task or PR in one hour; one more turns the workflow off. */
+  /** The loop guard: runs on the same chat or PR in one hour; one more turns the workflow off. */
   maxRunsPerHour: z.number().int().min(1).max(100).default(LOOP_GUARD_DEFAULT),
 };
-/** On a task event. A workflow with a project only sees its project's tasks; a global one sees every project's. */
+/** « When a chat asks for review ». A workflow with a project only sees its project's chats; a global one every project's. */
 export const TaskTrigger = z.object({
   kind: z.literal('task'),
   event: z.enum(TASK_EVENTS),
-  /** status_changed only: the status it left. Empty = any. */
-  from: z.array(CardStatus).max(CARD_STATUSES.length).default([]),
   ...eventTriggerBase,
 });
-/** On a pull request event of a task's linked PR. status / assignee filter the PR's task. */
+/** On a pull request event of a PR a chat linked. */
 export const PrTrigger = z.object({
   kind: z.literal('pr'),
   event: z.enum(PR_EVENTS),
@@ -1046,41 +897,29 @@ export const WebhookTrigger = z.object({
 export const TriggerConfig = z.discriminatedUnion('kind', [TimeTrigger, z.object({ kind: z.literal('manual') }), TaskTrigger, PrTrigger, WebhookTrigger]);
 export type TriggerConfig = z.infer<typeof TriggerConfig>;
 /**
- * An agent gets the prompt as a task: a new task each run, or one task reopened each run that keeps the history; or
- * (#273) in the thread of the run's task (exits done / not done; with « Verdict on the PR », #334: approved / changes
- * asked from its agent's pr_validate verdict).
+ * A chat step (#561, Atlas v2): a chat without a named agent on `modelId`, in the workflow's project, gets the prompt.
+ * Its chat: newTaskEachRun → a new chat each run; else one chat that keeps its history; inThread → the run's own chat:
+ * with newTaskEachRun « In a new chat under the one that asked » (a PR's review: « Review · PR N »), else « In the
+ * asking chat » (exits done / not done; with « Verdict on the PR », #334: approved / changes asked from pr_validate).
  */
 export const AgentStepConfig = z.object({
   title: z.string().trim().max(200).default(''),
-  /** null: not chosen yet (a run reaching it couldn't run and says so). */
-  agentId: z.string().min(1).nullable().default(null),
-  /** Fields: {{task.title}}, {{pr.url}}, {{steps.<id>.summary}}… (GET /api/workflows/:id/fields); an unknown one fails the step. */
+  /** null: not picked yet (the workflow can't be turned on, a run reaching it couldn't run). */
+  modelId: z.string().min(1).nullable().default(null),
+  /** The step's effort; null = the model's default. */
+  effort: Effort.nullable().default(null),
+  /** Fields: {{chat.title}}, {{pr.url}}, {{steps.<id>.summary}}… (GET /api/workflows/:id/fields); an unknown one fails the step. */
   prompt: z.string().max(20_000).default(''),
   newTaskEachRun: z.boolean().default(false),
-  /** Works in the thread of the run's task (#273): its history and PRs stay, the assignee stays; no task of its own. */
+  /** Works in the run's own chat (#273), or under it with newTaskEachRun. */
   inThread: z.boolean().optional(),
-  /**
-   * inThread only (#334): « Verdict on the PR ». While the step runs its agent is the task's reviewer (pr_validate is
-   * offered to it) and the exits are approved / changes asked. Generic: any agent, any workflow.
-   */
+  /** inThread only (#334): « Verdict on the PR »: the chat gets pr_validate; exits approved / changes asked. */
   verdict: z.boolean().optional(),
-  /**
-   * A model step (#561, Atlas v2): present (even null) = the step runs a chat without a named agent on this model, in the
-   * workflow's project; null = not picked yet (the workflow can't be turned on, a run reaching it couldn't run).
-   * Absent = an older step that names an agent (`agentId`), kept until task 4. Its chat: newTaskEachRun → a new chat
-   * each run; else one chat that keeps its history; inThread → the run's own chat: when it is a chat, newTaskEachRun
-   * → « In a new chat under the one that asked » (a PR's review: « Review · PR N »), else « In the asking chat ».
-   */
-  modelId: z.string().min(1).nullable().optional(),
-  /** A model step's effort; null or absent = the model's default. */
-  effort: Effort.nullable().optional(),
 });
-/** A model step (#561): it picks a model (modelId present), not an agent. */
-export const isModelStep = (c: { modelId?: string | null }): boolean => c.modelId !== undefined;
-/** How a model step's chat lives (#561): the three choices of its panel, stored as newTaskEachRun / inThread. */
+/** How a chat step's chat lives (#561): the three choices of its panel, stored as newTaskEachRun / inThread. */
 export type StepChatMode = 'new' | 'keep' | 'thread';
 export const chatModeOf = (c: { newTaskEachRun?: boolean; inThread?: boolean }): StepChatMode => (c.inThread ? 'thread' : c.newTaskEachRun ? 'new' : 'keep');
-/** A task blocked on Master in the Inbox, with Approve / Reject. */
+/** Waits in the Inbox for Master's Approve / Reject. */
 export const ApprovalConfig = z.object({ title: z.string().trim().max(200).default(''), question: z.string().max(5_000).default('') });
 /**
  * Nothing judged by a model. ranFewer: « step `node` ran fewer than N times » (a loop guard); summaryContains: the
@@ -1092,16 +931,13 @@ export const ConditionConfig = z.discriminatedUnion('test', [
   z.object({ test: z.literal('fields'), title: z.string().trim().max(200).default(''), match: z.enum(['all', 'any']).default('all'), tests: z.array(FieldTest).min(1).max(20) }),
 ]);
 export type ConditionConfig = z.infer<typeof ConditionConfig>;
-/** Statuses an action may set (running is the dispatcher's, review comes with a PR, blocked needs a question). */
-export const ACTION_STATUSES = ['triage', 'todo', 'ready', 'done', 'closed'] as const;
 /**
- * Action (#261): Atlas does it, no model. setStatus / setAssignee (with an optional note in the task's thread) and
- * notify: exit done; mergePr: validate + merge the run's PR with the project's gate (pr_validate's), exits merged /
- * refused. Texts take {{field}}. « Run a command » comes in #273.
+ * Action (#261): Atlas does it, no model. tellChat (« Back to the chat », #562): its note goes to the run's chat; notify:
+ * exit done; mergePr: validate + merge the run's PR with the project's gate (pr_validate's), exits merged / refused;
+ * command (#273). Texts take {{field}}.
  */
 export const ActionConfig = z.discriminatedUnion('do', [
-  z.object({ do: z.literal('setStatus'), title: z.string().trim().max(200).default(''), status: z.enum(ACTION_STATUSES), note: z.string().max(5_000).default('') }),
-  z.object({ do: z.literal('setAssignee'), title: z.string().trim().max(200).default(''), assignee: z.string().min(1).nullable(), note: z.string().max(5_000).default('') }),
+  z.object({ do: z.literal('tellChat'), title: z.string().trim().max(200).default(''), note: z.string().max(5_000).default('') }),
   /**
    * `when` (#549): « by itself » merges right after the review's ok; « accept » waits for Master's Accept (Inbox → Needs
    * you, the PR with its proof), then merges at the head Master saw; « Send back… » takes « refused » with Master's words.
@@ -1124,23 +960,18 @@ export const ActionConfig = z.discriminatedUnion('do', [
 ]);
 export type ActionConfig = z.infer<typeof ActionConfig>;
 /**
- * What a Wait step waits for (#261), read from the stored task and its PR (what Atlas last read from GitHub):
- * ciFinished (CI success or failure on the head), ciGreen, conflict, merged (the PR), unblocked (the task leaves
- * Blocked), status (the task is in `status`), reply (#423: you wrote in the run's task since the step started).
- * Already true when the step starts: it goes on at once.
+ * What a Wait step waits for (#261), read from the run's chat and its PR (what Atlas last read from GitHub): ciFinished
+ * (CI success or failure on the head), ciGreen, conflict, merged (the PR), reply (#423: you wrote in the run's chat
+ * since the step started). Already true when the step starts: it goes on at once.
  */
-export const WAIT_FOR = ['ciFinished', 'ciGreen', 'conflict', 'merged', 'unblocked', 'status', 'reply'] as const;
+export const WAIT_FOR = ['ciFinished', 'ciGreen', 'conflict', 'merged', 'reply'] as const;
 export type WaitFor = (typeof WAIT_FOR)[number];
-export const WaitConfig = z
-  .object({
-    title: z.string().trim().max(200).default(''),
-    for: z.enum(WAIT_FOR),
-    /** for: status only. */
-    status: CardStatus.nullable().default(null),
-    /** The time limit, in minutes (at most 30 days): then the « timed out » exit. */
-    limitMin: z.number().int().min(1).max(43_200),
-  })
-  .refine((c) => c.for !== 'status' || c.status, { message: 'waiting for a status: say which one', path: ['status'] });
+export const WaitConfig = z.object({
+  title: z.string().trim().max(200).default(''),
+  for: z.enum(WAIT_FOR),
+  /** The time limit, in minutes (at most 30 days): then the « timed out » exit. */
+  limitMin: z.number().int().min(1).max(43_200),
+});
 export type WaitConfig = z.infer<typeof WaitConfig>;
 const nodeBase = { id: z.string().trim().min(1).max(40), x: z.number().finite(), y: z.number().finite() };
 export const WorkflowNode = z.discriminatedUnion('kind', [
@@ -1282,11 +1113,8 @@ export interface Workflow extends WorkflowGraph {
   name: string;
   /** Off: the trigger doesn't fire; Run now still works. */
   enabled: boolean;
-  /**
-   * 'schedules': migrated from a schedule (#170); 'review': its project's default Review workflow (#263); 'triage':
-   * its project's default Triage workflow (#423).
-   */
-  origin: 'schedules' | 'review' | 'triage' | null;
+  /** 'schedules': migrated from a schedule (#170); 'review': its project's Review workflow (#263). */
+  origin: 'schedules' | 'review' | null;
   /** Bumped by every graph save: a save from an older revision is refused. */
   revision: number;
   nextRunAt: string | null;
@@ -1927,27 +1755,22 @@ export const UpdateAccount = z
 export type UpdateAccount = z.infer<typeof UpdateAccount>;
 
 /**
- * Secrets (#206): API keys, tokens and URLs agents use in shell commands as $NAME, and the model keys Atlas itself uses.
+ * Secrets (#206): API keys, tokens and URLs chats use in shell commands as $NAME, and the model keys Atlas itself uses.
  * The value lives only in the secret store (OS keychain); this is the metadata (table `secrets`). No route returns a value.
  */
 export const SECRET_NAME_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 export type SecretKind = 'model_key' | 'agent';
-/** Who gets an agent secret: nobody (default), the listed agents, or every agent. Model keys are always 'none'. */
-export type SecretGrant = 'none' | 'agents' | 'all';
 export interface SecretInfo {
   name: string;
   description: string;
   kind: SecretKind;
-  grant: SecretGrant;
-  /** The agents of grant 'agents' (empty otherwise). */
-  agents: string[];
-  /** Null = global (every project); else the project that owns it: only its runs get it, only its members can be granted it. */
+  /** Null = global (grantable to any project); else the project that owns it: only that project can be granted it. */
   project: string | null;
-  /** #559: the projects it is granted to: every run in one of them gets it, whatever agent runs it. */
+  /** #559: the projects it is granted to: every chat of one of them gets it (#562: the only grant). */
   projects: string[];
-  /** False when the row exists but the store holds no value (a crash between the two writes, or an agent's request). */
+  /** False when the row exists but the store holds no value (a crash between the two writes). */
   hasValue: boolean;
-  /** 'user' or an agent id. */
+  /** 'user', or 'chat' (secret_set). */
   createdBy: string;
   createdCard: string | null;
   createdAt: string;
@@ -1955,8 +1778,6 @@ export interface SecretInfo {
   updatedBy: string;
   lastUsedAt: string | null;
   lastUsedBy: string | null;
-  /** « Needs secret X » (#207): the blocked task that waits for this value (or grant); it restarts by itself then. */
-  waitingCard: string | null;
 }
 /**
  * Where secret values are kept (#208): 'keychain' (desktop, always open), 'file' (server: secrets.enc, locked until its
@@ -1988,19 +1809,11 @@ export const CreateSecret = z
     name: z.string().regex(SECRET_NAME_RE, 'letters A-Z, digits and _, starting with a letter'),
     description: z.string().trim().max(500).default(''),
     value: z.string().trim().min(1),
-    grant: z.enum(['none', 'agents', 'all']).default('none'),
-    agents: z.array(z.string()).default([]),
-    /** Null = global; a project id (or name): only that project's runs get it (#215). */
+    /** Null = global; a project id (or name): only that project can be granted it (#215). */
     project: z.string().min(1).nullable().default(null),
   })
   .strict();
 export type CreateSecret = z.infer<typeof CreateSecret>;
-/**
- * POST /api/cards/:id/secret (#297): the value of the secret a blocked task waits for, typed in its box. Stored like
- * Settings → Secrets, granted to the task's agent, the task restarts. Answer: 204, never the value.
- */
-export const SaveCardSecret = z.object({ value: z.string() }).strict();
-export type SaveCardSecret = z.infer<typeof SaveCardSecret>;
 /** POST /api/secrets/unlock (server): the secrets password, kept in memory only. */
 export const UnlockSecrets = z.object({ password: z.string().min(1).max(1024) }).strict();
 export type UnlockSecrets = z.infer<typeof UnlockSecrets>;
@@ -2009,7 +1822,7 @@ export const SecretsPassword = z.object({ current: z.string().min(1).max(1024).o
 export type SecretsPassword = z.infer<typeof SecretsPassword>;
 /** Names are fixed after creation; the value changes through PUT /api/secrets/:name only. */
 export const UpdateSecret = z
-  .object({ description: z.string().trim().max(500), grant: z.enum(['none', 'agents', 'all']), agents: z.array(z.string()), project: z.string().min(1).nullable() })
+  .object({ description: z.string().trim().max(500), project: z.string().min(1).nullable() })
   .partial()
   .strict();
 export type UpdateSecret = z.infer<typeof UpdateSecret>;

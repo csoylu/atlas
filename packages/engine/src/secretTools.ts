@@ -6,7 +6,7 @@ import { specsOf } from './toolSpec.ts';
 import { SandboxUnavailable, spawnAgentCommand, type SandboxScope } from './sandbox.ts';
 
 /**
- * secret_set and secret_delete (#207). No tool ever reads a value: an agent stores one (from a command's output it
+ * secret_set and secret_delete (#207). No tool ever reads a value: a chat stores one (from a command's output it
  * never sees, or typed in the call) and uses it as $NAME in its shell commands.
  */
 export interface SecretToolContext {
@@ -14,11 +14,11 @@ export interface SecretToolContext {
   agentId: string;
   /** The run's project (#215): a new secret belongs to it; only its own and global ones are visible. */
   projectId: string;
-  /** The task it works on (created_card); null in a direct chat. */
+  /** The chat it comes from (created_card). */
   cardId: string | null;
   workdir: string;
   signal: AbortSignal;
-  /** The agent's shell environment for this command (login PATH, its granted secrets). */
+  /** The chat's shell environment for this command (login PATH, its project's secrets). */
   env: (command: string) => Promise<NodeJS.ProcessEnv>;
   /** The sandbox of this workspace (#298): the command runs in it like any shell command. */
   sandbox?: SandboxScope | null;
@@ -46,11 +46,11 @@ const SPECS = {
     description:
       'Store a secret (API key, token, password) as $NAME for your shell commands. Prefer command: run in your workdir, ' +
       'its stdout is stored unseen by you, the transcript and the provider; value: hidden in the transcript, but the provider sees it. ' +
-      "Yours alone, in this project; you change or delete only secrets you created. Never print a value.",
+      "Granted to this project's chats; you change or delete only secrets a chat created. Never print a value.",
     input: SecretSet,
   },
   secret_delete: {
-    description: 'Delete a secret you created (value and entry).',
+    description: 'Delete a secret a chat created (value and entry).',
     input: SecretDelete,
   },
 } as const;
@@ -78,7 +78,7 @@ export async function runSecretTool(name: string, input: unknown, ctx: SecretToo
   try {
     if (name === 'secret_delete') {
       const { name: n } = SecretDelete.parse(input);
-      ctx.secrets.agentDelete(ctx.agentId, ctx.projectId, n);
+      ctx.secrets.agentDelete(ctx.projectId, n);
       return { output: `deleted ${n}`, isError: false };
     }
     const parsed = SecretSet.safeParse(input);
@@ -87,9 +87,9 @@ export async function runSecretTool(name: string, input: unknown, ctx: SecretToo
     const value = i.command !== undefined ? await valueOf(i.command, ctx) : i.value!;
     const v = value.trim();
     if (!v) throw new Error(i.command !== undefined ? 'the command printed nothing on stdout: nothing stored' : 'the value is empty: nothing stored');
-    const { created } = ctx.secrets.agentSet(ctx.agentId, ctx.projectId, ctx.cardId, i.name, v, i.description);
+    const { created } = ctx.secrets.agentSet(ctx.projectId, ctx.cardId, i.name, v, i.description);
     const short = v.length < 8 ? ' (under 8 chars: too short to be hidden from outputs)' : '';
-    return { output: `stored ${i.name}, ${v.length} chars${created ? ', granted to you only' : ' (replaced its value)'}${short}. Use it as $${i.name} in shell commands.`, isError: false };
+    return { output: `stored ${i.name}, ${v.length} chars${created ? ', granted to this project' : ' (replaced its value)'}${short}. Use it as $${i.name} in shell commands.`, isError: false };
   } catch (e) {
     if (e instanceof SandboxUnavailable) throw e; // fail closed: the run stops with it (#298 §1.6)
     return { output: e instanceof Error ? e.message : String(e), isError: true };

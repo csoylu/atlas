@@ -4,3 +4,5 @@
 DROP TABLE agent_messages;
 DROP TABLE card_counter;
 DROP TABLE project_members;
+-- Every run is a chat's now (no work or triage runs): the runs left (chats, workflow step chats) read as chat runs.
+UPDATE runs SET kind = 'chat' WHERE kind != 'chat';

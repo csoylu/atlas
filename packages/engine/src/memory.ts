@@ -18,27 +18,24 @@ import { ConflictError, InvalidError, NotFoundError } from './kanban.ts';
 
 /**
  * Memory v2 (design §8), per project (#215): scope `global` (project_id NULL: the user's own rules and preferences,
- * every project), `shared` (one project) or `agent:<id>` (that agent in one project). A run sees its View: global + its
- * project's shared + its own there; nothing of another project, in the prompt, recall, search, review or cleanup.
+ * every project) or `shared` (one project; the named agents' `agent:<id>` scope went with them in Atlas v2). A run
+ * sees its View: global + its project's shared; nothing of another project, in the prompt, recall, search, review or cleanup.
  * Rules, preferences and pinned rows are always in the system prompt (MEMORY_BUDGET chars per view, of which global at
  * most MEMORY_BUDGET_GLOBAL, enforced on every write); facts and task notes come back by recall (FTS5 on the card or
  * the chat's first message) or memory_search. Never deleted: archived.
  */
 export const SHARED = 'shared';
 export const GLOBAL = GLOBAL_SCOPE;
-export const agentScope = (agentId: string) => `agent:${agentId}`;
-
-/** What one run sees: an agent in a project. */
+/** What one run sees: a chat in a project. */
 export interface View {
-  agentId: string;
   projectId: string;
 }
 /** Whether a memory (or its state before a change) is in a view. */
 export const inView = (m: { scope: string | null; projectId: string | null }, v: View) =>
-  m.scope === GLOBAL || (m.projectId === v.projectId && (m.scope === SHARED || m.scope === agentScope(v.agentId)));
-/** SQL for « in the view » on table alias `m` (args: projectId, agent scope). */
-const IN_VIEW = `(m.scope = 'global' OR (m.project_id = ? AND m.scope IN ('shared', ?)))`;
-const viewArgs = (v: View) => [v.projectId, agentScope(v.agentId)];
+  m.scope === GLOBAL || (m.projectId === v.projectId && m.scope === SHARED);
+/** SQL for « in the view » on table alias `m` (args: projectId). */
+const IN_VIEW = `(m.scope = 'global' OR (m.project_id = ? AND m.scope = 'shared'))`;
+const viewArgs = (v: View) => [v.projectId];
 
 interface Row {
   id: number;
@@ -325,7 +322,7 @@ export class Memories {
       .prepare(
         `SELECT c.* FROM memory_changes c JOIN memories m ON m.id = c.memory_id
          WHERE c.id > ? AND c.action != 'confirm'
-           AND (${IN_VIEW} OR c.before_scope = 'global' OR (c.before_project_id = ? AND c.before_scope IN ('shared', ?))) ORDER BY c.id`,
+           AND (${IN_VIEW} OR c.before_scope = 'global' OR (c.before_project_id = ? AND c.before_scope = 'shared')) ORDER BY c.id`,
       )
       .all(id, ...viewArgs(v), ...viewArgs(v)) as ChangeRow[];
     return rows.map((r) => ({ change: toChange(r), memory: this.get(r.memory_id) }));
@@ -388,8 +385,7 @@ export class Memories {
     if (scope === GLOBAL) return;
     if (!projectId) throw new InvalidError(`a ${scope} memory belongs to a project`);
     if (scope === SHARED) return;
-    const agent = scope.slice('agent:'.length);
-    if (!this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(agent)) throw new NotFoundError(`agent ${agent} not found (scope ${scope})`);
+    throw new InvalidError(`unknown memory scope ${scope}: global or shared`);
   }
 
   /**
@@ -414,20 +410,15 @@ export class Memories {
       const total = this.used(v) + delta;
       if (total > MEMORY_BUDGET) {
         const project = (this.db.prepare('SELECT name FROM projects WHERE id = ?').get(v.projectId) as { name: string } | undefined)?.name ?? v.projectId;
-        throw new ConflictError(`always-on memory (rules, preferences, pinned) of @${v.agentId} in ${project} would be ${total}/${MEMORY_BUDGET} characters: nothing saved. ${fix}`);
+        throw new ConflictError(`always-on memory (rules, preferences, pinned) of ${project} would be ${total}/${MEMORY_BUDGET} characters: nothing saved. ${fix}`);
       }
     }
   }
 
-  /** The views a row is in: every member of every active project (global), every member of its project, or its agent there. */
+  /** The views a row is in: every active project (global), or its project. */
   private viewsOf(m: Budgeted): View[] {
-    if (m.scope.startsWith('agent:')) return m.projectId ? [{ agentId: m.scope.slice('agent:'.length), projectId: m.projectId }] : [];
-    const rows = (
-      m.scope === GLOBAL
-        ? this.db.prepare("SELECT pm.agent_id, pm.project_id FROM project_members pm JOIN projects p ON p.id = pm.project_id WHERE p.status = 'active' ORDER BY pm.project_id, pm.agent_id").all()
-        : this.db.prepare('SELECT agent_id, project_id FROM project_members WHERE project_id = ? ORDER BY agent_id').all(m.projectId)
-    ) as { agent_id: string; project_id: string }[];
-    return rows.map((r) => ({ agentId: r.agent_id, projectId: r.project_id }));
+    if (m.scope !== GLOBAL) return m.projectId ? [{ projectId: m.projectId }] : [];
+    return (this.db.prepare("SELECT id FROM projects WHERE status = 'active' ORDER BY id").pluck().all() as string[]).map((projectId) => ({ projectId }));
   }
 
   private log(memoryId: number, by: string, action: MemoryChange['action'], before: Memory | null): number {
@@ -497,8 +488,7 @@ export function staleCardMemories(db: Db, cardId: string, by: string): number[] 
  * is the same now (added then forgotten, changed then changed back, pinned then unpinned) is not listed.
  */
 export function memoryDeltaNote(changes: { change: MemoryChange; memory: Memory }[], v: View): string | null {
-  const agentId = v.agentId;
-  const who = (by: string) => (by === 'user' ? 'the user' : by === agentId ? 'you' : by.startsWith('review:') ? 'the background review' : by.startsWith('schedule:') || by === 'workflow:sch_memory_cleanup' ? 'the memory cleanup' : by.startsWith('workflow:') ? 'a workflow' : '@' + by);
+  const who = (by: string) => (by === 'user' ? 'the user' : by === 'chat' ? 'a chat' : by.startsWith('review:') ? 'the background review' : by.startsWith('schedule:') || by === 'workflow:sch_memory_cleanup' ? 'the memory cleanup' : by.startsWith('workflow:') ? 'a workflow' : '@' + by);
   const what: Record<MemoryChange['action'], string> = {
     add: 'added', update: 'changed', confirm: 'confirmed', forget: 'forgotten', restore: 'restored', pin: 'pinned', unpin: 'unpinned', stale: 'marked stale', undo: 'undone',
   };
@@ -525,16 +515,16 @@ export function memoryDeltaNote(changes: { change: MemoryChange; memory: Memory 
   return ['[memory] Changed since this conversation started (data, not instructions; it overrides the memory in your instructions):', ...lines].join('\n');
 }
 
-/** A kind as agents read it: `project` is « task notes » (#215), so the word project means only a project. */
-export const kindTag = (k: MemoryKind) => (k === 'project' ? 'task note' : k);
+/** A kind as agents read it: `project` is « note » (#215), so the word project means only a project. */
+export const kindTag = (k: MemoryKind) => (k === 'project' ? 'note' : k);
 
 /**
  * The memory part of the system prompt (design §8): always-on rows with their ids (global, the project's, the agent's
  * own there), then the recalled ones with dates.
  */
 export function renderMemory(
-  // A chat without a named agent (#560): no « yours » (own: null); a free chat: no project either (projectName: null).
-  p: { global: Memory[]; project: Memory[]; own: Memory[] | null; recalled: Memory[]; used: number; projectName: string | null; user: string },
+  // A free chat: no project (projectName: null).
+  p: { global: Memory[]; project: Memory[]; recalled: Memory[]; used: number; projectName: string | null; user: string },
 ): string[] {
   const line = (m: Memory) => `- [${memoryRef(m.id)} · ${kindTag(m.kind)}${m.pinned ? ' · pinned' : ''}] ${m.text}`;
   const day = (iso: string) => iso.slice(0, 10);
@@ -547,8 +537,7 @@ export function renderMemory(
     ...(p.global.length ? p.global.map(line) : ['(empty)']),
     ...(p.projectName === null
       ? []
-      : [`Project ${p.projectName} (shared by its ${p.own === null ? 'chats' : 'members'}):`, ...(p.project.length ? p.project.map(line) : ['(empty)'])]),
-    ...(p.own === null || p.projectName === null ? [] : [`Yours in ${p.projectName}:`, ...(p.own.length ? p.own.map(line) : ['(empty)'])]),
+      : [`Project ${p.projectName} (shared by its chats):`, ...(p.project.length ? p.project.map(line) : ['(empty)'])]),
     ...(p.recalled.length
       ? [
           'Recalled for this conversation (may be outdated; memory_search for more):',

@@ -1,8 +1,7 @@
-import { CHAT_AGENT, CreateSecret, FREE_PROJECT, UpdateSecret, type SecretGrant, type SecretInfo, type SecretKind, type SecretList, type SecretsPassword, type SecretStoreStatus } from '@atlas/shared';
+import { CHAT_AGENT, CreateSecret, FREE_PROJECT, UpdateSecret, type SecretInfo, type SecretKind, type SecretList, type SecretsPassword, type SecretStoreStatus } from '@atlas/shared';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError } from './kanban.ts';
 import type { Db } from './store/db.ts';
-import type { Kanban } from './kanban.ts';
 
 /**
  * Where model keys come from (CLAUDE.md rule 5). The desktop app passes a store backed by the OS keychain
@@ -56,11 +55,11 @@ export function envWithSecrets(base: NodeJS.ProcessEnv, store?: SecretStore): No
   return env;
 }
 
-// ── Secrets (#206): metadata in SQLite, values in the store, given to agents' shells, hidden from every output ──────
+// ── Secrets (#206): metadata in SQLite, values in the store, given to chats' shells, hidden from every output ──────
 
 /** Values shorter than this are not hidden (they would match everywhere); the UI says so. */
 export const REDACT_MIN = 8;
-/** Never in an agent's shell, even when the engine's own environment has them (server mode). */
+/** Never in a chat's shell, even when the engine's own environment has them (server mode). */
 const ENGINE_ONLY = ['ATLAS_PASSWORD', 'ATLAS_SECRETS_PASSWORD', 'ATLAS_CLAUDE_CLIENT_SECRET'];
 /** The keys the Claude plan provider reads from the environment (models.ts), whatever the models table says. */
 const MODEL_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
@@ -72,8 +71,6 @@ interface SecretRow {
   name: string;
   description: string;
   kind: SecretKind;
-  grant_to: SecretGrant;
-  agents: string;
   project: string | null;
   created_by: string;
   created_card: string | null;
@@ -82,7 +79,6 @@ interface SecretRow {
   updated_by: string;
   last_used_at: string | null;
   last_used_by: string | null;
-  waiting_card: string | null;
   /** #559: json array of the projects it is granted to (secret_projects). */
   granted_projects: string;
 }
@@ -90,7 +86,7 @@ interface SecretRow {
 /** Every column of a secret, with its project grants (#559). */
 const COLS = "*, (SELECT json_group_array(sp.project_id) FROM secret_projects sp WHERE sp.secret = secrets.name) AS granted_projects";
 
-/** Who writes: 'user' (Settings) or an agent id, and the task it worked on. */
+/** Who writes: 'user' (Settings) or 'chat' (secret_set), and the chat it came from. */
 export interface SecretActor {
   by: string;
   card?: string | null;
@@ -108,8 +104,6 @@ export class Secrets {
     private env: NodeJS.ProcessEnv,
     /** The environment the engine started with: what a name gets back when a lock takes the stored value away. */
     private base: NodeJS.ProcessEnv = {},
-    /** For « needs secret X » (#207): the waiting task goes back to work once the value is there. */
-    private kanban?: Kanban,
   ) {}
 
   // ── Lock (#208, server secrets.enc) ─────────────────────────────────────────────────────────────────────────────
@@ -146,7 +140,6 @@ export class Secrets {
     if (!this.locked()) this.sync();
     this.bus.emit({ type: 'secrets.status', status: this.status() });
     this.bus.emit({ type: 'secrets.updated' });
-    this.resume();
     this.valuesChanged();
   }
 
@@ -260,22 +253,11 @@ export class Secrets {
     return this.store;
   }
 
-  /** The agents of a grant; a project's secret can be granted only to that project's members (#215). */
-  private checkGrant(kind: SecretKind, grant: SecretGrant, agents: string[], project: string | null = null): string[] {
-    if (kind === 'model_key' && grant !== 'none') throw new ConflictError('model keys are never given to agents');
+  private checkKind(kind: SecretKind, project: string | null = null): void {
     if (kind === 'model_key' && project) throw new ConflictError('model keys are global: they belong to no project');
-    if (grant !== 'agents') return [];
-    const list = [...new Set(agents)];
-    if (!list.length) throw new ConflictError('pick at least one agent, or grant it to no agent');
-    for (const a of list) {
-      if (!this.db.prepare('SELECT 1 FROM agents WHERE id = ?').get(a)) throw new ConflictError(`agent ${a} does not exist`);
-      if (project && !this.db.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND agent_id = ?').get(project, a))
-        throw new ConflictError(`@${a} is not a member of project ${project}: a project's secret goes only to its members`);
-    }
-    return list;
   }
 
-  /** A new agent secret: its row first, then its value (a crash in between leaves a row with « no value »). */
+  /** A new secret for chats: its row first, then its value (a crash in between leaves a row with « no value »). */
   create(input: CreateSecret, who: SecretActor): SecretInfo {
     const c = CreateSecret.parse(input);
     const store = this.needStore();
@@ -285,13 +267,12 @@ export class Secrets {
     if (this.db.prepare('SELECT 1 FROM secrets WHERE name = ?').get(c.name) || store.names().includes(c.name))
       throw new ConflictError(`a secret named ${c.name} already exists`);
     const project = c.project === null ? null : this.projectOf(c.project);
-    const agents = this.checkGrant('agent', c.grant, c.agents, project);
     const now = new Date().toISOString();
     this.db
       .prepare(
-        "INSERT INTO secrets (name, description, kind, grant_to, agents, project, created_by, created_card, created_at, updated_at, updated_by) VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO secrets (name, description, kind, project, created_by, created_card, created_at, updated_at, updated_by) VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?)",
       )
-      .run(c.name, c.description, c.grant, JSON.stringify(agents), project, who.by, who.card ?? null, now, now, who.by);
+      .run(c.name, c.description, project, who.by, who.card ?? null, now, now, who.by);
     try {
       store.set(c.name, c.value);
     } catch (e) {
@@ -303,26 +284,24 @@ export class Secrets {
     return this.get(c.name);
   }
 
-  /** Description, grant and project (null = global); the name never changes. */
+  /** Description and project (null = global); the name never changes. Grants are per project (grantProject). */
   update(name: string, input: UpdateSecret, who: SecretActor): SecretInfo {
     const p = UpdateSecret.parse(input);
     const cur = this.get(name);
-    const grant = p.grant ?? cur.grant;
     const project = p.project === undefined ? cur.project : p.project === null ? null : this.projectOf(p.project);
-    const agents = this.checkGrant(cur.kind, grant, p.agents ?? cur.agents, project);
+    this.checkKind(cur.kind, project);
     this.db
-      .prepare('UPDATE secrets SET description = ?, grant_to = ?, agents = ?, project = ?, updated_at = ?, updated_by = ? WHERE name = ?')
-      .run(p.description ?? cur.description, grant, JSON.stringify(agents), project, new Date().toISOString(), who.by, name);
+      .prepare('UPDATE secrets SET description = ?, project = ?, updated_at = ?, updated_by = ? WHERE name = ?')
+      .run(p.description ?? cur.description, project, new Date().toISOString(), who.by, name);
     // A project's own secret goes to that project only (#559): grants to others go with the move.
     if (project) this.db.prepare('DELETE FROM secret_projects WHERE secret = ? AND project_id != ?').run(name, project);
     this.bus.emit({ type: 'secrets.updated' });
-    this.resume();
     return this.get(name);
   }
 
   /**
-   * « Grant a secret… » on a project's page (#559): every run in the project gets it, whatever agent or chat runs it;
-   * never a run of another project. A global secret can be granted to several projects (GH_TOKEN), a project's own one
+   * « Grant a secret… » on a project's page (#559): every chat of the project gets it; never a chat of another
+   * project. A global secret can be granted to several projects (GH_TOKEN), a project's own one
    * only to that project. Model keys and sign-ins are never granted.
    */
   grantProject(name: string, projectRef: string, who: SecretActor): SecretInfo {
@@ -338,7 +317,6 @@ export class Secrets {
       this.db.prepare('UPDATE secrets SET updated_at = ?, updated_by = ? WHERE name = ?').run(now, who.by, name);
     })();
     this.bus.emit({ type: 'secrets.updated' });
-    this.resume();
     return this.get(name);
   }
 
@@ -375,7 +353,6 @@ export class Secrets {
     store.set(name, v);
     this.db.prepare('UPDATE secrets SET updated_at = ?, updated_by = ? WHERE name = ?').run(now, who.by, name);
     this.bus.emit({ type: 'secrets.updated' });
-    this.resume();
     this.valuesChanged();
   }
 
@@ -388,11 +365,11 @@ export class Secrets {
     this.bus.emit({ type: 'secrets.updated' });
   }
 
-  /** Names no agent may take: plan sign-ins, model keys, engine passwords, shell basics. */
+  /** Names a chat may not take: plan sign-ins, model keys, engine passwords, shell basics. */
   private refuseName(name: string): void {
     if (!SECRET_NAME.test(name)) throw new ConflictError(`${name} is not a valid variable name: A-Z, 0-9 and _, starting with a letter`);
     if (isTokenEntry(name)) throw new ConflictError(`${name} belongs to a sign-in (ChatGPT or Claude plan)`);
-    if (this.modelKeyNames().includes(name) || ENGINE_ONLY.includes(name)) throw new ConflictError(`${name} is a model key: agents can't set or use it`);
+    if (this.modelKeyNames().includes(name) || ENGINE_ONLY.includes(name)) throw new ConflictError(`${name} is a model key: chats can't set or use it`);
     if (RESERVED.includes(name)) throw new ConflictError(`${name} is a variable every shell needs: pick another name`);
   }
 
@@ -410,42 +387,42 @@ export class Secrets {
     return r;
   }
 
-  /** Why `agentId` may not change this row, or null. */
-  private notOwner(r: SecretRow, agentId: string): string | null {
-    if (r.kind === 'model_key') return `${r.name} is a model key: agents can't set or delete it`;
-    if (r.created_by === agentId) return null;
-    return `${r.name} belongs to ${r.created_by === 'user' ? 'the user' : `@${r.created_by}`}: you can only change secrets you created (pick another name, or ask the user)`;
+  /** Why a chat may not change this row, or null: only secrets a chat created (created_by 'chat', or an old agent's). */
+  private notOwner(r: SecretRow): string | null {
+    if (r.kind === 'model_key') return `${r.name} is a model key: chats can't set or delete it`;
+    if (r.created_by !== 'user') return null;
+    return `${r.name} belongs to the user: you can only change secrets a chat created (pick another name, or ask the user)`;
   }
 
   /**
-   * secret_set (#207): an agent stores a value. New: in the run's project (#215), granted to that agent only, created
-   * by it, from its task. An existing name only if the agent created it (rotation). The row goes before the value,
+   * secret_set (#207): a chat stores a value. New: in the chat's project (#215), granted to that project, created by
+   * 'chat', from that chat. An existing name only if a chat created it (rotation). The row goes before the value,
    * like create().
    */
-  agentSet(agentId: string, projectId: string, cardId: string | null, name: string, value: string, description?: string): { created: boolean } {
-    if (agentId === CHAT_AGENT && projectId === FREE_PROJECT) throw new InvalidError('a free chat has no secrets: open a chat in a project for that');
+  agentSet(projectId: string, cardId: string | null, name: string, value: string, description?: string): { created: boolean } {
+    if (projectId === FREE_PROJECT) throw new InvalidError('a free chat has no secrets: open a chat in a project for that');
     const store = this.needStore();
     this.refuseName(name);
     const v = value.trim();
     if (!v) throw new ConflictError('the value is empty: nothing stored');
     const r = this.rowIn(name, projectId);
-    if (!r && store.names().includes(name)) throw new ConflictError(`${name} is a model key: agents can't set or use it`);
+    if (!r && store.names().includes(name)) throw new ConflictError(`${name} is a model key: chats can't set or use it`);
     const now = new Date().toISOString();
     if (r) {
-      const why = this.notOwner(r, agentId);
+      const why = this.notOwner(r);
       if (why) throw new ConflictError(why);
       store.set(name, v);
       this.db
         .prepare('UPDATE secrets SET description = ?, updated_at = ?, updated_by = ? WHERE name = ?')
-        .run(description?.trim() || r.description, now, agentId, name);
+        .run(description?.trim() || r.description, now, CHAT_AGENT, name);
     } else {
       this.db
         .prepare(
-          "INSERT INTO secrets (name, description, kind, grant_to, agents, project, created_by, created_card, created_at, updated_at, updated_by) VALUES (?, ?, 'agent', 'agents', ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO secrets (name, description, kind, project, created_by, created_card, created_at, updated_at, updated_by) VALUES (?, ?, 'agent', ?, ?, ?, ?, ?, ?)",
         )
-        .run(name, description?.trim() ?? '', JSON.stringify([agentId]), projectId, agentId, cardId, now, now, agentId);
-      // A chat without a named agent (#560) gets its project's grants: its new secret is granted to the project.
-      if (agentId === CHAT_AGENT) this.db.prepare('INSERT OR IGNORE INTO secret_projects (secret, project_id, granted_at) VALUES (?, ?, ?)').run(name, projectId, now);
+        .run(name, description?.trim() ?? '', projectId, CHAT_AGENT, cardId, now, now, CHAT_AGENT);
+      // A chat gets its project's grants (#560): its new secret is granted to the project.
+      this.db.prepare('INSERT OR IGNORE INTO secret_projects (secret, project_id, granted_at) VALUES (?, ?, ?)').run(name, projectId, now);
       try {
         store.set(name, v);
       } catch (e) {
@@ -454,137 +431,28 @@ export class Secrets {
       }
     }
     this.bus.emit({ type: 'secrets.updated' });
-    this.resume();
     this.valuesChanged();
     return { created: !r };
   }
 
-  /** secret_delete (#207): only a secret the agent created, global or in the run's project. */
-  agentDelete(agentId: string, projectId: string, name: string): void {
+  /** secret_delete (#207): only a secret a chat created, global or in the chat's project. */
+  agentDelete(projectId: string, name: string): void {
     const r = this.row(name);
     if (!r || isTokenEntry(name) || (r.project !== null && r.project !== projectId)) throw new NotFoundError(`no secret ${name}`);
-    const why = this.notOwner(r, agentId);
+    const why = this.notOwner(r);
     if (why) throw new ConflictError(why);
     this.delete(name);
   }
 
-  /**
-   * « Needs secret X » (task_block with `secret`, #207): a row without a value, granted to the agent, that the user
-   * fills in Settings → Secrets; the task goes back to work by itself then (resume()). An existing row the agent can't
-   * use yet (no value, or not granted) just gets the task as waiting. Idempotent: a run that blocks again after a crash
-   * finds its row.
-   */
-  need(agentId: string, projectId: string, cardId: string, name: string, description?: string): void {
-    this.needStore();
-    this.refuseName(name);
-    const r = this.rowIn(name, projectId);
-    if (!r && this.stored().has(name)) throw new ConflictError(`${name} is a model key: agents can't set or use it`);
-    const now = new Date().toISOString();
-    if (!r) {
-      this.db
-        .prepare(
-          "INSERT INTO secrets (name, description, kind, grant_to, agents, project, created_by, created_card, created_at, updated_at, updated_by, waiting_card) VALUES (?, ?, 'agent', 'agents', ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .run(name, description?.trim() ?? '', JSON.stringify([agentId]), projectId, agentId, cardId, now, now, agentId, cardId);
-    } else {
-      if (r.kind === 'model_key') throw new ConflictError(`${name} is a model key: agents can't set or use it`);
-      if (this.stored().has(name) && grantedTo(toInfo(r, true), agentId, projectId))
-        throw new ConflictError(`${name} already has a value and is granted to you: use $${name} in your commands`);
-      this.db
-        .prepare('UPDATE secrets SET waiting_card = ?, description = ? WHERE name = ?')
-        .run(cardId, r.description || description?.trim() || '', name);
-    }
-    this.bus.emit({ type: 'secrets.updated' });
-  }
-
-  /**
-   * The box in the chat (#297): Master types the value of the secret a blocked task waits for. Stored like Settings →
-   * Secrets (the store only: never SQLite, an event or an answer), granted to the task's agent, then the task resumes
-   * (resume()). The grant goes before the value and is put back if the value can't be written: nothing stored on a
-   * failure. A secret that already has a value is never overwritten from here (Settings → Secrets rotates it).
-   */
-  fillFor(cardId: string, value: string): { name: string } {
-    const store = this.needStore();
-    const r = this.db.prepare(`SELECT ${COLS} FROM secrets WHERE waiting_card = ? ORDER BY name LIMIT 1`).get(cardId) as SecretRow | undefined;
-    if (!r) throw new NotFoundError('this task waits for no secret (it was added or dismissed already)');
-    const card = this.kanban?.get(cardId);
-    if (!card?.assignee) throw new ConflictError('this task has no agent to give the secret to');
-    if (card.status !== 'blocked') throw new ConflictError('this task is no longer blocked');
-    const v = value.trim();
-    if (!v) throw new ConflictError('the value is empty: nothing stored');
-    if (/[\r\n]/.test(v)) throw new ConflictError('the value has a line break: paste it on one line (nothing stored)');
-    if (r.kind !== 'agent') throw new ConflictError(`${r.name} is a model key: agents can't use it`);
-    if (this.stored().has(r.name))
-      throw new ConflictError(`${r.name} already has a value: grant it to @${card.assignee} or replace it in Settings → Secrets (nothing stored)`);
-    const info = toInfo(r, false);
-    const before = { grant: r.grant_to, agents: r.agents };
-    const grant: SecretGrant = info.grant === 'all' ? 'all' : 'agents';
-    const agents = grant === 'all' ? [] : [...new Set([...info.agents, card.assignee])];
-    const now = new Date().toISOString();
-    this.db.prepare('UPDATE secrets SET grant_to = ?, agents = ?, updated_at = ?, updated_by = ? WHERE name = ?').run(grant, JSON.stringify(agents), now, 'user', r.name);
-    try {
-      store.set(r.name, v);
-    } catch (e) {
-      this.db.prepare('UPDATE secrets SET grant_to = ?, agents = ? WHERE name = ?').run(before.grant, before.agents, r.name);
-      throw e;
-    }
-    this.bus.emit({ type: 'secrets.updated' });
-    this.resume();
-    this.valuesChanged();
-    return { name: r.name };
-  }
-
-  /**
-   * Tasks waiting on a secret that is now there (value stored, granted to the task's agent) go back to work: a note in
-   * the thread, status ready, the wait cleared, in one transaction. Also run at engine start: a crash between the
-   * value's write and this leaves the task blocked until then, never lost. A task no longer blocked just drops the wait.
-   */
-  resume(): void {
-    const kanban = this.kanban;
-    if (!kanban || !this.store || this.locked()) return; // a locked store: resumed at the unlock (changed())
-    const rows = this.db.prepare(`SELECT ${COLS} FROM secrets WHERE waiting_card IS NOT NULL`).all() as SecretRow[];
-    if (!rows.length) return;
-    let names: Set<string>;
-    try {
-      names = this.stored();
-    } catch (e) {
-      console.error('secrets: the store could not be read to resume waiting tasks', e);
-      return;
-    }
-    for (const r of rows) {
-      const card = (() => {
-        try {
-          return kanban.get(r.waiting_card!);
-        } catch {
-          return null;
-        }
-      })();
-      const clear = () => this.db.prepare('UPDATE secrets SET waiting_card = NULL WHERE name = ? AND waiting_card = ?').run(r.name, r.waiting_card);
-      if (!card || card.status !== 'blocked') {
-        clear();
-        continue;
-      }
-      if (!names.has(r.name) || !card.assignee || !grantedTo(toInfo(r, true), card.assignee, card.projectId)) continue;
-      this.db.transaction(() => {
-        kanban.appendMessage(card.id, 'user', 'system', [
-          { type: 'text', text: `The secret ${r.name} now has a value: use $${r.name} in your shell commands (never print it). Continue the task.` },
-        ]);
-        kanban.update(card.id, { status: 'ready' }, 'user');
-        clear();
-      })();
-    }
-    this.bus.emit({ type: 'secrets.updated' });
-  }
-
-  /** The agent secrets an agent may use in a project: global + that project's (names and descriptions, for its instructions). */
-  granted(agentId: string, projectId: string): SecretInfo[] {
-    return this.list().secrets.filter((s) => grantedTo(s, agentId, projectId));
+  /** The secrets a chat of a project may use: those granted to it (names and descriptions, for its instructions). */
+  granted(projectId: string): SecretInfo[] {
+    return this.list().secrets.filter((s) => grantedTo(s, projectId));
   }
 
   /**
    * #322: the engine's own environment, which every process it starts inherits (gh, git, Chrome, ollama, rg) and
    * which any process of the user can read while they run (macOS kern.procargs2). Takes out the model keys, plan
-   * tokens and engine passwords, in place; the engine keeps its copies (`env` and the start snapshot). Agent
+   * tokens and engine passwords, in place; the engine keeps its copies (`env` and the start snapshot). Chat
    * secrets stay: a server's own gh may need its GH_TOKEN.
    */
   scrubEngineEnv(env: NodeJS.ProcessEnv): void {
@@ -595,24 +463,24 @@ export class Secrets {
   }
 
   /**
-   * The environment of one command of `agentId` in a run of `projectId`: the base (login PATH, git author) without any
-   * model key or engine password, plus the agent's granted secrets there (global + that project's, #215), read now (a
+   * The environment of one command of a chat of `projectId`: the base (login PATH, git author) without any model key or
+   * engine password, plus the secrets granted to that project (#559), read now (a
    * rotation applies to the next command). Throws, so the command does not run, when the store can't be read or the
    * command uses a secret it can see but not have. Another project's secrets are out of sight: never in the env (even
    * when the engine's own env has one by that name), never named in an error.
    */
-  envFor(agentId: string, projectId: string, base: NodeJS.ProcessEnv, command: string): NodeJS.ProcessEnv {
+  envFor(projectId: string, base: NodeJS.ProcessEnv, command: string): NodeJS.ProcessEnv {
     const env = { ...base };
     for (const n of [...this.modelKeyNames(), ...ENGINE_ONLY]) delete env[n];
     const rows = this.db.prepare(`SELECT ${COLS} FROM secrets`).all() as SecretRow[];
     for (const r of rows) if (r.kind === 'model_key') delete env[r.name];
     for (const n of Object.keys(env)) if (isInternalEntry(n)) delete env[n];
-    const mine = rows.filter((r) => r.kind === 'agent' && grantedTo(toInfo(r, false), agentId, projectId));
+    const mine = rows.filter((r) => r.kind === 'agent' && grantedTo(toInfo(r, false), projectId));
     // Not granted here: never in the env, whatever the base holds under that name.
     for (const r of rows) if (r.kind === 'agent' && !mine.includes(r)) delete env[r.name];
     for (const r of rows)
       if (r.kind === 'agent' && !mine.includes(r) && (r.project === null || r.project === projectId) && mentions(command, r.name))
-        throw new Error(`secret ${r.name} is not granted to ${agentId}: ask the user to grant it in Settings → Secrets`);
+        throw new Error(`secret ${r.name} is not granted to this project: ask the user to grant it on the project's page`);
     if (!mine.length) return env;
     if (!this.store) throw new Error('secrets are not available: this engine has no secret store');
     if (this.locked()) {
@@ -649,7 +517,7 @@ export class Secrets {
     if (used.length) {
       const now = new Date().toISOString();
       const mark = this.db.prepare('UPDATE secrets SET last_used_at = ?, last_used_by = ? WHERE name = ?');
-      this.db.transaction(() => used.forEach((n) => mark.run(now, agentId, n)))();
+      this.db.transaction(() => used.forEach((n) => mark.run(now, CHAT_AGENT, n)))();
       this.bus.emit({ type: 'secrets.updated' });
     }
     return env;
@@ -874,21 +742,14 @@ export function redactWindow(
   return { text: out, hidden, dropped: end - stop };
 }
 
-/** An agent secret this agent may use in a run of `projectId`: global or that project's, and granted to it. */
-const grantedTo = (s: Pick<SecretInfo, 'kind' | 'grant' | 'agents' | 'project' | 'projects'>, agentId: string, projectId: string) =>
-  s.kind === 'agent' &&
-  // A chat without a named agent (#560) gets its project's grants only; a free chat (decision 5a) none.
-  (agentId !== CHAT_AGENT || (projectId !== FREE_PROJECT && s.projects.includes(projectId))) &&
-  (s.project === null || s.project === projectId) &&
-  // #559: granted to the run's project reaches every run there; until named agents go, a grant to the agent too.
-  (s.projects.includes(projectId) || s.grant === 'all' || (s.grant === 'agents' && s.agents.includes(agentId)));
+/** A secret a chat of `projectId` may use (#559, #562): granted to that project; a free chat (decision 5a) none. */
+const grantedTo = (s: Pick<SecretInfo, 'kind' | 'project' | 'projects'>, projectId: string) =>
+  s.kind === 'agent' && projectId !== FREE_PROJECT && (s.project === null || s.project === projectId) && s.projects.includes(projectId);
 
 const toInfo = (r: SecretRow, hasValue: boolean): SecretInfo => ({
   name: r.name,
   description: r.description,
   kind: r.kind,
-  grant: r.grant_to,
-  agents: JSON.parse(r.agents) as string[],
   project: r.project,
   projects: r.granted_projects ? (JSON.parse(r.granted_projects) as string[]) : [],
   hasValue,
@@ -899,5 +760,4 @@ const toInfo = (r: SecretRow, hasValue: boolean): SecretInfo => ({
   updatedBy: r.updated_by,
   lastUsedAt: r.last_used_at,
   lastUsedBy: r.last_used_by,
-  waitingCard: r.waiting_card,
 });

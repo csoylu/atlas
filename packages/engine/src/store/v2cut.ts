@@ -1,3 +1,4 @@
+import { join, resolve } from 'node:path';
 import type { Db } from './db.ts';
 
 /**
@@ -85,7 +86,7 @@ const GONE_FIELD = /\{\{\s*(task\.[a-z_]+)\s*\}\}/;
 
 type Json = Record<string, unknown>;
 
-export function v2Cut(db: Db): void {
+export function v2Cut(db: Db, dataDir: string): void {
   const now = new Date().toISOString();
   const agents = new Map(
     (db.prepare('SELECT id, model_id, effort FROM agents').all() as { id: string; model_id: string; effort: string | null }[]).map((a) => [a.id, a]),
@@ -189,6 +190,15 @@ export function v2Cut(db: Db): void {
   db.prepare("DELETE FROM memories WHERE scope LIKE 'agent:%'").run();
   // Project instructions and default model start blank (spec); the projects table loses `lead` in 0089.
   db.prepare("UPDATE projects SET lead = NULL, instructions = '', default_model = NULL").run();
+  // Their workspaces stay on disk as kept workspaces: the Library's files there (artifacts) keep their place.
+  const members = db.prepare('SELECT m.project_id, m.agent_id, m.workspace, m.home, a.workdir FROM project_members m JOIN agents a ON a.id = m.agent_id').all() as {
+    project_id: string; agent_id: string; workspace: string | null; home: number; workdir: string | null;
+  }[];
+  const keep = db.prepare('INSERT OR REPLACE INTO kept_workspaces (project_id, agent_id, path, home, kept_at) VALUES (?, ?, ?, ?, ?)');
+  for (const m of members) {
+    const path = m.home || !m.workspace ? (m.workdir ?? join(dataDir, 'workspaces', m.agent_id)) : m.workspace;
+    keep.run(m.project_id, m.agent_id, resolve(path), m.home ? 1 : 0, now);
+  }
   db.prepare('DELETE FROM project_members').run();
   db.prepare('DELETE FROM agents').run();
 }

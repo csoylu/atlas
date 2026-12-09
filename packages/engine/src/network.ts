@@ -38,15 +38,11 @@ const parseList = (s: string | null): string[] | null => {
   return v as string[];
 };
 
-/** The setting in effect for a workspace: the member's own level and list, each falling back to the project's. */
-export function effectiveNetwork(db: Db, projectId: string, agentId: string): NetworkSetting {
+/** The setting in effect for a project's chats (#562: no per-member override, members are gone). */
+export function effectiveNetwork(db: Db, projectId: string, _agentId: string): NetworkSetting {
   const p = db.prepare('SELECT network, allowed_hosts FROM projects WHERE id = ?').get(projectId) as { network: NetworkLevel; allowed_hosts: string } | undefined;
   if (!p) throw new Error(`project ${projectId} not found`);
-  const m = db.prepare('SELECT network, allowed_hosts FROM project_members WHERE project_id = ? AND agent_id = ?').get(projectId, agentId) as
-    | { network: NetworkLevel | null; allowed_hosts: string | null }
-    | undefined;
-  const own = parseList(m?.allowed_hosts ?? null);
-  return { level: m?.network ?? p.network, hosts: own && own.length ? own : (parseList(p.allowed_hosts) ?? []) };
+  return { level: p.network, hosts: parseList(p.allowed_hosts) ?? [] };
 }
 
 /** A loopback, unspecified or link-local address: never reached through the proxy. */

@@ -1,4 +1,4 @@
-import { actionCaption, MASTER_PANE, normalizeAddress, paneUrlProblem, type BrowserAction, type BrowserBounds, type BrowserInspected, type BrowserPill, type BrowserSelection, type BrowserShot, type BrowserStatus, type BrowserTab } from '@atlas/shared';
+import { actionCaption, CHAT_AGENT, MASTER_PANE, normalizeAddress, paneUrlProblem, type BrowserAction, type BrowserBounds, type BrowserInspected, type BrowserPill, type BrowserSelection, type BrowserShot, type BrowserStatus, type BrowserTab } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { InvalidError, NotFoundError, type Kanban } from './kanban.ts';
@@ -590,12 +590,11 @@ export class Browser {
     return { server: `127.0.0.1:${port}`, username: 'ws', password: this.network.token(r.project_id, r.agent_id) };
   }
 
-  /** The workspace of a chat or task: its project and its agent; none for Master's own pane. */
+  /** The workspace of a chat: its project (run as CHAT_AGENT); none for Master's own pane. */
   private workspace(chatId: string): { projectId: string | null; agentId: string | null } {
     if (chatId === MASTER_PANE) return { projectId: null, agentId: null };
     const c = this.kanban.get(chatId);
-    if (!c.assignee) throw new InvalidError(`task ${c.number ?? chatId} has no agent: its links open in your own pane`);
-    return { projectId: c.projectId, agentId: c.assignee };
+    return { projectId: c.projectId, agentId: CHAT_AGENT };
   }
 
   private need(): BrowserHost {

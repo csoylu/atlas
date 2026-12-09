@@ -8,11 +8,10 @@ export { PROJECT_FILE_CAP, PROJECT_FILES, projectInstructions, today } from './r
 import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHAT_AGENT, FREE_PROJECT, IMAGE_KEEP, RESUME_KICK, USER } from '@atlas/shared';
-import type { Agent, Card, CompactResult, ContentBlock, EndedRun, ImageBlock, Run, RunKind, RunStatus, ToolCallDetail, ToolCallTiming } from '@atlas/shared';
+import type { Card, CompactResult, ContentBlock, EndedRun, ImageBlock, Run, RunKind, RunStatus, ToolCallDetail, ToolCallTiming } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, type Kanban } from './kanban.ts';
-import type { Agents } from './agents.ts';
 import type { Models } from './models.ts';
 import type { Usage } from './usage.ts';
 import { invalidToolInput, ModelError, OUTPUT_LIMIT, type ModelRequest, type ToolSpec } from './providers/types.ts';
@@ -35,8 +34,6 @@ import { runTool, toolSpecs } from './tools.ts';
 import type { EngineAccess } from './screenshot.ts';
 import type { SideEffects } from './sideEffects.ts';
 import { withPictures } from './images.ts';
-import { taskImageBlocks, withTaskImages } from './taskImages.ts';
-import { cardToolSpecs, isCardTool, runCardTool, type Terminal } from './cardTools.ts';
 import { docToolSpecs, isDocTool, runDocTool } from './docTools.ts';
 import type { Documents } from './documents.ts';
 import { isTeamTool, runTeamTool, teamToolSpecs } from './teamTools.ts';
@@ -51,7 +48,7 @@ import { isSecretTool, redactSecretCalls, runSecretTool, secretToolSpecs } from 
 import { isPrTool, prToolSpecs, reviewOf, runPrTool, type PrToolContext } from './prTools.ts';
 import type { Browser } from './browser.ts';
 import { browserToolSpecs, isBrowserTool, runBrowserTool } from './browserTools.ts';
-import { filesRoot, isMember, projectRow, workspaceOf } from './projects.ts';
+import { filesRoot, projectRow, workspaceOf } from './projects.ts';
 import { childLink, runSpace, spaceRow, type Children } from './children.ts';
 import { isTreeTool, runTreeTool, treeToolSpecs } from './treeTools.ts';
 import type { Sandbox, SandboxScope } from './sandbox.ts';
@@ -167,13 +164,6 @@ export interface StuckRun {
 export const stuckText = (s: StuckRun): string =>
   `${s.card} @${s.agentId} (${s.kind} run ${s.runId}) in ${s.tools.length ? s.tools.join(', ') : 'its model call or between calls'}`;
 
-export interface RunEnd {
-  run: Run;
-  terminal: Terminal;
-  transient: boolean;
-  /** A transient failure known to clear at this time (every plan subscription paused until its reset). */
-  retryAt?: string;
-}
 
 export { MAX_TURNS };
 
@@ -196,9 +186,7 @@ export class Runner {
   private closing = false;
   /** Aborted by shutdown(): a /compact still writing its summary stops too (#375). */
   private closed = new AbortController();
-  /** Set by the dispatcher. */
-  onRunEnd: (end: RunEnd) => void = () => {};
-  /** Set by the dispatcher: deliver a message an agent posted on another card. */
+  /** Set by startEngine (chats.ts): wake a chat a note was posted in (a background process ended, a /compact). */
   deliver: (cardId: string) => void = (id) => void this.wake(id);
   /** The chat tree (#542), set by startEngine: agent_run and message_parent, and a child's result at its run's end. */
   tree: Children | null = null;
@@ -209,7 +197,6 @@ export class Runner {
     private db: Db,
     private bus: Bus,
     private kanban: Kanban,
-    private agents: Agents,
     private models: Models,
     private memories: Memories,
     private workflows: Workflows,
@@ -218,8 +205,8 @@ export class Runner {
     this.maxTurns = opts.maxTurns ?? MAX_TURNS;
     this.leaseMs = opts.leaseMs ?? 60_000;
     this.letGoMs = opts.letGoMs ?? LET_GO_MS;
-    this.prompts = new Prompts(db, kanban, agents, memories, opts);
-    this.compaction = new Compaction(db, kanban, agents, models, opts, this.prompts, (id) => this.contextStart(id));
+    this.prompts = new Prompts(db, kanban, memories, opts);
+    this.compaction = new Compaction(db, kanban, models, opts, this.prompts, (id) => this.contextStart(id));
     this.leases = new Leases(db, this.instance, this.leaseMs);
     this.active = this.leases.held;
     this.background = new Background(db, this.instance, this.leaseMs);
@@ -345,8 +332,7 @@ export class Runner {
     if (this.active.has(cardId) || this.current(cardId)) throw new ConflictError('the agent is working: stop it first');
     if (this.compactingCards.has(cardId)) throw new ConflictError('already compacting this chat');
     const card = this.kanban.get(cardId);
-    if (!card.assignee) throw new InvalidError('assign an agent first: /compact uses its model');
-    const { model, provider } = this.models.provider(this.kanban.modelOf(card) ?? this.agents.get(card.assignee).modelId);
+    const { model, provider } = this.models.provider(this.chatModel(card));
     // Only a message sent while the summary is written gets an answer afterwards: a reply the stop left owed (the
     // caller stopped that run on purpose) does not restart the agent (#99, zurich #100).
     // Rule H3 (#451): a call the stop left open is answered before the cut, so the cut never falls inside it (not a
@@ -365,11 +351,9 @@ export class Runner {
       let summary = conv.summary ?? '';
       // The view the agent's next turn would send, repeated with the instruction (#376: read from the cache) when it fits
       // the window with the summary's room; else the rendered text, in chunks.
-      const agent = this.agents.get(card.assignee);
-      const workdir = this.space(agent.id, card, false).dir;
-      const lastKind = this.db.prepare('SELECT id, kind FROM runs WHERE card_id = ? ORDER BY started_at DESC LIMIT 1').get(cardId) as { id: string; kind: RunKind } | undefined;
-      const shape = this.turnShape(agent, card, lastKind?.kind ?? (card.board === 'direct' ? 'chat' : 'work'), workdir, this.toolsFor(card, agent.id), lastKind?.id ?? null);
-      const view = compactedView(transcript, conv.summary, conv.uptoSeq, conv.pruneUpto, conv.todos, agent.id);
+      const workdir = this.space(card, false).dir;
+      const shape = this.turnShape(card, workdir, this.toolsFor(card));
+      const view = compactedView(transcript, conv.summary, conv.uptoSeq, conv.pruneUpto, conv.todos);
       const size = measuredSize(conv.reading, transcript) ?? estimateTokens(shape.system.text) + estimateTokens(shape.tools) + shape.extra + estimateTokens(view);
       let inView = size + SUMMARY_ROOM <= model.contextWindow ? { shape, view, kept: [] } : undefined;
       for (let round = 0; restOf().length; round++) {
@@ -393,7 +377,7 @@ export class Runner {
       this.compactingCards.delete(cardId);
       const c = this.kanban.get(cardId);
       // A message sent while the summary was being written: answer it now.
-      if (this.lastSeq(c.conversationId) > seqAtStart) this.wake(cardId, { kind: c.board !== 'direct' && c.status === 'running' ? 'work' : 'chat' });
+      if (this.lastSeq(c.conversationId) > seqAtStart) this.deliver(c.id);
     }
   }
 
@@ -419,11 +403,6 @@ export class Runner {
   current(cardId: string): Run | null {
     const row = this.db.prepare("SELECT * FROM runs WHERE card_id = ? AND status = 'running'").get(cardId) as RunRow | undefined;
     return row ? toRun(row) : null;
-  }
-
-  /** Work runs an agent has in progress (slot accounting, design §7). */
-  workRuns(agentId: string): Run[] {
-    return (this.db.prepare("SELECT * FROM runs WHERE agent_id = ? AND status = 'running' AND kind = 'work'").all(agentId) as RunRow[]).map(toRun);
   }
 
   /** True if the card's agent owes a reply (the transcript ends with a user message). */
@@ -520,7 +499,7 @@ export class Runner {
         this.db
           .prepare("UPDATE tool_calls SET status = 'error', output = ?, ended_at = ? WHERE id = ? AND status = 'running'")
           .run(`interrupted: ${error}${killOrphan(c.pid)}`, now, c.id);
-      if (n) this.routeEnd(h.runId, { terminal: null, transient: false });
+      if (n) this.routeEnd(h.runId);
     })();
     console.error(`run ${h.runId} on ${cardId}: ${error}`);
     this.active.delete(cardId);
@@ -553,7 +532,7 @@ export class Runner {
         // second stop); the dispatcher routes the stop now (#239).
         this.db.transaction(() => {
           this.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ? AND status = 'running'").run(now, r.id);
-          this.routeEnd(r.id, { terminal: null, transient: false });
+          this.routeEnd(r.id);
         })();
         this.emitRun(r.id);
         continue;
@@ -564,7 +543,7 @@ export class Runner {
         // run can have left that state: wake() stores a run's kick in the transaction that creates its row.
         this.db.transaction(() => {
           this.db.prepare("UPDATE runs SET status = 'done', ended_at = ? WHERE id = ? AND status = 'running'").run(now, r.id);
-          this.routeEnd(r.id, { terminal: null, transient: false });
+          this.routeEnd(r.id);
         })();
         this.emitRun(r.id);
         continue;
@@ -645,7 +624,6 @@ export class Runner {
     if (!c?.project_id) return null;
     const p = projectRow(this.db, c.project_id);
     if (p.status === 'archived') return `project ${p.name} archived`;
-    if (agentId !== CHAT_AGENT && !isMember(this.db, p.id, agentId)) return `@${agentId} left project ${p.name}`;
     return null;
   }
 
@@ -726,29 +704,21 @@ export class Runner {
   private async loop(runId: string, cardId: string, agentId: string, kind: RunKind, signal: AbortSignal): Promise<void> {
     let status: RunStatus = 'done';
     let error: string | null = null;
-    let terminal: Terminal = null;
-    let transient = false;
-    let retryAt: string | undefined;
     try {
-      const agent = this.agents.get(agentId);
-      if (!agent.enabled) throw new ModelError(`agent ${agentId} is disabled`);
       const first = this.kanban.get(cardId);
-      // The card's own model (chosen above the composer), else its project's default for a chat (#559), else the agent's.
-      const picked = this.models.provider(this.kanban.modelOf(first) ?? agent.modelId);
+      // The chat's own model (chosen above the composer), else its project's default (#559).
+      const picked = this.models.provider(this.chatModel(first));
       const provider = picked.provider;
       let model = picked.model;
       // A local server's context window is re-read once per run, after the first answer (#336).
       let windowChecked = false;
       // The workspace of the agent in the card's project (#214): never another project's folder; not ready = the run fails.
       // A sub-agent chat (#542) works in its own folder inside it (`space.root`: what the sandbox lets it write).
-      const space = this.space(agent.id, first, true);
+      const space = this.space(first, true);
       const workdir = space.dir;
       mkdirSync(workdir, { recursive: true });
       const cleanup = this.opts.cleanup && isCleanupCard(first) ? this.opts.cleanup : null;
-      const tools = this.toolsFor(first, agent.id);
-      // Documents: a direct chat's panel is its own; a card's is the chat it was created from. Work is attached to its card.
-      const panelChat = first.board === 'direct' ? first.id : first.originCard;
-      const workCard = first.board === 'direct' ? null : first.id;
+      const tools = this.toolsFor(first);
 
       // Anthropic paused a long server-tool turn (web search): the same answer continues with one more call.
       let paused = false;
@@ -766,7 +736,7 @@ export class Runner {
           this.kanban.appendMessage(cardId, 'assistant', 'system', [{ type: 'text', text: stopNote(reason) }], after);
           this.db.prepare('UPDATE runs SET limit_reason = ? WHERE id = ?').run(reason, runId);
         });
-      for (let turn = 0; !terminal; turn++) {
+      for (let turn = 0; ; turn++) {
         const card = this.kanban.get(cardId);
         tx(() => this.closeDanglingToolUses(card));
         let transcript = this.transcript(card);
@@ -780,12 +750,12 @@ export class Runner {
         }
         if (!paused) {
           const before = transcript.length;
-          tx(() => this.noteMemoryChanges(card, agent.id));
+          tx(() => this.noteMemoryChanges(card));
           if (this.transcript(card).length !== before) transcript = this.transcript(card);
         }
         const seen = upto(transcript);
-        const shape = this.turnShape(agent, card, kind, workdir, tools, runId);
-        const { view, exact } = await this.compaction.contextFor(card, agent.id, transcript, model, provider, shape, signal);
+        const shape = this.turnShape(card, workdir, tools);
+        const { view, exact } = await this.compaction.contextFor(card, transcript, model, provider, shape, signal);
         const wire = await shape.wire(view);
         // Rule H2 (#496): a history the API would refuse fails the same way on every retry: stop with where it is (rule 3).
         const unsendable = checkWire(wire, { paused: resuming });
@@ -805,7 +775,7 @@ export class Runner {
           (text, kind) => this.bus.emit({ type: kind === 'thinking' ? 'run.thinking' : 'run.delta', runId, conversationId: card.conversationId, text }),
           signal,
         ));
-        this.opts.usage?.record({ model, agentId: agent.id, cardId, conversationId: card.conversationId, kind: 'turn', usage: res.usage, accountId: res.account });
+        this.opts.usage?.record({ model, agentId: CHAT_AGENT, cardId, conversationId: card.conversationId, kind: 'turn', usage: res.usage, accountId: res.account });
         // The real prompt size, for the next compaction decision; not for a degraded view (it would read as fitting).
         tx(() =>
           this.db
@@ -822,7 +792,7 @@ export class Runner {
         guard = { ...guard, turns: guard.turns + 1 };
         const reply = tx(() => {
           this.db.prepare('UPDATE runs SET turns = ? WHERE id = ?').run(guard.turns, runId);
-          return this.kanban.appendMessage(cardId, 'assistant', agent.id, redactSecretCalls(res.content), seen);
+          return this.kanban.appendMessage(cardId, 'assistant', CHAT_AGENT, redactSecretCalls(res.content), seen);
         });
         if (res.stopReason === 'pause_turn') {
           paused = true;
@@ -869,43 +839,34 @@ export class Runner {
             // Card and team tools run synchronously: what the tables gained in between is theirs (#138).
             const mark = this.opts.effects && !invalid && !isSecretTool(u.name) ? this.opts.effects.mark() : null;
             if (invalid) r = { output: invalid, isError: true };
-            // Not offered to a chat without a named agent (#560): refused, never run.
-            else if (agent.id === CHAT_AGENT && !agentlessTool(u.name, first.projectId)) r = { output: `${u.name} is not available in this chat (it acts on tasks or named agents)`, isError: true };
-            else if (isCardTool(u.name)) {
-              const c = runCardTool(u.name, u.input, { kanban: this.kanban, agentId: agent.id, cardId, ...(this.opts.secrets ? { secrets: this.opts.secrets } : {}) });
-              if (c.terminal && !c.isError) terminal = c.terminal;
-              r = c;
-            } else if (this.tree && isTreeTool(u.name)) r = runTreeTool(u.name, u.input, { children: this.tree, agentId: agent.id, cardId, toolUseId: u.id });
+            // Not offered in this chat (a free chat's secret tools): refused, never run.
+            else if (!chatTool(u.name, first.projectId)) r = { output: `${u.name} is not available in this chat`, isError: true };
+            else if (this.tree && isTreeTool(u.name)) r = runTreeTool(u.name, u.input, { children: this.tree, agentId: CHAT_AGENT, cardId, toolUseId: u.id });
             else if (this.opts.documents && isDocTool(u.name))
-              r = runDocTool(u.name, u.input, { documents: this.opts.documents, agentId: agent.id, chatId: panelChat, cardId: workCard, projectId: first.projectId, cardRef: (id) => this.kanban.ref(id), scope: (asked) => this.kanban.scope(agent.id, cardId, asked) });
+              r = runDocTool(u.name, u.input, { documents: this.opts.documents, agentId: CHAT_AGENT, chatId: cardId, projectId: first.projectId });
             else if (this.opts.secrets && isSecretTool(u.name))
               r = await runSecretTool(u.name, u.input, {
                 secrets: this.opts.secrets,
-                agentId: agent.id,
+                agentId: CHAT_AGENT,
                 projectId: card.projectId,
-                cardId: workCard,
                 workdir,
                 signal,
-                env: (command) => this.shellEnvFor(agent.id, card.projectId, command),
-                sandbox: this.sandboxFor(agent.id, card.projectId, space.root),
+                env: (command) => this.shellEnvFor(CHAT_AGENT, card.projectId, command),
+                sandbox: this.sandboxFor(CHAT_AGENT, card.projectId, space.root),
               });
             else if (isPrTool(u.name))
-              r = await runPrTool(u.name, u.input, { db: this.db, kanban: this.kanban, agentId: agent.id, cardId, env: () => this.shellEnvFor(agent.id, card.projectId, ''), ...this.opts.prTool });
+              r = await runPrTool(u.name, u.input, { db: this.db, kanban: this.kanban, agentId: CHAT_AGENT, cardId, env: () => this.shellEnvFor(CHAT_AGENT, card.projectId, ''), ...this.opts.prTool });
             else if (isBrowserTool(u.name) && this.browserOn())
               r = await runBrowserTool(u.name, u.input, { browser: this.opts.browser!, chatId: cardId, runId, workdir, signal, ...(redactor ? { redact: (t: string) => redactor.redact(t).text } : {}) });
-            else if (cleanup && isCleanupTool(u.name)) r = runCleanupTool(u.name, u.input, { cleanup, kanban: this.kanban, agents: this.agents, agentId: agent.id, cardId });
+            else if (cleanup && isCleanupTool(u.name)) r = runCleanupTool(u.name, u.input, { cleanup, kanban: this.kanban, cardId });
             else if (isTeamTool(u.name)) {
               const changeBefore = this.memories.lastChange();
               r = runTeamTool(u.name, u.input, {
                 kanban: this.kanban,
                 memories: this.memories,
                 workflows: this.workflows,
-                agentId: agent.id,
                 cardId,
-                workCard,
                 source: { conversationId: card.conversationId, seq: reply.seq },
-                deliver: (id) => this.deliver(id),
-                toolUseId: u.id,
               });
               // The agent's own memory change: its tool result already says so, no [memory] note for it. (runTeamTool is
               // synchronous, so nothing else changed memory in between.)
@@ -918,16 +879,16 @@ export class Runner {
                   workdir,
                   signal,
                   conversationId: card.conversationId,
-                  outputsDir: this.outputsDir(agent.id),
-                  background: { registry: this.background, agentId: agent.id, cardId },
+                  outputsDir: this.outputsDir(CHAT_AGENT),
+                  background: { registry: this.background, agentId: CHAT_AGENT, cardId },
                   onSpawn: (pid) => this.db.prepare('UPDATE tool_calls SET pid = ? WHERE id = ?').run(pid, lastInsertRowid),
                   onDetail: (d) => (detail = d),
                   onOutput: live.push,
-                  ...(this.opts.engine ? { engine: { ...this.opts.engine(), agentId: agent.id, filesRoot: space.filesRoot, ...(space.prefix ? { filesBase: space.root } : {}) } } : {}),
-                  ...(this.opts.shellEnv || this.opts.secrets ? { env: (command: string) => this.shellEnvFor(agent.id, card.projectId, command) } : {}),
+                  ...(this.opts.engine ? { engine: { ...this.opts.engine(), agentId: CHAT_AGENT, filesRoot: space.filesRoot, ...(space.prefix ? { filesBase: space.root } : {}) } } : {}),
+                  ...(this.opts.shellEnv || this.opts.secrets ? { env: (command: string) => this.shellEnvFor(CHAT_AGENT, card.projectId, command) } : {}),
                   ...(redactor ? { redact: redactor } : {}),
-                  sandbox: this.sandboxFor(agent.id, card.projectId, space.root),
-                  ...(this.webAllow(agent.id, card.projectId) ? { webAllow: this.webAllow(agent.id, card.projectId) } : {}),
+                  sandbox: this.sandboxFor(CHAT_AGENT, card.projectId, space.root),
+                  ...(this.webAllow(CHAT_AGENT, card.projectId) ? { webAllow: this.webAllow(CHAT_AGENT, card.projectId) } : {}),
                 });
               const log = this.opts.fileLog;
               r = await (log ? log.track(cardId, workdir, u.name, u.input, exec) : exec()).finally(live.stop);
@@ -943,13 +904,13 @@ export class Runner {
             }
             if (mark && !r.isError) {
               try {
-                this.opts.effects!.record(cardId, agent.id, u.name, u.input, u.name === 'shell' ? null : mark);
+                this.opts.effects!.record(cardId, CHAT_AGENT, u.name, u.input, u.name === 'shell' ? null : mark);
               } catch (e) {
                 console.error(`recording what ${u.name} did failed`, e);
               }
             }
             // Files written by the agent become new document versions (a « changed » mark in open panels).
-            if (this.opts.documents && WRITES_FILES.has(u.name)) this.opts.documents.sync(agent.id, agent.id, workCard, first.projectId);
+            if (this.opts.documents && WRITES_FILES.has(u.name)) this.opts.documents.sync(CHAT_AGENT, CHAT_AGENT, null, first.projectId);
             tx(() =>
               this.db
                 .prepare('UPDATE tool_calls SET status = ?, output = ?, ended_at = ?, detail = ?, secrets_hidden = ? WHERE id = ?')
@@ -968,7 +929,7 @@ export class Runner {
           this.db.prepare('UPDATE runs SET fail_streak = ?, repeat_streak = ?, repeat_key = ? WHERE id = ?').run(guard.failStreak, guard.repeatStreak, guard.repeatKey, runId);
           return this.kanban.appendMessage(cardId, 'user', 'tool', results);
         });
-        if (step.stop && !terminal) {
+        if (step.stop) {
           stopRun(step.stop, resultsMsg.seq);
           break;
         }
@@ -983,8 +944,6 @@ export class Runner {
       } else {
         status = 'failed';
         error = e instanceof Error ? e.message : String(e);
-        transient = e instanceof ModelError && e.transient;
-        retryAt = e instanceof ModelError ? e.retryAt : undefined;
         if (!(e instanceof ModelError)) console.error(`run ${runId} failed`, e);
       }
     }
@@ -1010,7 +969,7 @@ export class Runner {
       // The message a chat's run ends with is its final reply (#338): unread unless a window has the chat on screen.
       const replied = status === 'done' && !lost && this.opts.reads ? this.opts.reads.replied(cardId, agentId) : null;
       // Rule R5: the card's move commits with the run's end.
-      if (!lost) this.routeEnd(runId, { terminal, transient, ...(retryAt ? { retryAt } : {}) });
+      if (!lost) this.routeEnd(runId);
       return replied;
     })();
     this.emitCalls(cut);
@@ -1042,29 +1001,29 @@ export class Runner {
   }
 
   /** The tools an agent's turns on this card offer (fixed for a run: the summary call offers the same, #376). */
-  private toolsFor(card: Card, agentId: string): ToolSpec[] {
+  private toolsFor(card: Card): ToolSpec[] {
     const all = [
       ...toolSpecs(),
-      ...cardToolSpecs(),
       ...teamToolSpecs(),
       ...(this.opts.documents ? docToolSpecs() : []),
       ...(this.opts.cleanup && isCleanupCard(card) ? cleanupToolSpecs() : []),
       ...(this.opts.secrets ? secretToolSpecs() : []),
-      ...prToolSpecs(card, agentId, reviewOf(this.db, card.id)),
+      ...prToolSpecs(card, CHAT_AGENT, reviewOf(this.db, card.id)),
       ...(this.browserOn() ? browserToolSpecs() : []),
       // A review chat (#549) starts no sub-agent and has no parent to write to: no tree tool.
       ...(this.tree && !this.tree.isReview(card.id)
-        ? treeToolSpecs({ direct: card.board === 'direct', depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id), own: this.tree.hasSpace(card.id), run: this.tree.isRunChat(card.id) })
+        ? treeToolSpecs({ direct: true, depth: this.tree.depthOf(card.id), child: this.tree.isChild(card.id), own: this.tree.hasSpace(card.id), run: this.tree.isRunChat(card.id) })
         : []),
     ];
-    return agentId === CHAT_AGENT ? all.filter((t) => agentlessTool(t.name, card.projectId)) : all;
+    return all.filter((t) => chatTool(t.name, card.projectId));
   }
 
   /**
    * Where a run of `agentId` on `card` works (#542: a sub-agent chat in its own folder). `strict`: its folder must be
    * made (a run); else (a summary's prompt) the agent's workspace stands in until it is.
    */
-  private space(agentId: string, card: Card, strict: boolean): ReturnType<typeof runSpace> {
+  private space(card: Card, strict: boolean): ReturnType<typeof runSpace> {
+    const agentId = CHAT_AGENT;
     // A chat without a named agent (#560) whose folder is not made yet: its shape is measured from the data folder.
     const own = strict ? undefined : spaceRow(this.db, card.id);
     if (own && own.state !== 'ready') return { dir: this.opts.dataDir, root: this.opts.dataDir, filesRoot: filesRoot(this.db, agentId, card.projectId), prefix: '' };
@@ -1076,23 +1035,25 @@ export class Runner {
     return runSpace(this.db, this.opts.dataDir, agentId, card);
   }
 
-  /** The request of a turn of `agent` on `card`, minus its messages (TurnShape). */
-  private turnShape(agent: Agent, card: Card, kind: RunKind, workdir: string, tools: ToolSpec[], runId: string | null): TurnShape {
-    // The chat/task pick wins; on Auto, the agent's default effort (#380); neither = the model's default.
-    const effort = card.effort ?? agent.effort;
-    // The task's own images (#119) open the view: not in the transcript, so they follow the task's current list.
-    const taskBlocks = card.board === 'direct' ? [] : taskImageBlocks(card, workdir);
-    // The newest pictures carry their bytes (read from their files now); older ones go as a text line.
-    // The task's pictures always go, whatever the number of newer ones (they open the view, the oldest place).
-    const pinned = new Set(taskBlocks.filter((b): b is ImageBlock => b.type === 'image'));
+  /** The model a chat runs on: its own (picked above the composer), else its project's default (#559). Throws if none. */
+  chatModel(card: Card): string {
+    const id = this.kanban.modelOf(card);
+    if (!id) throw new ModelError('no model picked for this chat: pick one above the composer, or set a default model on its project page');
+    return id;
+  }
+
+  /** The request of a turn on `card`, minus its messages (TurnShape). */
+  private turnShape(card: Card, workdir: string, tools: ToolSpec[]): TurnShape {
+    // The chat's pick; none = the model's default.
+    const effort = card.effort;
     return {
-      system: this.prompts.systemPrompt(agent, card, kind, workdir, runId),
+      system: this.prompts.systemPrompt(card, workdir),
       tools,
       // Off: no web search either (#298 §2.3); it runs at the provider, so it is simply not offered.
-      webSearch: this.opts.sandbox?.network?.setting(card.projectId, agent.id).level !== 'off',
+      webSearch: this.opts.sandbox?.network?.setting(card.projectId, CHAT_AGENT).level !== 'off',
       ...(effort ? { effort } : {}),
-      wire: (view) => withPictures(withTaskImages(view, taskBlocks), IMAGE_KEEP, pinned),
-      extra: estimateTokens(taskBlocks),
+      wire: (view) => withPictures(view, IMAGE_KEEP, new Set()),
+      extra: 0,
     };
   }
 
@@ -1180,13 +1141,8 @@ export class Runner {
    * retry, the lead woken) commits with it: a kill can no longer leave a Running task with no run. The dispatcher's
    * part runs in a savepoint: if it throws, the run still ends (and the error is logged).
    */
-  private routeEnd(runId: string, e: Omit<RunEnd, 'run'>): void {
+  private routeEnd(runId: string): void {
     const run = toRun(this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunRow);
-    try {
-      this.db.transaction(() => this.onRunEnd({ run, ...e }))();
-    } catch (err) {
-      console.error(`after run ${runId}`, err);
-    }
     // A sub-agent chat's result goes up to its parent in the run end's transaction (#542): exactly once.
     try {
       if (this.tree) this.db.transaction(() => this.tree!.afterRun(run))();
@@ -1306,8 +1262,7 @@ function withShape(e: ModelError, wire: ModelRequest['messages']): ModelError {
  * Whether a chat without a named agent (#560) gets a tool: every tool but those that only make sense with tasks or a
  * team (task_*, agent_message, schedules: they act for named agents); a free chat (decision 5a) has no secrets either.
  */
-export function agentlessTool(name: string, projectId: string): boolean {
-  if (name.startsWith('task_') || name === 'agent_message' || name.startsWith('schedule_')) return false;
+export function chatTool(name: string, projectId: string): boolean {
   if (projectId === FREE_PROJECT && name.startsWith('secret_')) return false;
   return true;
 }

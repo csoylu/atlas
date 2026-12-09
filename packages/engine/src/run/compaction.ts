@@ -3,7 +3,6 @@ import { chatTitle, RENAME_AT } from '../kanban.ts';
 import { ModelError, type ModelRequest, type Provider, type ToolSpec } from '../providers/types.ts';
 import { compactBudget, COMPACT_TO, compactedView, degrade, estimateTokens, measuredSize, pickCut, pickPrune, PRUNE_MIN, PRUNE_TAIL, opening, renderForSummary, buildMessages, checkWire, pruneMessages, toWire, SUMMARY_GUIDE, SUMMARY_MAX_TOKENS, SUMMARY_ROOM, summaryAsk, type Reading } from '../context.ts';
 import type { Message } from '@atlas/shared';
-import type { Agents } from '../agents.ts';
 import type { Db } from '../store/db.ts';
 import type { Kanban } from '../kanban.ts';
 import type { Models } from '../models.ts';
@@ -54,7 +53,6 @@ export class Compaction {
   constructor(
     private db: Db,
     private kanban: Kanban,
-    private agents: Agents,
     private models: Models,
     private opts: RunnerOptions,
     private prompts: Prompts,
@@ -72,8 +70,6 @@ export class Compaction {
    */
   async contextFor(
     card: Card,
-    /** The running agent: other agents' messages are labelled as theirs (#221). */
-    self: string,
     transcript: Msg[],
     model: Model,
     provider: Provider,
@@ -84,10 +80,9 @@ export class Compaction {
     const overhead = estimateTokens(shape.system.text) + estimateTokens(shape.tools) + shape.extra;
     const budget = compactBudget(model);
     let conv = this.conversation(card);
-    // Another agent's turns in this thread are shown as theirs, not as the running agent's own (#221); the thread's todo
-    // list is its assignee's.
-    const todos = !card.assignee || card.assignee === self ? conv.todos : null;
-    const viewOf = (pruneUpto = conv.pruneUpto) => compactedView(transcript, conv.summary, conv.uptoSeq, pruneUpto, todos, self);
+    // One agent per chat (Atlas v2): every assistant turn is its own, whoever wrote it before the cut (a named agent).
+    const todos = conv.todos;
+    const viewOf = (pruneUpto = conv.pruneUpto) => compactedView(transcript, conv.summary, conv.uptoSeq, pruneUpto, todos);
     let view = viewOf();
     // The provider's count of the last turn + the messages since; chars/4 only without a reading.
     let size = measuredSize(conv.reading, transcript) ?? overhead + estimateTokens(view);
@@ -120,7 +115,7 @@ export class Compaction {
       if (cut == null) break;
       try {
         // The turn's own request + the instruction when it fits (read from the cache, #376), else the rendered text.
-        const inView = size + SUMMARY_ROOM <= window ? { shape, view, kept: buildMessages(pruneMessages(rest.filter((m) => m.seq > cut), conv.pruneUpto), self) } : undefined;
+        const inView = size + SUMMARY_ROOM <= window ? { shape, view, kept: buildMessages(pruneMessages(rest.filter((m) => m.seq > cut), conv.pruneUpto)) } : undefined;
         const summary = await this.summarize(model, provider, conv.summary, rest.filter((m) => m.seq <= cut), signal, card, { inView });
         this.db
           .prepare('UPDATE conversations SET summary = ?, summary_upto_seq = ?, last_input_tokens = NULL, last_input_upto = NULL, memory_snapshot = NULL WHERE id = ?')
@@ -167,7 +162,8 @@ export class Compaction {
    */
   nameChat(cardId: string): void {
     const card = this.kanban.get(cardId);
-    if (card.board !== 'direct' || card.naming || this.kanban.lastEventAt(cardId, 'renamed')) return;
+    const modelId = this.kanban.modelOf(card);
+    if (!modelId || card.naming || this.kanban.lastEventAt(cardId, 'renamed')) return;
     const messages = this.kanban.messages(cardId);
     if (messages.filter((m) => m.author === 'user').length !== RENAME_AT) return;
     const text = messages
@@ -177,7 +173,7 @@ export class Compaction {
       .join('\n\n');
     this.kanban.setNaming(cardId, true);
     void (async () => {
-      const { model, provider } = this.models.provider(this.kanban.modelOf(card) ?? this.agents.get(card.assignee ?? '').modelId);
+      const { model, provider } = this.models.provider(modelId);
       const res = await provider.complete(
         {
           model: model.name,
