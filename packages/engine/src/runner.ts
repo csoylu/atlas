@@ -1031,7 +1031,7 @@ export class Runner {
   /** The model a chat runs on: its own (picked above the composer), else its project's default (#559). Throws if none. */
   chatModel(card: Card): string {
     const id = this.kanban.modelOf(card);
-    if (!id) throw new ModelError('no model picked for this chat: pick one above the composer, or set a default model on its project page');
+    if (!id) throw new ModelError('no model picked for this chat: pick one above the composer, or set a default model on its project page or in Settings → Models');
     return id;
   }
 

@@ -135,7 +135,9 @@ function stopRunRows(db: Db, where: string, params: unknown[], why: string): voi
 /** The model a chat runs on (#559): its own (picked above the composer), else its project's default. null = the app's. */
 export function cardModel(db: Db, card: { modelId: string | null; projectId: string }): string | null {
   if (card.modelId) return card.modelId;
-  return (db.prepare('SELECT default_model FROM projects WHERE id = ?').get(card.projectId) as { default_model: string | null } | undefined)?.default_model ?? null;
+  const project = (db.prepare('SELECT default_model FROM projects WHERE id = ?').get(card.projectId) as { default_model: string | null } | undefined)?.default_model;
+  // Then the app's default model (Settings → Models), as the composer shows it (#562: a project starts with none).
+  return project || ((db.prepare("SELECT value FROM settings WHERE key = 'default_model'").pluck().get() as string | undefined) ?? null) || null;
 }
 
 /** Refuse writing into an archived project (read-only: nothing is deleted, nothing moves). */

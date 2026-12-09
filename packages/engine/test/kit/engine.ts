@@ -6,7 +6,8 @@ import type { Card } from '@atlas/shared';
 import { startEngine, type Engine } from '../../src/index.ts';
 import { FakeProvider } from '../../src/providers/fake.ts';
 import { eventually } from './wait.ts';
-import { reviewGraph, reviewWorkflowOf } from '../../src/reviewFlow.ts';
+import { reviewGraphV2, reviewWorkflowOf, type ReviewSetup } from '../../src/reviewFlow.ts';
+import { projectFilesDir } from '../../src/projects.ts';
 import type { Provider } from '../../src/providers/types.ts';
 
 type EngineOptions = Parameters<typeof startEngine>[0];
@@ -30,6 +31,9 @@ const noClone = async () => {
  * (`updates.fetch`, `dispatch`, `leaseMs`, a `dbFile` to restart on…). Defaults make a test fast and isolated: in-memory
  * SQLite, a temp data dir, port 0, no local model manager, no memory review. It stops itself when the test ends
  * (onTestFinished), so there is no afterEach to forget.
+ * Chats (#562, Atlas v2: no named agents): the engine starts with a project « Home » without a repo (its chats share
+ * its folder, `workdir`) and the global default model `sonnet` (any model id reaches the injected provider). `chat()`
+ * makes a chat there (or in `project`; null: a free chat) and waits for its folder.
  * The agent command sandbox is off unless the test asks for it (`sandbox: { enabled: true }`): tests run inside an
  * agent's own sandbox, where a nested one cannot start (#316). The sandbox has its own tests.
  */
@@ -38,12 +42,14 @@ export async function launch(o: LaunchOptions = {}) {
   const fake = provider ?? new FakeProvider(script ?? []);
   const ownDir = !rest.dataDir;
   const dataDir = rest.dataDir ?? mkdtempSync(join(tmpdir(), 'atlas-t-'));
-  mkdirSync(join(dataDir, 'workspaces', 'atlas'), { recursive: true });
   const engine: Engine = await startEngine({ dbFile: ':memory:', port: 0, manageLocal: false, memoryReview: false, providers: () => fake, ...rest, sandbox: { enabled: false, ...rest.sandbox }, projects: { clone: noClone, ...rest.projects }, dataDir } as EngineOptions);
   onTestFinished(async () => {
     await engine.stop().catch(() => {});
     if (ownDir) rmSync(dataDir, { recursive: true, force: true });
   });
+  if (!engine.db.prepare("SELECT 1 FROM projects WHERE id = 'home'").get()) engine.projects.create({ name: 'Home', repo: null });
+  if (!engine.settings.get().defaultModel) engine.settings.update({ defaultModel: 'sonnet' });
+  mkdirSync(projectFilesDir(dataDir, 'home'), { recursive: true });
   const api = engine.url + '/api';
   // With a password (server mode), calls carry the session of one login.
   let session: Record<string, string> = {};
@@ -63,36 +69,61 @@ export async function launch(o: LaunchOptions = {}) {
     /** The scripted provider when launched with `script`. */
     fake: fake as FakeProvider,
     dataDir,
-    workdir: join(dataDir, 'workspaces', 'atlas'),
+    /** The folder of Home's chats (a project without a repo: one shared folder). */
+    workdir: projectFilesDir(dataDir, 'home'),
     api,
     call,
-    chat: async (agent = 'atlas') => (await call<Card>('POST', `/agents/${agent}/chats`)).body,
+    /** A new chat in `project` (default Home; null: free), once its folder is made. */
+    chat: async (project: string | null = 'home') => {
+      const r = await call<Card>('POST', '/chats', { project });
+      if (r.status !== 201) throw new Error(`chat: ${r.status} ${JSON.stringify(r.body)}`);
+      await chatReady(engine, r.body.id);
+      return engine.kanban.get(r.body.id);
+    },
     say: async (cardId: string, text: string) => {
       const r = await call('POST', `/cards/${cardId}/messages`, { text });
       if (r.status !== 201) throw new Error(`say: ${r.status} ${JSON.stringify(r.body)}`);
     },
-    /** Resolves once no run is active on the card. */
-    idle: (cardId: string, timeout = 8000) => eventually(() => engine.runner.current(cardId) === null, { timeout, what: `the run on ${cardId} to end` }),
+    /**
+     * Resolves once no run is active on the chat and none is owed: a message just sent may wait in its tree's queue
+     * (#542) before its run starts. A run that failed leaves the reply owed: it times out naming the error.
+     */
+    idle: (cardId: string, timeout = 8000) =>
+      eventually(
+        () => {
+          if (engine.runner.current(cardId) !== null) return false;
+          const last = engine.runner.runs(cardId).at(-1);
+          if (last?.status === 'failed') throw new Error(`the run on ${cardId} failed: ${last.error}`);
+          return !engine.runner.owesReply(cardId);
+        },
+        { timeout, what: `the run on ${cardId} to end` },
+      ),
   };
 }
 export type Launched = Awaited<ReturnType<typeof launch>>;
 
+/** Resolves once the chat's own folder is made (#560); throws on a failed one. */
+export function chatReady(engine: Engine, chatId: string, timeout = 15_000): Promise<unknown> {
+  return eventually(
+    () => {
+      const r = engine.db.prepare('SELECT state, error FROM chat_spaces WHERE chat_id = ?').get(chatId) as { state: string; error: string | null } | undefined;
+      if (r?.state === 'failed') throw new Error(`the folder of ${chatId} failed: ${r.error}`);
+      return !r || r.state === 'ready';
+    },
+    { timeout, what: `the folder of chat ${chatId}` },
+  );
+}
+
 /**
- * Choose who reviews in `projectId`'s Review workflow (#334, as Master does in its steps): `reviewer` in « Review the PR »
- * and in « Built by another agent? », `other` (default: the project's lead) in « Review the reviewer's PR ». Each is
- * added as a member if needed (the default project: its own workspace, no clone). Makes the workflow if missing.
+ * Set up `projectId`'s Review workflow (#561, as Master does): the review model and how PRs merge (default: sonnet, by
+ * itself), turned on. Makes the workflow if missing.
  */
-export function setReviewers(engine: Engine, projectId: string, reviewer: string | null, other?: string | null): void {
-  const p = engine.projects.get(projectId);
-  const second = other === undefined ? p.lead : other;
-  const members = p.members.map((m) => m.agentId);
-  const add = [reviewer, second].filter((a): a is string => !!a && !members.includes(a));
-  if (add.length) engine.projects.update(p.id, { members: [...members, ...new Set(add)] });
-  const id = reviewWorkflowOf(engine.db, p.id)?.id ?? engine.workflows.createReview(p.id);
-  engine.db.prepare('UPDATE projects SET review_seeded = 1 WHERE id = ?').run(p.id);
+export function setReview(engine: Engine, projectId: string, setup: Partial<ReviewSetup> = {}): string {
+  const id = reviewWorkflowOf(engine.db, projectId)?.id ?? engine.workflows.createReview(projectId);
+  engine.db.prepare('UPDATE projects SET review_seeded = 1 WHERE id = ?').run(projectId);
   const w = engine.workflows.get(id);
-  const g = reviewGraph({ reviewer, other: second });
+  const g = reviewGraphV2({ modelId: 'sonnet', when: 'self', ...setup });
   engine.workflows.saveGraph(id, { revision: w.revision, nodes: g.nodes, edges: g.edges }, 'user');
-  // A new project's Review is made off until set up (#561, 3a): the agent graph of today's projects is set up, so on.
   if (!engine.workflows.get(id).enabled) engine.workflows.update(id, { enabled: true });
+  return id;
 }
