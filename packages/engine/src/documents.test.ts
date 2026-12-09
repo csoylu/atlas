@@ -22,9 +22,11 @@ async function setup(fake = new FakeProvider([])) {
   const dataDir = mkdtempSync(join(tmpdir(), 'atlas-docs-'));
   const engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, dispatch: false, providers: () => fake, env: {} });
   engines.push(engine);
+  // #562: the default project without a repo, so its chats share one folder (no clone in these tests).
+  engine.db.prepare("UPDATE projects SET repo = NULL WHERE id = 'atlas'").run();
   const events: ServerEvent[] = [];
   engine.bus.on((e) => events.push(e));
-  const ws = join(dataDir, 'workspaces', 'atlas');
+  const ws = join(dataDir, 'project-files', 'atlas');
   const put = (rel: string, content: string) => {
     mkdirSync(join(ws, rel, '..'), { recursive: true });
     writeFileSync(join(ws, rel), content);
@@ -66,11 +68,11 @@ describe('documents: indexing and versions', () => {
   it('indexes a file, versions changes only, and keeps the title from the content', async () => {
     const { docs, put, events } = await setup();
     put('docs/perm.md', DESIGN);
-    const d = docs.indexFile('atlas', 'docs/perm.md', 'atlas');
-    expect(d).toMatchObject({ kind: 'markdown', title: 'Permissions design', path: 'docs/perm.md', version: 1, agentId: 'atlas' });
-    expect(docs.indexFile('atlas', './docs/../docs/perm.md', 'atlas')).toMatchObject({ id: d.id, version: 1 }); // same content, same path
+    const d = docs.indexFile('chat', 'docs/perm.md', 'chat');
+    expect(d).toMatchObject({ kind: 'markdown', title: 'Permissions design', path: 'docs/perm.md', version: 1, agentId: 'chat' });
+    expect(docs.indexFile('chat', './docs/../docs/perm.md', 'chat')).toMatchObject({ id: d.id, version: 1 }); // same content, same path
     put('docs/perm.md', DESIGN.replace('# Permissions design', '# Permissions v2'));
-    const d2 = docs.indexFile('atlas', 'docs/perm.md', 'atlas');
+    const d2 = docs.indexFile('chat', 'docs/perm.md', 'chat');
     expect(d2).toMatchObject({ id: d.id, version: 2, title: 'Permissions v2' });
     expect(docs.versions(d.id).map((v) => v.version)).toEqual([2, 1]);
     expect(docs.content(d.id, 1).content).toBe(DESIGN);
@@ -80,9 +82,9 @@ describe('documents: indexing and versions', () => {
   it('refuses files the panel cannot show, missing ones and paths outside the workspace', async () => {
     const { docs, put } = await setup();
     put('notes.txt', 'x');
-    expect(() => docs.indexFile('atlas', 'notes.txt', 'atlas')).toThrow(/\.md, \.html, \.svg and \.url/);
-    expect(() => docs.indexFile('atlas', 'docs/none.md', 'atlas')).toThrow(/no file/);
-    expect(() => docs.indexFile('atlas', '../../x.md', 'atlas')).toThrow(/outside/);
+    expect(() => docs.indexFile('chat', 'notes.txt', 'chat')).toThrow(/\.md, \.html, \.svg and \.url/);
+    expect(() => docs.indexFile('chat', 'docs/none.md', 'chat')).toThrow(/no file/);
+    expect(() => docs.indexFile('chat', '../../x.md', 'chat')).toThrow(/outside/);
   });
 
   it('sync picks up new files in docs/, pages/, diagrams/ and changes to indexed ones (shell edits)', async () => {
@@ -91,21 +93,21 @@ describe('documents: indexing and versions', () => {
     put('pages/p.html', '<title>Mock</title><h1>x</h1>');
     put('diagrams/flow.svg', '<svg><title>Flow</title></svg>');
     put('src/ignored.md', '# not a doc folder');
-    const first = docs.sync('atlas', 'atlas');
+    const first = docs.sync('chat', 'chat');
     expect(first.map((d) => [d.path, d.kind, d.title]).sort()).toEqual([
       ['diagrams/flow.svg', 'diagram', 'Flow'],
       ['docs/a.md', 'markdown', 'A'],
       ['pages/p.html', 'html', 'Mock'],
     ]);
-    expect(docs.sync('atlas', 'atlas')).toEqual([]);
+    expect(docs.sync('chat', 'chat')).toEqual([]);
     put('docs/a.md', '# A\nmore');
-    expect(docs.sync('atlas', 'atlas').map((d) => [d.path, d.version])).toEqual([['docs/a.md', 2]]);
+    expect(docs.sync('chat', 'chat').map((d) => [d.path, d.version])).toEqual([['docs/a.md', 2]]);
   });
 
   it('reading the latest version re-syncs from the file', async () => {
     const { docs, put } = await setup();
     put('docs/a.md', '# A');
-    const d = docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    const d = docs.indexFile('chat', 'docs/a.md', 'chat');
     put('docs/a.md', '# A edited elsewhere');
     expect(docs.content(d.id)).toMatchObject({ version: 2, content: '# A edited elsewhere' });
   });
@@ -113,9 +115,9 @@ describe('documents: indexing and versions', () => {
   it('restores an earlier version into the file, as a new version', async () => {
     const { docs, put, ws } = await setup();
     put('docs/a.md', 'one');
-    const d = docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    const d = docs.indexFile('chat', 'docs/a.md', 'chat');
     put('docs/a.md', 'two');
-    docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    docs.indexFile('chat', 'docs/a.md', 'chat');
     const r = docs.restore(d.id, 1, 'user');
     expect(r).toMatchObject({ version: 3, updatedBy: 'user' });
     expect(readFileSync(join(ws, 'docs/a.md'), 'utf8')).toBe('one');
@@ -125,10 +127,10 @@ describe('documents: indexing and versions', () => {
   it('keeps the last 50 versions', async () => {
     const { docs, put } = await setup();
     put('docs/a.md', 'v0');
-    const d = docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    const d = docs.indexFile('chat', 'docs/a.md', 'chat');
     for (let i = 1; i <= 55; i++) {
       put('docs/a.md', 'v' + i);
-      docs.indexFile('atlas', 'docs/a.md', 'atlas');
+      docs.indexFile('chat', 'docs/a.md', 'chat');
     }
     const vs = docs.versions(d.id);
     expect(vs).toHaveLength(50);
@@ -150,29 +152,13 @@ describe('library', () => {
   it('pins and unpins, and survives the event round trip', async () => {
     const { docs, put, events } = await setup();
     put('docs/a.md', '# A');
-    const d = docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    const d = docs.indexFile('chat', 'docs/a.md', 'chat');
     expect(d.pinned).toBe(false);
     expect(docs.pin(d.id, true).pinned).toBe(true);
     expect(docs.get(d.id).pinned).toBe(true);
     expect(events.at(-1)).toMatchObject({ type: 'document.updated', doc: { id: d.id, pinned: true } });
     expect(docs.pin(d.id, false).pinned).toBe(false);
     expect(() => docs.pin('doc_none', true)).toThrow(/not found/);
-  });
-
-  it('belongs to the chat it was first opened in, else the chat its card came from', async () => {
-    const { docs, put, engine } = await setup();
-    const chat = engine.kanban.newChat('atlas');
-    const other = engine.kanban.newChat('atlas');
-    const card = engine.kanban.create({ title: 'From chat', body: '', status: 'todo', assignee: 'atlas', priority: 0, parents: [] }, 'atlas', chat.id);
-    put('docs/a.md', '# A');
-    put('docs/b.md', '# B');
-    const a = docs.indexFile('atlas', 'docs/a.md', 'atlas', card.id);
-    expect(a.chatId).toBe(chat.id);
-    const b = docs.indexFile('atlas', 'docs/b.md', 'atlas');
-    expect(b.chatId).toBeNull();
-    docs.open(other.id, b.id, 'atlas');
-    docs.open(chat.id, b.id, 'atlas');
-    expect(docs.get(b.id).chatId).toBe(other.id); // first one wins
   });
 });
 
@@ -182,13 +168,13 @@ describe('side panel tabs', () => {
     const chat = engine.kanban.newChat('atlas');
     put('docs/a.md', DESIGN);
     put('docs/b.md', '# B');
-    const a = docs.indexFile('atlas', 'docs/a.md', 'atlas');
-    const b = docs.indexFile('atlas', 'docs/b.md', 'atlas');
-    docs.open(chat.id, a.id, 'atlas');
-    let tabs = arts(docs.open(chat.id, b.id, 'atlas'));
+    const a = docs.indexFile('chat', 'docs/a.md', 'chat');
+    const b = docs.indexFile('chat', 'docs/b.md', 'chat');
+    docs.open(chat.id, a.id, 'chat');
+    let tabs = arts(docs.open(chat.id, b.id, 'chat'));
     expect(tabs.map((t) => [t.doc.id, t.active])).toEqual([[a.id, false], [b.id, true]]);
-    tabs = arts(docs.open(chat.id, a.id, 'atlas', 'flow'));
-    expect(tabs.find((t) => t.active)).toMatchObject({ doc: { id: a.id }, section: 'flow', openedBy: 'atlas' });
+    tabs = arts(docs.open(chat.id, a.id, 'chat', 'flow'));
+    expect(tabs.find((t) => t.active)).toMatchObject({ doc: { id: a.id }, section: 'flow', openedBy: 'chat' });
     expect(tabs.map((t) => t.doc.id)).toEqual([a.id, b.id]); // order kept
     tabs = arts(docs.focus(chat.id, b.id));
     expect(tabs.find((t) => t.active)!.doc.id).toBe(b.id);
@@ -197,7 +183,7 @@ describe('side panel tabs', () => {
     expect(events.filter((e) => e.type === 'panel.updated').length).toBeGreaterThanOrEqual(6);
     for (let i = 0; i < MAX_TABS + 2; i++) {
       put(`docs/n${i}.md`, '# ' + i);
-      docs.open(chat.id, docs.indexFile('atlas', `docs/n${i}.md`, 'atlas').id, 'atlas');
+      docs.open(chat.id, docs.indexFile('chat', `docs/n${i}.md`, 'chat').id, 'chat');
     }
     expect(docs.tabs(chat.id)).toHaveLength(MAX_TABS);
     expect(arts(docs.tabs(chat.id))[0]!.doc.title).toBe('2');
@@ -209,15 +195,16 @@ describe('side panel tabs', () => {
     const start = async () => {
       const e = await startEngine({ dbFile, dataDir, port: 0, dispatch: false, providers: () => new FakeProvider([]), env: {}, memoryReview: false });
       engines.push(e);
+      e.db.prepare("UPDATE projects SET repo = NULL WHERE id = 'atlas'").run();
       return e;
     };
     const first = await start();
     const chat = first.kanban.newChat('atlas');
-    const ws = join(dataDir, 'workspaces', 'atlas');
+    const ws = join(dataDir, 'project-files', 'atlas');
     mkdirSync(join(ws, 'docs'), { recursive: true });
     for (const n of ['a', 'b', 'c']) writeFileSync(join(ws, `docs/${n}.md`), '# ' + n);
-    const [a, b, c] = ['a', 'b', 'c'].map((n) => first.documents.indexFile('atlas', `docs/${n}.md`, 'atlas'));
-    for (const d of [a!, b!, c!]) arts(first.documents.open(chat.id, d.id, 'atlas'));
+    const [a, b, c] = ['a', 'b', 'c'].map((n) => first.documents.indexFile('chat', `docs/${n}.md`, 'chat'));
+    for (const d of [a!, b!, c!]) arts(first.documents.open(chat.id, d.id, 'chat'));
     const before = arts(first.documents.focus(chat.id, a!.id));
     await first.stop();
     const second = await start();
@@ -230,20 +217,12 @@ describe('side panel tabs', () => {
     const { docs, put, engine } = await setup();
     const chat = engine.kanban.newChat('atlas');
     put('docs/a.md', DESIGN);
-    const a = docs.indexFile('atlas', 'docs/a.md', 'atlas');
-    docs.open(chat.id, a.id, 'atlas');
+    const a = docs.indexFile('chat', 'docs/a.md', 'chat');
+    docs.open(chat.id, a.id, 'chat');
     put('docs/a.md', DESIGN + '\n## Storage\nrows\n');
-    docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    docs.indexFile('chat', 'docs/a.md', 'chat');
     expect(arts(docs.tabs(chat.id))[0]).toMatchObject({ seenVersion: 1, doc: { version: 2 } });
     expect(arts(docs.seen(chat.id, a.id))[0]!.seenVersion).toBe(2);
-  });
-
-  it('belongs to direct chats only', async () => {
-    const { docs, put, engine } = await setup();
-    const card = engine.kanban.create({ title: 'x' }, 'user');
-    put('docs/a.md', '# A');
-    const a = docs.indexFile('atlas', 'docs/a.md', 'atlas');
-    expect(() => docs.open(card.id, a.id, 'user')).toThrow(/not a direct chat/);
   });
 });
 
@@ -253,58 +232,20 @@ describe('the pane as a workbench (#505)', () => {
   it('opens a link clicked inside a tab right after it; an open one is only switched to (no duplicate)', async () => {
     const { docs, put, engine } = await setup();
     const chat = engine.kanban.newChat('atlas');
-    const task = engine.kanban.create({ title: 'Build it' }, 'user');
     for (const n of ['a', 'b', 'c']) put(`docs/${n}.md`, '# ' + n);
-    const [a, b, c] = ['a', 'b', 'c'].map((n) => docs.indexFile('atlas', `docs/${n}.md`, 'atlas'));
+    const [a, b, c] = ['a', 'b', 'c'].map((n) => docs.indexFile('chat', `docs/${n}.md`, 'chat'));
     docs.open(chat.id, a!.id, 'user');
     docs.open(chat.id, b!.id, 'user');
-    docs.openTask(chat.id, task.id, 'user');
-    docs.focusTask(chat.id, task.id);
     docs.focus(chat.id, a!.id);
     // From inside a (the active tab): the new tab goes right after it and becomes active.
-    expect(keys(docs.open(chat.id, c!.id, 'user', null, true))).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}*`, `artifact:${b!.id}`, `task:${task.id}`]);
-    expect(keys(docs.openFile(chat.id, 'notes.txt', 'user', 3, true))).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}`, 'file:notes.txt*', `artifact:${b!.id}`, `task:${task.id}`]);
+    expect(keys(docs.open(chat.id, c!.id, 'user', null, true))).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}*`, `artifact:${b!.id}`]);
+    expect(keys(docs.openFile(chat.id, 'notes.txt', 'user', 3, true))).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}`, 'file:notes.txt*', `artifact:${b!.id}`]);
     // Reopening an open tab switches to it, where it is.
     const again = docs.open(chat.id, b!.id, 'user', null, true);
-    expect(keys(again)).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}`, 'file:notes.txt', `artifact:${b!.id}*`, `task:${task.id}`]);
-    expect(keys(docs.openTask(chat.id, task.id, 'user', true))).toHaveLength(5);
+    expect(keys(again)).toEqual([`artifact:${a!.id}`, `artifact:${c!.id}`, 'file:notes.txt', `artifact:${b!.id}*`]);
     // Without `after` (an agent, the launcher): the end of the strip.
     expect(keys(docs.openLibrary(chat.id, 'user')).at(-1)).toBe('library*');
-    expect(keys(docs.openLibrary(chat.id, 'user'))).toHaveLength(6);
-  });
-
-  it('keeps task and Library tabs with the full task, closes them, and brings them back after a restart', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'atlas-docs-'));
-    const dbFile = join(dataDir, 'atlas.db');
-    const start = async () => {
-      const e = await startEngine({ dbFile, dataDir, port: 0, dispatch: false, providers: () => new FakeProvider([]), env: {}, memoryReview: false });
-      engines.push(e);
-      return e;
-    };
-    const first = await start();
-    const chat = first.kanban.newChat('atlas');
-    const other = first.kanban.newChat('atlas');
-    const task = first.kanban.create({ title: 'Build it' }, 'user');
-    const t2 = first.kanban.create({ title: 'Test it' }, 'user');
-    expect(() => first.documents.openTask(chat.id, other.id, 'user')).toThrow(/a chat, not a task/);
-    first.documents.openTask(chat.id, task.id, 'user');
-    first.documents.openLibrary(chat.id, 'user');
-    first.documents.focusTask(chat.id, task.id);
-    first.documents.openTask(chat.id, t2.id, 'user', true);
-    const tab = first.documents.tabs(chat.id)[0]!;
-    expect(tab).toMatchObject({ kind: 'task', card: { id: task.id, title: 'Build it' }, openedBy: 'user' });
-    await first.stop();
-    const second = await start();
-    expect(keys(second.documents.tabs(chat.id))).toEqual([`task:${task.id}`, `task:${t2.id}*`, 'library']);
-    expect(keys(second.documents.closeTask(chat.id, t2.id))).toEqual([`task:${task.id}*`, 'library']);
-    expect(keys(second.documents.closeLibrary(chat.id))).toEqual([`task:${task.id}*`]);
-    expect(() => second.documents.closeLibrary(chat.id)).toThrow(/not open/);
-    // A deleted task leaves the pane with it.
-    second.kanban.remove(task.id);
-    expect(second.documents.tabs(chat.id)).toEqual([]);
-    second.documents.openTask(chat.id, t2.id, 'user');
-    second.documents.openLibrary(chat.id, 'user');
-    expect(second.documents.close(chat.id, null)).toEqual([]);
+    expect(keys(docs.openLibrary(chat.id, 'user'))).toHaveLength(5);
   });
 });
 
@@ -317,6 +258,7 @@ describe("Master's terminal tab (#506)", () => {
     const start = async () => {
       const e = await startEngine({ dbFile, dataDir, port: 0, dispatch: false, providers: () => new FakeProvider([]), env: {}, memoryReview: false });
       engines.push(e);
+      e.db.prepare("UPDATE projects SET repo = NULL WHERE id = 'atlas'").run();
       return e;
     };
     const first = await start();
@@ -324,7 +266,7 @@ describe("Master's terminal tab (#506)", () => {
     const opened = first.documents.openTerminal(chat.id, 'user');
     expect(keys(opened)).toEqual(['terminal*']);
     const tab = opened[0]!;
-    expect(tab).toMatchObject({ kind: 'terminal', cwd: join(dataDir, 'workspaces', 'atlas'), openedBy: 'user' });
+    expect(tab).toMatchObject({ kind: 'terminal', cwd: join(dataDir, 'project-files', 'atlas'), openedBy: 'user' });
     first.documents.openLibrary(chat.id, 'user');
     // The icon again: switched to, never a second one.
     expect(keys(first.documents.openTerminal(chat.id, 'user'))).toEqual(['terminal*', 'library']);
@@ -347,7 +289,7 @@ describe("Master's terminal tab (#506)", () => {
     const { docs, put, engine } = await setup();
     const chat = engine.kanban.newChat('atlas');
     put('docs/a.md', '# A');
-    const ctx = { documents: docs, agentId: 'atlas', chatId: chat.id, cardId: null };
+    const ctx = { documents: docs, agentId: 'chat', chatId: chat.id, cardId: null };
     expect(runDocTool('panel_open', { path: 'docs/a.md' }, ctx).isError).toBe(false);
     docs.openTerminal(chat.id, 'user');
     expect(runDocTool('panel_close', { path: 'docs/a.md' }, ctx).output).toContain('0 tabs left');
@@ -359,17 +301,15 @@ describe("Master's terminal tab (#506)", () => {
 });
 
 describe('panel tools', () => {
-  it('panel_open from a card opens in its origin chat and attaches the document to the card', async () => {
+  it('panel_open opens in the chat, scrolled to a section; panel_close closes it', async () => {
     const { docs, put, engine } = await setup();
     const chat = engine.kanban.newChat('atlas');
-    const card = engine.kanban.create({ title: 'Perm design', assignee: 'atlas' }, 'atlas', chat.id);
     put('docs/perm.md', DESIGN);
-    const ctx = { documents: docs, agentId: 'atlas', chatId: chat.id, cardId: card.id };
+    const ctx = { documents: docs, agentId: 'chat', chatId: chat.id, cardId: chat.id };
     const r = runDocTool('panel_open', { path: 'docs/perm.md', section: 'Flow' }, ctx);
     expect(r).toMatchObject({ isError: false });
     expect(r.output).toContain('scrolled to #flow');
-    expect(docs.tabs(chat.id)[0]).toMatchObject({ section: 'flow', cardTitle: 'Perm design', doc: { cardId: card.id } });
-    expect(docs.list({ cardId: card.id })).toHaveLength(1);
+    expect(docs.tabs(chat.id)[0]).toMatchObject({ section: 'flow', doc: { path: 'docs/perm.md' } });
 
     const bad = runDocTool('panel_open', { path: 'docs/perm.md', section: 'Nope' }, ctx);
     expect(bad.isError).toBe(true);
@@ -379,15 +319,6 @@ describe('panel tools', () => {
     expect(runDocTool('panel_close', { path: 'docs/perm.md' }, ctx).isError).toBe(true);
   });
 
-  it('panel_open on a card without a chat only indexes and attaches', async () => {
-    const { docs, put, engine } = await setup();
-    const card = await testChat(engine, { title: 'x' });
-    put('pages/p.html', '<h1>P</h1>');
-    const r = runDocTool('panel_open', { path: 'pages/p.html' }, { documents: docs, agentId: 'atlas', chatId: null, cardId: card.id });
-    expect(r.output).toContain('opens it from the task');
-    expect(docs.list({ cardId: card.id })[0]).toMatchObject({ kind: 'html' });
-  });
-
   it('in a run: write_file indexes the doc, panel_open shows it, the prompt explains documents', async () => {
     const fake = new FakeProvider([
       [{ type: 'tool_use', id: 't1', name: 'write_file', input: { path: 'docs/plan.md', content: '# Plan\n## Steps\n1' } }],
@@ -395,16 +326,16 @@ describe('panel tools', () => {
       [{ type: 'text', text: 'Open on your right.' }],
     ]);
     const { engine, docs } = await setup(fake);
-    const chat = engine.kanban.newChat('atlas');
+    const chat = await testChat(engine, { project: 'atlas' });
     engine.kanban.appendMessage(chat.id, 'user', 'user', [{ type: 'text', text: 'plan it' }]);
-    engine.runner.wake(chat.id, { kind: 'chat' });
+    engine.runner.wake(chat.id);
     await engine.runner.settled(chat.id);
     expect(fake.calls[0]!.tools.map((t) => t.name)).toEqual(expect.arrayContaining(['artifact_create', 'artifact_update', 'artifact_list', 'artifact_read', 'panel_open', 'panel_close']));
     expect(fake.calls[0]!.tools.map((t) => t.name).some((n) => n.startsWith('canvas'))).toBe(false);
     expect(fake.calls[0]!.system).toContain('artifact_create saves one');
     expect(fake.calls[0]!.system).not.toMatch(/canvas/i);
     const tab = docs.tabs(chat.id)[0]!;
-    expect(tab).toMatchObject({ section: 'steps', openedBy: 'atlas', doc: { title: 'Plan', version: 1, cardId: null } });
+    expect(tab).toMatchObject({ section: 'steps', openedBy: 'chat', doc: { title: 'Plan', version: 1, cardId: null } });
   });
 });
 
@@ -412,12 +343,12 @@ describe('artifacts (#120)', () => {
   it('artifact_create writes the file from the title, files it in a folder (created if new) and shows it', async () => {
     const { docs, ws, engine } = await setup();
     const chat = engine.kanban.newChat('atlas');
-    const ctx = { documents: docs, agentId: 'atlas', chatId: chat.id, cardId: null };
+    const ctx = { documents: docs, agentId: 'chat', chatId: chat.id, cardId: null };
     const r = runDocTool('artifact_create', { kind: 'markdown', title: 'Viewer spec', content: '# Viewer spec\nbody', folder: 'Artifacts redesign' }, ctx);
     expect(r.isError).toBe(false);
     expect(r.output).toMatch(/^created Viewer spec \(doc_[\w-]+, docs\/viewer-spec\.md, v1\) in Artifacts redesign; shown in the side panel/);
     expect(readFileSync(join(ws, 'docs/viewer-spec.md'), 'utf8')).toBe('# Viewer spec\nbody');
-    const d = docs.byPath('atlas', 'docs/viewer-spec.md')!;
+    const d = docs.byPath('chat', 'docs/viewer-spec.md')!;
     expect(docs.folder(d.folderId!).name).toBe('Artifacts redesign');
     expect(arts(docs.tabs(chat.id))[0]!.doc.id).toBe(d.id);
     // Same title again: a new file, same folder (found case-insensitively).
@@ -428,10 +359,10 @@ describe('artifacts (#120)', () => {
 
   it('links: a .url file holding the address, titled by its name; svg goes to diagrams/', async () => {
     const { docs } = await setup();
-    const ctx = { documents: docs, agentId: 'atlas', chatId: null, cardId: null };
+    const ctx = { documents: docs, agentId: 'chat', chatId: null, cardId: null };
     const r = runDocTool('artifact_create', { kind: 'url', title: 'Composer dev server', content: 'http://localhost:5173' }, ctx);
     expect(r.output).toContain('links/composer-dev-server.url, v1');
-    expect(docs.byPath('atlas', 'links/composer-dev-server.url')).toMatchObject({ kind: 'url', title: 'Composer dev server', folderId: null });
+    expect(docs.byPath('chat', 'links/composer-dev-server.url')).toMatchObject({ kind: 'url', title: 'Composer dev server', folderId: null });
     expect(runDocTool('artifact_create', { kind: 'url', title: 'bad', content: 'javascript:alert(1)' }, ctx).isError).toBe(true);
     expect(runDocTool('artifact_create', { kind: 'svg', title: 'Flow', content: '<svg/>' }, ctx).output).toContain('diagrams/flow.svg');
   });
@@ -439,9 +370,9 @@ describe('artifacts (#120)', () => {
   it('artifact_update: whole content or one replacement, a new version each; title renames', async () => {
     const { docs, engine } = await setup();
     const chat = engine.kanban.newChat('atlas');
-    const ctx = { documents: docs, agentId: 'atlas', chatId: chat.id, cardId: null };
+    const ctx = { documents: docs, agentId: 'chat', chatId: chat.id, cardId: null };
     runDocTool('artifact_create', { kind: 'html', title: 'Feed', content: '<p>one</p>' }, ctx);
-    const d = docs.byPath('atlas', 'pages/feed.html')!;
+    const d = docs.byPath('chat', 'pages/feed.html')!;
     expect(runDocTool('artifact_update', { artifact: d.id, old_text: 'one', new_text: 'two' }, ctx).output).toMatch(/^updated Feed \(doc_[\w-]+, pages\/feed\.html, v2\)/);
     expect(runDocTool('artifact_update', { path: 'pages/feed.html', content: '<p>three</p>' }, ctx).output).toContain(', v3)');
     expect(runDocTool('artifact_update', { artifact: d.id, old_text: 'nope', new_text: 'x' }, ctx).isError).toBe(true);
@@ -457,7 +388,7 @@ describe('artifacts (#120)', () => {
   it('folders: rename, delete moves artifacts to Unfiled; pinned and moved', async () => {
     const { docs, put, events } = await setup();
     put('docs/a.md', '# A');
-    const a = docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    const a = docs.indexFile('chat', 'docs/a.md', 'chat');
     const f = docs.createFolder('  Data   feeds ');
     expect(f.name).toBe('Data feeds');
     expect(() => docs.createFolder('data FEEDS')).toThrow(/exists/);
@@ -492,12 +423,12 @@ describe('deleting an artifact (#242)', () => {
     const { docs, put, engine, events, ws } = await setup();
     const chat = engine.kanban.newChat('atlas');
     put('docs/gone.md', '# Gone\nv1');
-    const d = docs.indexFile('atlas', 'docs/gone.md', 'atlas');
+    const d = docs.indexFile('chat', 'docs/gone.md', 'chat');
     put('docs/gone.md', '# Gone\nv2');
-    docs.indexFile('atlas', 'docs/gone.md', 'atlas');
+    docs.indexFile('chat', 'docs/gone.md', 'chat');
     docs.open(chat.id, d.id, 'user');
     put('docs/kept.md', '# Kept');
-    const kept = docs.indexFile('atlas', 'docs/kept.md', 'atlas');
+    const kept = docs.indexFile('chat', 'docs/kept.md', 'chat');
 
     const res = await fetch(`${engine.url}/api/documents/${d.id}`, { method: 'DELETE' });
     expect(res.status).toBe(200);
@@ -516,7 +447,7 @@ describe('deleting an artifact (#242)', () => {
   it('deletes an artifact whose file is already gone', async () => {
     const { docs, put, ws } = await setup();
     put('docs/a.md', '# A');
-    const a = docs.indexFile('atlas', 'docs/a.md', 'atlas');
+    const a = docs.indexFile('chat', 'docs/a.md', 'chat');
     rmSync(join(ws, 'docs/a.md'));
     expect(docs.remove(a.id)).toMatchObject({ versions: 1, file: false });
     expect(docs.library()).toEqual([]);
@@ -526,7 +457,7 @@ describe('deleting an artifact (#242)', () => {
     const { docs, put, ws } = await setup();
     put('docs/dir.md/x', 'not a file'); // docs/dir.md is a folder: unlink fails with EISDIR/EPERM
     put('docs/b.md', '# B');
-    const b = docs.indexFile('atlas', 'docs/b.md', 'atlas');
+    const b = docs.indexFile('chat', 'docs/b.md', 'chat');
     engines[0]!.db.prepare("UPDATE documents SET path = 'docs/dir.md' WHERE id = ?").run(b.id);
     expect(() => docs.remove(b.id)).toThrow(/could not delete the file docs\/dir\.md.*the artifact is kept/);
     expect(docs.get(b.id).version).toBe(1);
@@ -535,20 +466,19 @@ describe('deleting an artifact (#242)', () => {
 
   it('artifact_delete: own artifacts only, by id or path', async () => {
     const { docs, put, engine } = await setup();
-    engine.agents.create({ id: 'paris', rolePrompt: 'designer', modelId: 'sonnet' });
     const chat = engine.kanban.newChat('atlas');
     put('pages/mock.html', '<h1>Mock</h1>');
-    const mine = docs.indexFile('atlas', 'pages/mock.html', 'atlas');
+    const mine = docs.indexFile('chat', 'pages/mock.html', 'chat');
     const ctx = (agentId: string) => ({ documents: docs, agentId, chatId: chat.id, cardId: null });
 
     const refused = runDocTool('artifact_delete', { artifact: mine.id }, ctx('paris'));
     expect(refused).toMatchObject({ isError: true });
-    expect(refused.output).toMatch(/@atlas's artifact: you can delete only your own/);
+    expect(refused.output).toMatch(/you can delete only your own/);
     expect(docs.get(mine.id).id).toBe(mine.id);
 
-    expect(runDocTool('artifact_delete', { path: 'pages/mock.html' }, ctx('atlas')).output).toBe(`deleted Mock (${mine.id}, pages/mock.html): 1 version and the file removed`);
+    expect(runDocTool('artifact_delete', { path: 'pages/mock.html' }, ctx('chat')).output).toBe(`deleted Mock (${mine.id}, pages/mock.html): 1 version and the file removed`);
     expect(() => docs.get(mine.id)).toThrow(/not found/);
-    expect(runDocTool('artifact_delete', { path: 'pages/mock.html' }, ctx('atlas')).output).toMatch(/no artifact pages\/mock\.html/);
-    expect(runDocTool('artifact_delete', {}, ctx('atlas')).output).toMatch(/give the artifact/);
+    expect(runDocTool('artifact_delete', { path: 'pages/mock.html' }, ctx('chat')).output).toMatch(/no artifact pages\/mock\.html/);
+    expect(runDocTool('artifact_delete', {}, ctx('chat')).output).toMatch(/give the artifact/);
   });
 });

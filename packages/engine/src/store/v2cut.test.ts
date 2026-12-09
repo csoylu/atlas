@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { migrate, openDb, type Db } from './db.ts';
@@ -106,7 +106,13 @@ describe('0088 the v2 cut (#562)', () => {
   it('backs the database up, then removes tasks and named agents and keeps the rest', () => {
     const { dir, file } = before();
     try {
+      // munih's workspace is on disk (its artifacts stay), the others never ran.
+      mkdirSync(join(dir, 'workspaces', 'munih'), { recursive: true });
       const db = openDb(file);
+      expect(all(db, 'SELECT project_id, agent_id, path FROM kept_workspaces ORDER BY project_id')).toEqual([
+        { project_id: 'atlas', agent_id: 'munih', path: join(dir, 'workspaces', 'munih') },
+        { project_id: 'datinel', agent_id: 'munih', path: join(dir, 'workspaces', 'munih') },
+      ]);
       // The backup: a full copy of the database as it was, under data/backups/.
       const backups = readdirSync(join(dir, 'backups'));
       expect(backups).toHaveLength(1);

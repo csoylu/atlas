@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Db } from './db.ts';
 
@@ -200,14 +201,15 @@ export function v2Cut(db: Db, dataDir: string): void {
   }
   // Project instructions and default model start blank (spec); the projects table loses `lead` in 0089.
   db.prepare("UPDATE projects SET lead = NULL, instructions = '', default_model = NULL").run();
-  // Their workspaces stay on disk as kept workspaces: the Library's files there (artifacts) keep their place.
+  // Their workspaces stay on disk as kept workspaces: the Library's files there (artifacts) keep their place. A folder
+  // that is not on disk (a fresh database: the seeded agent never ran) is not kept.
   const members = db.prepare('SELECT m.project_id, m.agent_id, m.workspace, m.home, a.workdir FROM project_members m JOIN agents a ON a.id = m.agent_id').all() as {
     project_id: string; agent_id: string; workspace: string | null; home: number; workdir: string | null;
   }[];
   const keep = db.prepare('INSERT OR REPLACE INTO kept_workspaces (project_id, agent_id, path, home, kept_at) VALUES (?, ?, ?, ?, ?)');
   for (const m of members) {
     const path = m.home || !m.workspace ? (m.workdir ?? join(dataDir, 'workspaces', m.agent_id)) : m.workspace;
-    keep.run(m.project_id, m.agent_id, resolve(path), m.home ? 1 : 0, now);
+    if (existsSync(path)) keep.run(m.project_id, m.agent_id, resolve(path), m.home ? 1 : 0, now);
   }
   // Voice went to the voice agent's (atlas, else the first enabled one) main chat: it stays the Voice chat (voiceChat.ts).
   const voice = db
