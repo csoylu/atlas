@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Card, ClearEvent, CompactResult, RewindResult, Timeline } from '@atlas/shared';
 import { startEngine, type Engine } from './index.ts';
 import { FakeProvider } from './providers/fake.ts';
+import { testChat } from '../test/kit/index.ts';
 import { SUMMARY_LEAD, TODO_LEAD } from './context.ts';
 import type { ModelRequest } from './providers/types.ts';
 
@@ -22,7 +23,6 @@ async function setup(script: ConstructorParameters<typeof FakeProvider>[0], o: {
   const fake = new FakeProvider(script);
   const dataDir = o.dataDir ?? mkdtempSync(join(tmpdir(), 'atlas-slash-'));
   engine = await startEngine({ dbFile: o.dbFile ?? ':memory:', dataDir, port: 0, providers: () => fake, manageLocal: false });
-  mkdirSync(join(dataDir, 'workspaces', 'atlas'), { recursive: true });
   const u = engine.url + '/api';
   const e = engine;
   const say = async (cardId: string, t: string) => {
@@ -33,7 +33,7 @@ async function setup(script: ConstructorParameters<typeof FakeProvider>[0], o: {
   const command = (cardId: string, command: 'clear' | 'compact', arg?: string) =>
     fetch(u + `/cards/${cardId}/command`, { method: 'POST', headers: json, body: JSON.stringify(arg ? { command, arg } : { command }) });
   const timeline = async (cardId: string) => (await (await fetch(u + `/cards/${cardId}/timeline`)).json()) as Timeline;
-  const chat = async () => (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+  const chat = (): Promise<Card> => testChat(e, { project: null });
   const lastView = () => JSON.stringify(fake.calls.at(-1)!.messages);
   return { fake, e, u, dataDir, say, idle, command, timeline, chat, lastView };
 }
