@@ -39,9 +39,9 @@ async function engine(route: (req: ModelRequest) => ContentBlock[], o: { dbFile?
   const t = await launch({ script: routed(route), ...o });
   const e = t.engine;
   // A project with no repo: its run chats work in its shared folder (one with a repo: a worktree, as #560's chats).
-  if (!e.db.prepare("SELECT 1 FROM projects WHERE id = 'notes'").get()) e.projects.create({ name: 'Notes', repo: null, lead: 'atlas', members: [] });
-  const modelId = e.agents.get('atlas').modelId;
-  const step = (id: string, prompt: string, more: object = {}): WorkflowNodeInput => ({ id, kind: 'agent', x: 0, y: 0, config: { title: 'Daily X post', agentId: null, modelId, prompt, ...more } });
+  if (!e.db.prepare("SELECT 1 FROM projects WHERE id = 'notes'").get()) e.projects.create({ name: 'Notes', repo: null });
+  const modelId = 'sonnet';
+  const step = (id: string, prompt: string, more: object = {}): WorkflowNodeInput => ({ id, kind: 'agent', x: 0, y: 0, config: { title: 'Daily X post', modelId, prompt, ...more } });
   const flow = (nodes: WorkflowNodeInput[], edges = [edge('trigger', 'start', nodes[0]!.id)], name = 'Daily X post'): CreateWorkflow => ({ name, projectId: 'notes', nodes: [trigger, ...nodes], edges });
   return { ...t, e, modelId, step, flow };
 }
@@ -58,11 +58,10 @@ describe('a model step (#561): its chat, in each mode', () => {
     expect(one.chat).toMatchObject({ id: expect.any(String), title: expect.stringMatching(/^Daily X post · /) });
     expect(two.chat!.id).not.toBe(one.chat!.id);
     const chat = e.kanban.get(one.chat!.id);
-    expect(chat).toMatchObject({ assignee: CHAT_AGENT, board: 'direct', projectId: 'notes', modelId: t.modelId, effort: 'low', runChat: true });
+    expect(chat).toMatchObject({ projectId: 'notes', modelId: t.modelId, effort: 'low', runChat: true });
     expect(e.db.prepare('SELECT DISTINCT agent_id FROM runs WHERE card_id = ?').pluck().all(chat.id)).toEqual([CHAT_AGENT]);
     // The run list links the chat, not a task.
     expect(e.workflows.runs(w.id).map((r) => r.chat?.id)).toEqual([two.chat!.id, one.chat!.id]);
-    expect(e.kanban.list().filter((c) => c.board === 'main')).toEqual([]);
   });
 
   it('« one chat keeps its history »: every run posts in the same chat, which sees what earlier runs said', async () => {
@@ -121,7 +120,7 @@ describe('an approval step (#561): an Inbox item, no task card', () => {
     );
     const run = e.workflows.runNow(w.id);
     expect(e.workflows.run(run.id)).toMatchObject({ state: 'waiting', steps: [expect.anything(), expect.objectContaining({ nodeId: 'ask', state: 'waiting', cardId: null })] });
-    expect(e.kanban.list()).toEqual([]);
+    expect(e.db.prepare('SELECT COUNT(*) FROM cards').pluck().get()).toBe(0);
     const inbox = (await t.call<Inbox>('GET', '/inbox')).body;
     expect(inbox.workflowNeeds).toEqual([expect.objectContaining({ kind: 'approval', title: 'Ship it?', text: 'Ship the release?', workflowName: 'Release', runId: run.id, unread: true })]);
     expect(inbox.updates.some((u) => u.kind === 'workflow.approval')).toBe(false); // the item itself, not an update too
@@ -149,7 +148,6 @@ describe('an approval step (#561): an Inbox item, no task card', () => {
   it('a restart while a run waits for approval: it still waits, the item is still there, and Approve then carries it on', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-561-'));
     const dbFile = join(dataDir, 'atlas.db');
-    mkdirSync(join(dataDir, 'workspaces', 'atlas'), { recursive: true });
     const route = (req: ModelRequest) => text(first(req).includes('Ship') ? 'shipped' : 'ok');
     let t = await engine(route, { dbFile, dataDir });
     const w = t.e.workflows.create(
@@ -172,7 +170,7 @@ function rootChat(e: E, dataDir: string, dir: string): string {
   // The project's checkout for chats, which the asking chat's worktree came from (the review chat works there).
   mkdirSync(join(cloneDir(dataDir, CHAT_AGENT, 'atlas'), '.git'), { recursive: true });
   return e.db.transaction(() => {
-    const c = e.kanban.insertChildChat(CHAT_AGENT, 'atlas', e.agents.get('atlas').modelId, 'test');
+    const c = e.kanban.insertChildChat('atlas', 'sonnet', 'test');
     mkdirSync(dir, { recursive: true });
     e.db.prepare("INSERT INTO chat_spaces (chat_id, workspace, branch, state, created_at) VALUES (?, ?, 'feat/x', 'ready', ?)").run(c.id, dir, new Date().toISOString());
     return c.id;
@@ -190,11 +188,11 @@ describe("a chat's PR through a v2 Review workflow (#561): a model step reviews 
     };
     const s = await setupReview({ gh, script: routed(route), review: false });
     const { e } = s;
-    startReview(e, { reviewers: false });
+    startReview(e);
     const id = reviewWorkflowOf(e.db, 'atlas')!.id;
     expect(e.workflows.get(id)).toMatchObject({ enabled: false, setup: expect.stringContaining('Off until') });
     const w = e.workflows.get(id);
-    const modelId = e.agents.get('atlas').modelId;
+    const modelId = 'sonnet';
     const nodes = w.nodes.map((n) => (n.id === 'review' ? { ...n, config: { ...n.config, modelId } } : n.id === 'merge' ? { ...n, config: { ...n.config, when } } : n)) as typeof w.nodes;
     e.workflows.saveGraph(id, { revision: w.revision, nodes, edges: w.edges }, 'user');
     e.workflows.update(id, { enabled: true });
@@ -224,7 +222,7 @@ describe("a chat's PR through a v2 Review workflow (#561): a model step reviews 
     expect(gh.merges()).toHaveLength(1);
     const rc = e.db.prepare('SELECT chat_id FROM chat_children WHERE parent_id = ? AND review_pr IS NOT NULL').pluck().all(chat) as string[];
     expect(rc).toHaveLength(1);
-    expect(e.kanban.get(rc[0]!)).toMatchObject({ title: 'Review · PR 41', assignee: CHAT_AGENT, reviewer: CHAT_AGENT, modelId: s.modelId, parentChat: chat, runChat: true });
+    expect(e.kanban.get(rc[0]!)).toMatchObject({ title: 'Review · PR 41', modelId: s.modelId, parentChat: chat, runChat: true });
     expect(run.chat).toMatchObject({ id: rc[0], title: 'Review · PR 41' });
     expect(run.steps!.find((x) => x.nodeId === 'review')!.summary).toMatch(new RegExp(`^${s.modelId} on PR #41: checked the diff`));
     await eventually(() => told(e, chat).some((m) => /merged by the « Review » workflow/.test(m)), { what: 'the chat told' });
