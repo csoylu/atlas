@@ -116,7 +116,7 @@ describe('0088 the v2 cut (#562)', () => {
       expect(old.prepare('SELECT COUNT(*) AS n FROM agents').get()).toEqual({ n: 4 });
       old.close();
 
-      // Gone: tasks with their threads and runs, named agents, private memories, Triage.
+      // Gone: tasks with their threads and runs, named agents, Triage.
       expect(all(db, "SELECT id FROM cards WHERE board = 'main'")).toEqual([]);
       expect(all(db, "SELECT id FROM conversations WHERE id IN ('k_task1', 'k_task2')")).toEqual([]);
       expect(all(db, "SELECT id FROM messages WHERE id IN ('m_task1', 'm_task2')")).toEqual([]);
@@ -125,8 +125,16 @@ describe('0088 the v2 cut (#562)', () => {
       for (const t of ['agents', 'project_members', 'agent_messages', 'card_counter'])
         expect(one(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", t)).toBeUndefined();
       expect((all(db, 'PRAGMA table_info(projects)') as { name: string }[]).map((c) => c.name)).not.toContain('lead');
-      expect(all(db, "SELECT text FROM memories ORDER BY id")).toEqual([{ text: 'g' }, { text: 's' }]);
-      expect(all(db, 'SELECT memory_id FROM memory_changes')).toEqual([]);
+      // Private memories are never deleted: a stale memory of their project, with where it came from.
+      expect(all(db, 'SELECT text, kind, scope, project_id, status FROM memories ORDER BY id')).toEqual([
+        { text: 'g', kind: 'rule', scope: 'global', project_id: null, status: 'active' },
+        { text: 's', kind: 'fact', scope: 'shared', project_id: 'atlas', status: 'active' },
+        { text: 'p', kind: 'fact', scope: 'shared', project_id: 'atlas', status: 'stale' },
+      ]);
+      expect(all(db, "SELECT action, before_scope, before_status, before_text FROM memory_changes WHERE memory_id = (SELECT id FROM memories WHERE text = 'p') ORDER BY id")).toEqual([
+        { action: 'add', before_scope: null, before_status: null, before_text: null },
+        { action: 'stale', before_scope: 'agent:munih', before_status: 'active', before_text: 'p' },
+      ]);
       expect(one(db, "SELECT 1 FROM workflows WHERE id = 'wf_triage'")).toBeUndefined();
       expect(all(db, 'SELECT kind FROM notifications')).toEqual([{ kind: 'workflow.notify' }]);
 

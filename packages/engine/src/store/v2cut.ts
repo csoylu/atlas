@@ -10,7 +10,8 @@ import type { Db } from './db.ts';
  * Kept: projects, project and global memories, the Library, models and keys, secret values and descriptions, About
  * you, chats (each chat of a named agent becomes a plain chat of its project, on its old agent's model) with their
  * sub-agent trees, workflows and their run history.
- * Deleted: task cards with their threads and runs, named agents, agents' private memories, Triage workflows.
+ * Deleted: task cards with their threads and runs, named agents, Triage workflows. Agents' private memories become
+ * stale memories of their project (shared scope), with a memory_changes row (before_scope agent:<id>).
  */
 
 /** The built-in identity every chat runs as since #560 (CHAT_AGENT in @atlas/shared). */
@@ -184,10 +185,19 @@ export function v2Cut(db: Db, dataDir: string): void {
   db.prepare("UPDATE secrets SET grant_to = 'none', agents = '[]' WHERE kind = 'agent'").run();
   db.prepare("UPDATE secrets SET last_used_by = NULL WHERE last_used_by IS NOT NULL AND last_used_by != 'user'").run();
 
-  // 6. Named agents and their private memories.
-  const privateIds = (db.prepare("SELECT id FROM memories WHERE scope LIKE 'agent:%'").all() as { id: number }[]).map((m) => m.id);
-  for (const id of privateIds) db.prepare('DELETE FROM memory_changes WHERE memory_id = ?').run(id);
-  db.prepare("DELETE FROM memories WHERE scope LIKE 'agent:%'").run();
+  // 6. Named agents. Their private memories are never deleted (memory.ts: only archived): each moves to its own
+  // project's shared scope, stale (out of every prompt and recall, memory_search still finds it), with a history row
+  // saying where it came from. atlas confirms the useful ones after the cut and forgets the rest.
+  const priv = db.prepare("SELECT id, text, kind, scope, project_id, status, pinned FROM memories WHERE scope LIKE 'agent:%'").all() as {
+    id: number; text: string; kind: string; scope: string; project_id: string; status: string; pinned: number;
+  }[];
+  const change = db.prepare(
+    "INSERT INTO memory_changes (memory_id, at, by, action, before_text, before_kind, before_scope, before_project_id, before_status, before_pinned) VALUES (?, ?, 'atlas', 'stale', ?, ?, ?, ?, ?, ?)",
+  );
+  for (const m of priv) {
+    db.prepare("UPDATE memories SET scope = 'shared', status = CASE WHEN status = 'archived' THEN 'archived' ELSE 'stale' END, pinned = 0, updated_at = ?, updated_by = 'atlas' WHERE id = ?").run(now, m.id);
+    change.run(m.id, now, m.text, m.kind, m.scope, m.project_id, m.status, m.pinned);
+  }
   // Project instructions and default model start blank (spec); the projects table loses `lead` in 0089.
   db.prepare("UPDATE projects SET lead = NULL, instructions = '', default_model = NULL").run();
   // Their workspaces stay on disk as kept workspaces: the Library's files there (artifacts) keep their place.
