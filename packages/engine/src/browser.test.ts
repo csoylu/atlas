@@ -72,7 +72,7 @@ class FakeHost implements BrowserHost {
 /** A run of the chat's agent going now (#525), or one that resumes `resumes` after a restart. */
 function liveRun(l: { engine: { db: import('better-sqlite3').Database } }, cardId: string, id: string, resumes: string | null = null) {
   l.engine.db
-    .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at, resumes) VALUES (?, ?, 'atlas', 'running', ?, ?)")
+    .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at, resumes) VALUES (?, ?, 'chat', 'running', ?, ?)")
     .run(id, cardId, new Date().toISOString(), resumes);
 }
 const endRun = (l: { engine: { db: import('better-sqlite3').Database } }, id: string) =>
@@ -80,16 +80,16 @@ const endRun = (l: { engine: { db: import('better-sqlite3').Database } }, id: st
 
 async function withBrowser(o: Parameters<typeof launch>[0] = {}) {
   const host = new FakeHost();
-  const l = await launch({ dispatch: false, browser: host, ...o });
+  const l = await launch({ browser: host, ...o });
   const events: ServerEvent[] = [];
   l.engine.bus.on((e) => events.push(e));
-  const pid = l.engine.projects.list()[0]!.id;
+  const pid = 'home';
   return { ...l, host, events, pid };
 }
 
 describe('the shared browser (#298 S6)', () => {
   it('without a host (dev, server): unavailable, with the reason; opening a page is refused', async () => {
-    const l = await launch({ dispatch: false });
+    const l = await launch();
     const s = await l.call<BrowserStatus>('GET', '/browser');
     expect(s.body).toEqual({ available: false, reason: expect.stringContaining('desktop app') });
     const chat = await l.chat();
@@ -103,11 +103,11 @@ describe('the shared browser (#298 S6)', () => {
     const chat = await l.chat();
     const r = await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/open`, { url: 'https://example.com/a' });
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ chatId: chat.id, projectId: l.pid, agentId: 'atlas', url: 'https://example.com/a', running: false, stopped: false, loading: true, error: null });
+    expect(r.body).toMatchObject({ chatId: chat.id, projectId: l.pid, agentId: 'chat', url: 'https://example.com/a', running: false, stopped: false, loading: true, error: null });
     const t = l.host.tabs.get(chat.id)!;
-    expect(t.partition).toBe(`persist:ws-${l.pid}-atlas`);
+    expect(t.partition).toBe(`persist:ws-${l.pid}-chat`);
     expect(t.url).toBe('https://example.com/a');
-    expect(t.proxy).toEqual({ server: `127.0.0.1:${l.engine.network.port}`, username: 'ws', password: l.engine.network.token(l.pid, 'atlas') });
+    expect(t.proxy).toEqual({ server: `127.0.0.1:${l.engine.network.port}`, username: 'ws', password: l.engine.network.token(l.pid, 'chat') });
     expect(l.host.owners.get(chat.id)).toBe('master');
     expect(l.events).toContainEqual({ type: 'browser.updated', tab: expect.objectContaining({ chatId: chat.id }) });
     // A typed address without its scheme.
@@ -126,30 +126,23 @@ describe('the shared browser (#298 S6)', () => {
     expect(l.host.calls).toEqual([]);
   });
 
-  it('one profile per workspace: two agents, two partitions; Master’s own pane goes direct, in its own profile', async () => {
+  it('one profile per project: two projects, two partitions; Master’s own pane goes direct, in its own profile', async () => {
     const l = await withBrowser();
-    expect((await l.call('POST', '/agents', { id: 'bob', modelId: l.engine.models.list()[0]!.id })).status).toBe(201);
-    const a = await l.chat('atlas');
-    const b = l.engine.kanban.create({ title: 'b task', assignee: 'bob' }, 'user');
-    await l.call('POST', `/browser/tabs/${a.id}/open`, { url: 'https://a.test' });
-    await l.call('POST', `/browser/tabs/${b.id}/open`, { url: 'https://b.test' });
+    const other = l.engine.projects.create({ name: 'Notes' });
+    const a = await l.chat();
+    const b = await l.chat(other.id);
+    const a2 = await l.chat();
+    for (const [c, url] of [[a, 'https://a.test'], [b, 'https://b.test'], [a2, 'https://a2.test']] as const) await l.call('POST', `/browser/tabs/${c.id}/open`, { url });
     await l.call('POST', `/browser/tabs/${MASTER_PANE}/open`, { url: 'https://m.test' });
-    const parts = [a.id, b.id, MASTER_PANE].map((id) => l.host.tabs.get(id)!.partition);
-    expect(new Set(parts).size).toBe(3);
+    const parts = [a.id, b.id, MASTER_PANE, a2.id].map((id) => l.host.tabs.get(id)!.partition);
+    expect(new Set(parts.slice(0, 3)).size).toBe(3);
+    expect(parts[3]).toBe(parts[0]); // one profile per project
     expect(parts[2]).toBe('persist:master');
     expect(l.host.tabs.get(MASTER_PANE)!.proxy).toBeNull();
     expect(l.host.tabs.get(b.id)!.proxy!.password).not.toBe(l.host.tabs.get(a.id)!.proxy!.password);
     // No agent drives Master's pane: nothing to stop.
     const r = await l.call<{ error: string }>('POST', `/browser/tabs/${MASTER_PANE}/stop`);
     expect(r.status).toBe(400);
-  });
-
-  it('a task without an agent has no tab of its own', async () => {
-    const l = await withBrowser();
-    const c = l.engine.kanban.create({ title: 'nobody', status: 'todo' }, 'user');
-    const r = await l.call<{ error: string }>('POST', `/browser/tabs/${c.id}/open`, { url: 'https://x.test' });
-    expect(r.status).toBe(400);
-    expect(r.body.error).toContain('has no agent');
   });
 
   it('the view reports: address and title stored, loading live, a refused host explained in the workspace’s terms', async () => {
@@ -283,7 +276,7 @@ describe('the shared browser (#298 S6)', () => {
     }
   });
 
-  it('the pane places the view; back, forward, reload; closing the tab or deleting the chat removes it', async () => {
+  it('the pane places the view; back, forward, reload; closing the tab removes it', async () => {
     const l = await withBrowser();
     const chat = await l.chat();
     expect((await l.call('PUT', '/browser/view', { chatId: chat.id, bounds: null })).status).toBe(404);
@@ -298,11 +291,6 @@ describe('the shared browser (#298 S6)', () => {
     expect(l.host.calls.at(-1)).toEqual(['close', chat.id]);
     expect((await l.call('GET', `/browser/tabs/${chat.id}`)).body).toBeNull();
     expect(l.events.at(-1)).toEqual({ type: 'browser.closed', chatId: chat.id });
-    const task = l.engine.kanban.create({ title: 't', assignee: 'atlas', status: 'todo' }, 'user');
-    l.engine.browser.open(task.id, 'https://example.com', 'master');
-    l.engine.kanban.remove(task.id);
-    expect(l.engine.browser.get(task.id)).toBeNull();
-    expect(l.host.calls.at(-1)).toEqual(['close', task.id]);
   });
 
   it('restart (rule 2): the tab comes back with its last address, in a new view, through the new proxy', async () => {
@@ -346,7 +334,7 @@ describe('the browser tab in the pane (#306)', () => {
       let tabs = (await l.call<PanelTab[]>('GET', `/chats/${chat.id}/panel`)).body;
       expect(browserTab(tabs)).toMatchObject({ active: true, tab: { url: null } });
       // An artifact opened after it becomes the active tab; focusing the browser brings it back.
-      const doc = l.engine.documents.create('atlas', { title: 'Spec', kind: 'markdown', content: '# a' }, 'atlas');
+      const doc = l.engine.documents.create('chat', { title: 'Spec', kind: 'markdown', content: '# a' }, 'chat', null, 'home');
       tabs = (await l.call<PanelTab[]>('POST', `/chats/${chat.id}/panel/open`, { docId: doc.id })).body;
       expect(tabs.map((t) => [t.kind, t.active])).toEqual([['browser', false], ['artifact', true]]);
       await l.call('POST', `/browser/tabs/${chat.id}/focus`);
@@ -380,13 +368,13 @@ describe('the browser tab in the pane (#306)', () => {
     expect(t.action).toMatchObject({ verb: 'clicked', target: 'Search', point: { x: 120, y: 40 } });
     expect(isDriving(t)).toBe(true);
     expect(isDriving(t, Date.now() + DRIVING_MS + 1)).toBe(false);
-    expect(l.host.signals.at(-1)).toEqual([chat.id, { caption: 'atlas clicked « Search »', point: { x: 120, y: 40 } }]);
+    expect(l.host.signals.at(-1)).toEqual([chat.id, { caption: 'Atlas clicked « Search »', point: { x: 120, y: 40 } }]);
     l.engine.browser.acted(chat.id, { verb: 'typed in', target: 'Password', point: { x: 10, y: 80 } });
-    expect(l.host.signals.at(-1)![1].caption).toBe('atlas typed in « Password »');
+    expect(l.host.signals.at(-1)![1].caption).toBe('Atlas typed in « Password »');
     expect(actionCaption('paris', { verb: 'opened', target: 'localhost:5173/tenders' })).toBe('paris opened localhost:5173/tenders');
     // Master stops it (#525): no longer driving, even with a recent action.
     expect(isDriving({ ...t, stopped: true })).toBe(false);
-    l.engine.db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r_s', ?, 'atlas', 'running', ?)").run(chat.id, new Date().toISOString());
+    l.engine.db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r_s', ?, 'chat', 'running', ?)").run(chat.id, new Date().toISOString());
     const stopped = (await l.call<BrowserTab>('POST', `/browser/tabs/${chat.id}/stop`)).body;
     expect(stopped).toMatchObject({ action: null, stopped: true, agentUsed: true });
     expect(isDriving(stopped)).toBe(false);

@@ -235,10 +235,6 @@ export function App() {
             next[i] = e.card;
             return next;
           });
-        } else if (e.type === 'card.deleted') {
-          reloadInbox();
-          setCards((cs) => cs.filter((c) => c.id !== e.id));
-          setChats((cs) => cs.filter((c) => c.id !== e.id));
         }
         else if (e.type === 'message.appended') stream.push(e.message.conversationId, { type: 'message', message: e.message });
         else if (e.type === 'run.delta') stream.push(e.conversationId, { type: 'delta', runId: e.runId, text: e.text });

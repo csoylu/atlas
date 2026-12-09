@@ -396,7 +396,7 @@ export class Workflows {
     // After a stop() they are already killed, and `stopping` is reset below as it always was.
     this.halt();
     this.unsubscribe = this.bus.on((e) => {
-      if (e.type === 'card.updated' || e.type === 'card.deleted' || e.type === 'message.appended' || e.type === 'run.updated') this.soon();
+      if (e.type === 'card.updated' || e.type === 'message.appended' || e.type === 'run.updated') this.soon();
     });
     this.stopping = false;
     this.recoverCommands();

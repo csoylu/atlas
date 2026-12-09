@@ -1221,7 +1221,6 @@ export type ClientEvent = z.infer<typeof ClientEvent>;
 
 export type ServerEvent =
   | { type: 'card.updated'; card: Card }
-  | { type: 'card.deleted'; id: string }
   | { type: 'message.appended'; message: Message }
   /** Messages were hidden by a rewind or brought back by its undo: reload the conversation. */
   | { type: 'conversation.rewound'; cardId: string; conversationId: string }

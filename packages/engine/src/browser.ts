@@ -165,9 +165,8 @@ export class Browser {
   ) {
     host?.on((e) => this.onHost(e));
     bus.on((e) => {
-      if (e.type === 'card.deleted' && this.row(e.id)) this.close(e.id);
       // A run started or ended in a chat with a tab: its Stop button comes or goes (#525).
-      else if (e.type === 'run.updated' && this.row(e.run.cardId)) this.changed(e.run.cardId);
+      if (e.type === 'run.updated' && this.row(e.run.cardId)) this.changed(e.run.cardId);
     });
   }
 
@@ -245,7 +244,7 @@ export class Browser {
     const action: BrowserAction = { verb: a.verb, target: a.target.slice(0, 200), point: a.point, at: new Date().toISOString() };
     this.liveOf(chatId).action = action;
     if (!r.agent_used) this.db.prepare('UPDATE browser_tabs SET agent_used = 1 WHERE chat_id = ?').run(chatId);
-    if (this.opened.has(chatId)) this.host?.signal(chatId, { caption: actionCaption(r.agent_id ?? 'the agent', action), point: action.point });
+    if (this.opened.has(chatId)) this.host?.signal(chatId, { caption: actionCaption('Atlas', action), point: action.point });
     return this.changed(chatId);
   }
 
