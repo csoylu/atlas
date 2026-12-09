@@ -1,4 +1,4 @@
-import { USER, cardRef, type Block, type CardStatus, type SideEffect } from '@atlas/shared';
+import { USER, type SideEffect } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Kanban } from './kanban.ts';
 import type { Memories } from './memory.ts';
@@ -27,14 +27,11 @@ interface Row {
 export interface DoneEffect extends SideEffect {
   sid: number;
   /** What Undo puts back (outcome 'undone' only). */
-  undo?: { status?: CardStatus; block?: Block | null; messageId?: string; agentMessage?: number; memory?: number; schedule?: string };
+  undo?: { messageId?: string; memory?: number; schedule?: string };
 }
 
 /** The ids each table had reached before a tool call: what is above them was made by the call. */
 export interface Mark {
-  cards: number;
-  messages: number;
-  agentMessages: number;
   memories: number;
   /** rowid of the workflows table (schedule_create makes one-step workflows, #170). */
   schedules: number;
@@ -55,7 +52,7 @@ export class SideEffects {
   /** Taken right before a synchronous tool call (nothing else writes in between). */
   mark(): Mark {
     const max = (t: string) => (this.db.prepare(`SELECT COALESCE(MAX(rowid), 0) AS n FROM ${t}`).get() as { n: number }).n;
-    return { cards: max('cards'), messages: max('messages'), agentMessages: max('agent_messages'), memories: max('memories'), schedules: max('workflows'), documents: max('documents') };
+    return { memories: max('memories'), schedules: max('workflows'), documents: max('documents') };
   }
 
   /** After a tool call that succeeded: record what it did outside the chat, if anything. */
@@ -65,40 +62,12 @@ export class SideEffects {
     const add = (kind: Kind, ref: string | null, label: string, data?: unknown) =>
       this.db.prepare('INSERT INTO side_effects (card_id, at, kind, ref, label, data) VALUES (?, ?, ?, ?, ?, ?)').run(cardId, at, kind, ref, label, data === undefined ? null : JSON.stringify(data));
     const newer = <T>(table: string, after: number, cols: string) => this.db.prepare(`SELECT ${cols} FROM ${table} WHERE rowid > ? ORDER BY rowid`).all(after) as T[];
-    const cardLabel = (id: string) => {
-      const c = this.kanban.get(id);
-      return `${cardRef(c)} ${c.title}`;
-    };
     if (tool === 'shell') {
       if (typeof i.command === 'string' && PUSH.test(i.command)) add('push', null, short(i.command.match(PUSH)![0], 80));
       return;
     }
     if (!mark) return;
     switch (tool) {
-      case 'task_create':
-        for (const c of newer<{ id: string }>('cards', mark.cards, 'id')) add('task', c.id, cardLabel(c.id));
-        return;
-      case 'task_update': {
-        if (i.id === undefined) return;
-        let id: string;
-        try {
-          id = this.kanban.resolve(String(i.id));
-        } catch {
-          return;
-        }
-        if (id !== cardId) add('task_change', id, cardLabel(id));
-        return;
-      }
-      case 'task_message':
-        for (const m of this.db.prepare('SELECT id, conversation_id FROM messages WHERE rowid > ? AND author = ? ORDER BY rowid').all(mark.messages, agentId) as { id: string; conversation_id: string }[]) {
-          const c = this.db.prepare('SELECT id FROM cards WHERE conversation_id = ?').get(m.conversation_id) as { id: string } | undefined;
-          if (c && c.id !== cardId) add('message', m.id, cardRef(this.kanban.get(c.id)), { toCard: c.id });
-        }
-        return;
-      case 'agent_message':
-        for (const a of newer<{ id: number; to_agent: string; to_card: string; message_id: string }>('agent_messages', mark.agentMessages, 'id, to_agent, to_card, message_id'))
-          add('message', a.message_id, '@' + a.to_agent, { toCard: a.to_card, agentMessage: a.id });
-        return;
       case 'memory_add':
         if (i.update !== undefined) {
           const id = Number(String(i.update).replace(/^m/i, ''));
@@ -141,13 +110,10 @@ export class SideEffects {
   /** Do the plan (inside the rewind's transaction): take back what it says, mark the rows as the rewind's. */
   apply(rewindId: string, cardId: string, since: string): DoneEffect[] {
     const plan = this.plan(cardId, since);
-    const now = new Date().toISOString();
     for (const e of plan) {
       if (e.outcome !== 'undone' || !e.undo) continue;
       const u = e.undo;
-      if (e.kind === 'task' && e.cardId) this.kanban.restoreState(e.cardId, 'closed', null, { kind: 'rewound', payload: { by: USER, rewind: rewindId, from: cardId } });
       if (u.messageId) this.db.prepare('UPDATE messages SET rewind_id = ? WHERE id = ? AND rewind_id IS NULL').run(rewindId, u.messageId);
-      if (u.agentMessage) this.db.prepare('UPDATE agent_messages SET replied_at = ?, reply_delivered_at = ? WHERE id = ? AND replied_at IS NULL').run(now, now, u.agentMessage);
       if (u.memory) this.memories.forget(u.memory, USER);
       if (u.schedule) this.workflows.update(u.schedule, { enabled: false });
     }
@@ -165,13 +131,7 @@ export class SideEffects {
       if (e.outcome !== 'undone' || !e.undo) continue;
       const u = e.undo;
       try {
-        if (e.kind === 'task' && e.cardId) {
-          const c = this.db.prepare('SELECT status FROM cards WHERE id = ?').get(e.cardId) as { status: CardStatus } | undefined;
-          if (c?.status === 'closed') this.kanban.restoreState(e.cardId, u.status ?? 'todo', u.block ?? null, { kind: 'rewind_undone', payload: { by: USER, rewind: rewindId } });
-          else left.push(`${e.label} was ${c ? 'reopened' : 'deleted'} since, so it was left as it is`);
-        }
         if (u.messageId) this.db.prepare('UPDATE messages SET rewind_id = NULL WHERE id = ? AND rewind_id = ?').run(u.messageId, rewindId);
-        if (u.agentMessage) this.db.prepare('UPDATE agent_messages SET replied_at = NULL, reply_delivered_at = NULL, reply_seq = NULL, outcome = NULL, error = NULL WHERE id = ?').run(u.agentMessage);
         if (u.memory) {
           if (this.memories.get(u.memory).status === 'archived') this.memories.update(u.memory, { status: 'active' }, USER);
           else left.push(`${e.label} was changed since, so it was left as it is`);
@@ -204,25 +164,16 @@ export class SideEffects {
     const kept = (why: string | null, cardId: string | null = null): DoneEffect => ({ sid: r.id, kind: r.kind, label: r.label, cardId, outcome: 'kept', action: 'stays', why });
     const undone = (action: string, undo: DoneEffect['undo'], cardId: string | null = null): DoneEffect => ({ sid: r.id, kind: r.kind, label: r.label, cardId, outcome: 'undone', action, why: null, undo });
     switch (r.kind) {
-      case 'task': {
-        const c = r.ref ? this.card(r.ref) : null;
-        if (!c) return kept('deleted since');
-        const label = `${cardRef(c)} ${c.title}`;
-        const run = this.db.prepare('SELECT agent_id FROM runs WHERE card_id = ? ORDER BY started_at LIMIT 1').get(c.id) as { agent_id: string } | undefined;
-        if (run) return { ...kept(`@${run.agent_id} already worked on it`, c.id), label };
-        if (['done', 'closed', 'archived', 'running'].includes(c.status)) return { ...kept(`already ${c.status}`, c.id), label };
-        return { ...undone('closed', { status: c.status, block: c.block }, c.id), label };
-      }
+      // Tasks are gone (#562): what an old record says about one stays as it is.
+      case 'task':
       case 'task_change':
-        return kept(null, r.ref && this.card(r.ref) ? r.ref : null);
+        return kept(null);
       case 'message': {
-        const d = (r.data ? JSON.parse(r.data) : {}) as { toCard?: string; agentMessage?: number };
+        const d = (r.data ? JSON.parse(r.data) : {}) as { toCard?: string };
         const to = d.toCard && this.card(d.toCard) ? d.toCard : null;
         if (!to) return kept('its chat was deleted');
-        const am = d.agentMessage ? (this.db.prepare('SELECT replied_at FROM agent_messages WHERE id = ?').get(d.agentMessage) as { replied_at: string | null } | undefined) : undefined;
-        const read = !!am?.replied_at || !!this.db.prepare('SELECT 1 FROM runs WHERE card_id = ? AND started_at >= ?').get(to, r.at);
-        if (read) return kept('already read', to);
-        return undone('withdrawn', { messageId: r.ref ?? undefined, ...(d.agentMessage ? { agentMessage: d.agentMessage } : {}) }, to);
+        if (this.db.prepare('SELECT 1 FROM runs WHERE card_id = ? AND started_at >= ?').get(to, r.at)) return kept('already read', to);
+        return undone('withdrawn', { messageId: r.ref ?? undefined }, to);
       }
       case 'memory': {
         const id = Number(r.ref);
@@ -249,11 +200,7 @@ export class SideEffects {
     }
   }
 
-  private card(id: string): { id: string; number: number | null; board: string; title: string; status: CardStatus; block: Block | null } | null {
-    try {
-      return this.kanban.get(id);
-    } catch {
-      return null;
-    }
+  private card(id: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM cards WHERE id = ?').get(id);
   }
 }

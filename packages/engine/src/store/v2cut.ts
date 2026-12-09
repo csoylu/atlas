@@ -209,6 +209,12 @@ export function v2Cut(db: Db, dataDir: string): void {
     const path = m.home || !m.workspace ? (m.workdir ?? join(dataDir, 'workspaces', m.agent_id)) : m.workspace;
     keep.run(m.project_id, m.agent_id, resolve(path), m.home ? 1 : 0, now);
   }
+  // Voice went to the voice agent's (atlas, else the first enabled one) main chat: it stays the Voice chat (voiceChat.ts).
+  const voice = db
+    .prepare("SELECT m.main_chat FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN cards c ON c.id = m.main_chat WHERE a.enabled = 1 AND m.home = 1 ORDER BY a.id = 'atlas' DESC, a.rowid LIMIT 1")
+    .pluck()
+    .get() as string | undefined;
+  if (voice) db.prepare("INSERT INTO settings (key, value) VALUES ('voice_chat', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(voice);
   db.prepare('DELETE FROM project_members').run();
   db.prepare('DELETE FROM agents').run();
 }

@@ -1,38 +1,16 @@
 import { USER, VOICE_MARK } from '@atlas/shared';
-import type { Agents } from './agents.ts';
 import type { Bus } from './events.ts';
-import type { Kanban, Transition } from './kanban.ts';
+import type { Kanban } from './kanban.ts';
 import type { Db } from './store/db.ts';
 
-/** What the voice says for a task note in the voice chat (#52, #251): the news in one sentence, no summary or question text. */
-export function spokenNote(n: { transition: Transition; title: string; number: number | null }): string {
-  const task = n.number != null ? `Task ${n.number}` : 'A task';
-  const title = n.title.trim().replace(/[.!?…:;,\s]+$/, '');
-  switch (n.transition) {
-    case 'done':
-      return `${task} is finished: ${title}.`;
-    case 'review':
-      return `${task} is ready for your review: ${title}.`;
-    case 'closed':
-      return `${task} is closed: ${title}.`;
-    case 'stopped':
-      return `You stopped ${task.toLowerCase()}: ${title}.`;
-    case 'needs_input':
-      return `${task} needs your OK: ${title}.`;
-    case 'capability':
-      return `${task} is blocked: ${title}.`;
-  }
-}
-
-/** The agent that answers by voice, when it exists and is enabled; otherwise the first enabled agent. */
-const VOICE_AGENT = 'atlas';
-/** A posted message must start a run this fast (the dispatcher wakes chat runs at once). */
+/** A posted message must start a run this fast (posting wakes the chat at once). */
 const START_TIMEOUT_MS = 15_000;
 
 /**
- * Voice in the voice agent's main chat: what Master says by voice is posted there as their message (through the engine
- * API, like the chat box does: rewind snapshot, dispatcher wake), and the agent's reply is streamed back from the bus.
- * The chat and its messages are in SQLite like any chat (CLAUDE.md rule 2); the chat is the agent's main chat in the default project (project_members.main_chat, #214).
+ * Voice in the Voice chat: what Master says by voice is posted there as their message (through the engine API, like the
+ * chat box does: rewind snapshot, wake), and the reply is streamed back from the bus. The chat and its messages are in
+ * SQLite like any chat (CLAUDE.md rule 2): a free chat « Voice », made on first use, its id kept in settings
+ * (`voice_chat`; #562: the cut keeps the old voice agent's main chat there). Archived: a new one is made.
  */
 export class VoiceChat {
   /** ask() calls in flight: while one is, every reply text in the chat goes to it (spoken by the voice turn). */
@@ -44,24 +22,21 @@ export class VoiceChat {
     private db: Db,
     private bus: Bus,
     private kanban: Kanban,
-    private agents: Agents,
     /** The engine's own API (known once it listens). */
     private url: () => string,
   ) {}
 
   /**
-   * The chat voice goes to (v3): the voice agent's main chat, where Master also types. Voice messages start with
-   * VOICE_MARK, so the agent knows which ones to answer in short spoken sentences.
+   * The chat voice goes to, where Master also types; made if there is none. Voice messages start with VOICE_MARK, so
+   * the model knows which ones to answer in short spoken sentences.
    */
   id(): string {
-    return this.kanban.mainChat(this.agent()).id;
-  }
-
-  private agent(): string {
-    const enabled = this.agents.list().filter((a) => a.enabled);
-    const agent = enabled.find((a) => a.id === VOICE_AGENT) ?? enabled[0];
-    if (!agent) throw new Error('no enabled agent to answer by voice: enable one in Settings → Agents');
-    return agent.id;
+    const own = this.get();
+    if (own) return own;
+    const chat = this.kanban.newChat(null);
+    this.kanban.renameChat(chat.id, 'Voice');
+    this.db.prepare("INSERT INTO settings (key, value) VALUES ('voice_chat', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(chat.id);
+    return chat.id;
   }
 
   /** True for the chat voice goes to (its system prompt explains the 🎙 messages). */
@@ -69,7 +44,7 @@ export class VoiceChat {
     return this.get() === cardId;
   }
 
-  /** Master's latest own message in the chat came by voice: replies (task reports too) are spoken. */
+  /** Master's latest own message in the chat came by voice: replies are spoken. */
   private speaking(id: string): boolean {
     const last = [...this.kanban.messages(id)].reverse().find((m) => m.author === USER);
     const text = last?.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('') ?? '';
@@ -141,22 +116,12 @@ export class VoiceChat {
   }
 
   /**
-   * Every other reply in the Voice chat (card reports, messages typed with the keyboard…): `onReply` gets a finished
+   * Every other reply in the Voice chat (to messages typed with the keyboard, a sub-agent's result…): `onReply` gets a finished
    * run's whole text, unless an ask() took any of it (that one is already spoken). Returns the unsubscribe.
    */
   watch(onReply: (text: string) => void): () => void {
     const texts = new Map<string, string>();
     return this.bus.on((e) => {
-      if (e.type === 'message.appended') {
-        // a task note: since #143 it wakes no agent, so no reply run says it; spoken as one short line (the rest stays in the chat)
-        const id = this.get();
-        if (!id || e.message.conversationId !== this.kanban.get(id).conversationId || !this.speaking(id)) return;
-        const note = this.db
-          .prepare('SELECT r.transition, c.title, c.number FROM card_reports r JOIN cards c ON c.id = r.card_id WHERE r.message_id = ?')
-          .get(e.message.id) as { transition: Transition; title: string; number: number | null } | undefined;
-        if (note) onReply(spokenNote(note));
-        return;
-      }
       if (e.type === 'run.delta') {
         const id = this.get();
         if (!id || e.conversationId !== this.kanban.get(id).conversationId) return;
@@ -174,9 +139,9 @@ export class VoiceChat {
     });
   }
 
-  /** The main chat voice goes to, if it exists (never creates one). */
+  /** The chat voice goes to, if it exists and is not archived (never creates one). */
   private get(): string | undefined {
-    const enabled = this.agents.list().filter((a) => a.enabled);
-    return (enabled.find((a) => a.id === VOICE_AGENT) ?? enabled[0])?.mainChat ?? undefined;
+    const r = this.db.prepare("SELECT c.id FROM settings s JOIN cards c ON c.id = s.value WHERE s.key = 'voice_chat' AND c.status != 'archived'").get() as { id: string } | undefined;
+    return r?.id;
   }
 }

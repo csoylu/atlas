@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { USER, isPaneLine, parseComment, parseDocRef, parseQuote, type Block, type CardStatus, type FileChange, type Message, type RewindEvent, type RewindPreview, type RewindResult, type SideEffect } from '@atlas/shared';
+import { CHAT_AGENT, USER, isPaneLine, parseComment, parseDocRef, parseQuote, type CardStatus, type FileChange, type Message, type RewindEvent, type RewindPreview, type RewindResult, type SideEffect } from '@atlas/shared';
 import type { Db } from './store/db.ts';
 import type { Bus } from './events.ts';
 import { ConflictError, InvalidError, NotFoundError, type Kanban } from './kanban.ts';
-import type { Agents } from './agents.ts';
-import { workspaceOf } from './projects.ts';
+import { runSpace } from './children.ts';
 import type { Runner } from './runner.ts';
 import type { FileState, Snapshots } from './snapshots.ts';
 import { same, type FileLog } from './fileLog.ts';
@@ -14,7 +13,7 @@ import type { DoneEffect, SideEffects } from './sideEffects.ts';
 /**
  * Rewind (card #34). Before each user message the card's state is noted (`checkpoints`). Rewinding to a user message
  * (« Rewind to here », the only way: since #374 Stop/Esc just stops the run) stops a run going on, hides that message
- * and every later one (messages.rewind_id: never deleted), drops a summary that covered them, puts the card back in its status of that
+ * and every later one (messages.rewind_id: never deleted), drops a summary that covered them, puts back the chat's todos of that
  * moment, kills background processes started since, and puts back the files this chat's tool calls changed since
  * (fileLog.ts). Only those (card #68): the workdir is shared with other cards and chats, whose work is never touched.
  * A file this chat changed that something else changed too (another card, or by hand) is a conflict: then no file is
@@ -26,7 +25,7 @@ import type { DoneEffect, SideEffects } from './sideEffects.ts';
  * half done (recover; each operation is idempotent).
  */
 
-/** The stop reason of a run ended by a rewind: the dispatcher leaves the card's status to the rewind. */
+/** The stop reason of a run ended by a rewind. */
 export const REWOUND = 'rewound by you';
 
 /** Snapshots kept: the last 30 days, at most 500, the store under 1 GB (oldest dropped first). */
@@ -40,9 +39,9 @@ const FRESH_MS = 6 * 3600_000;
 const PRUNE_EVERY_MS = 10 * 60_000;
 const GC_EVERY_MS = 3600_000;
 
+/** What a rewind puts back besides messages and files: the chat's todos (a chat has no status to restore, #562). */
 interface CardState {
   status: CardStatus;
-  block: Block | null;
   todos: string | null;
 }
 interface CheckpointRow {
@@ -128,7 +127,6 @@ export class Rewinds {
     private db: Db,
     private bus: Bus,
     private kanban: Kanban,
-    private agents: Agents,
     private runner: Runner,
     private dataDir: string,
     private fileLog: FileLog,
@@ -140,7 +138,7 @@ export class Rewinds {
   /** The card's state before a user message is stored (a rewind to it goes back there). Files are tracked per tool call. */
   beforeUserMessage(cardId: string): Pending {
     const card = this.kanban.get(cardId);
-    return { workdir: this.workdir(card.assignee, card.projectId), state: this.state(cardId) };
+    return { workdir: this.workdir(card), state: this.state(cardId) };
   }
 
   /** The user message is stored as `seq`: keep its snapshot. */
@@ -150,7 +148,7 @@ export class Rewinds {
         `INSERT OR REPLACE INTO checkpoints (card_id, seq, workdir, commit_sha, error, card_status, card_block, todos, at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(cardId, seq, p.workdir, null, null, p.state.status, p.state.block ? JSON.stringify(p.state.block) : null, p.state.todos, new Date().toISOString());
+      .run(cardId, seq, p.workdir, null, null, p.state.status, null, p.state.todos, new Date().toISOString());
     if (!this.pruning) this.pruning = this.prune().catch((e: unknown) => console.error('snapshot pruning failed', e)).finally(() => (this.pruning = null));
   }
 
@@ -213,9 +211,7 @@ export class Rewinds {
            WHERE id = @conv`,
         )
         .run({ seq: target.seq, conv: card.conversationId });
-      const back = cp ? { status: cp.card_status, block: cp.card_block ? (JSON.parse(cp.card_block) as Block) : null, todos: cp.todos } : { ...cardBefore };
-      const settled = settle(back, 'Rewound by you. Write what to do next.');
-      this.kanban.restoreState(cardId, settled.status, settled.block, { kind: 'rewound', payload: { by: USER, seq: target.seq, rewind: id, hidden } });
+      this.kanban.event(cardId, 'rewound', { by: USER, seq: target.seq, rewind: id, hidden });
       if (cp) this.db.prepare('UPDATE conversations SET todos = ? WHERE id = ?').run(cp.todos, card.conversationId);
       // What the rewound part did elsewhere (#138): taken back where nobody acted on it yet, in this same transaction.
       done = this.effects.apply(id, cardId, target.at);
@@ -297,9 +293,9 @@ export class Rewinds {
       res.filesError = [res.filesError, more.filesError].filter(Boolean).join('; ') || null;
       r = before;
     }
-    // A direct chat is always open (its status stays 'done' between replies); a work card only if it wasn't finished.
-    const open = this.kanban.get(r.card_id).board === 'direct' || !['done', 'review', 'closed', 'archived'].includes((JSON.parse(r.card_before) as CardState).status);
-    return { cardId: r.card_id, ...res, resume: open && owesTurn(this.kanban.messages(r.card_id), this.kanban.taskNotes(this.kanban.get(r.card_id).conversationId)) };
+    // A chat is always open (its status stays 'done' between replies) unless archived.
+    const open = this.kanban.get(r.card_id).status !== 'archived';
+    return { cardId: r.card_id, ...res, resume: open && owesTurn(this.kanban.messages(r.card_id), new Set()) };
   }
 
   private async undoFiles(id: string): Promise<{ files: FileChange[]; filesError: string | null }> {
@@ -326,8 +322,7 @@ export class Rewinds {
       this.db.prepare('UPDATE file_changes SET rewind_id = NULL WHERE rewind_id = ?').run(id);
       this.db.prepare('UPDATE conversations SET last_input_tokens = NULL, last_input_upto = NULL WHERE id = ?').run(card.conversationId);
       const back = JSON.parse(r.card_before) as CardState;
-      const settled = settle(back, 'Stopped by you. Write what to do next.');
-      this.kanban.restoreState(r.card_id, settled.status, settled.block, { kind: 'rewind_undone', payload: { by: USER, rewind: id } });
+      this.kanban.event(r.card_id, 'rewind_undone', { by: USER, rewind: id });
       this.db.prepare('UPDATE conversations SET todos = ? WHERE id = ?').run(back.todos, card.conversationId);
       left = this.effects.undo(id, effects);
     })();
@@ -472,9 +467,8 @@ export class Rewinds {
 
   /** How another card or chat is named in a conflict. */
   private label(cardId: string): string {
-    const r = this.db.prepare('SELECT number, title, board FROM cards WHERE id = ?').get(cardId) as { number: number | null; title: string; board: string } | undefined;
-    if (!r) return 'a deleted task';
-    return r.number !== null && r.board !== 'direct' ? `task #${r.number} (${r.title})` : `the chat « ${r.title} »`;
+    const r = this.db.prepare('SELECT title FROM cards WHERE id = ?').get(cardId) as { title: string } | undefined;
+    return r ? `the chat « ${r.title} »` : 'a deleted chat';
   }
 
   /**
@@ -541,18 +535,16 @@ export class Rewinds {
   private state(cardId: string): CardState {
     const card = this.kanban.get(cardId);
     const t = this.db.prepare('SELECT todos FROM conversations WHERE id = ?').get(card.conversationId) as { todos: string | null } | undefined;
-    // A retry waiting in todo (#131) lives in the block columns too: keep it, so a rewind puts it back as it was.
-    const block = card.block ?? (card.retry ? { kind: 'transient' as const, reason: card.retry.reason, options: [], until: card.retry.at } : null);
-    return { status: card.status, block, todos: t?.todos ?? null };
+    return { status: card.status, todos: t?.todos ?? null };
   }
 
-  /** The agent's workspace in the card's project (#214); null when it has none ready there (nothing to snapshot). */
-  private workdir(agentId: string | null, projectId: string): string | null {
-    if (!agentId || !this.agents.list().some((a) => a.id === agentId)) return null;
+  /** Where the chat's runs work (#560: its own folder); null when it has none ready (nothing to snapshot). */
+  private workdir(card: { id: string; projectId: string }): string | null {
     try {
-      return workspaceOf(this.db, this.dataDir, agentId, projectId);
-    } catch {
-      return null; // not a member there, or its clone isn't ready: the run would fail before touching files
+      return runSpace(this.db, this.dataDir, CHAT_AGENT, card).dir;
+    } catch (e) {
+      if (e instanceof ConflictError) return null; // its folder or clone isn't ready: the run would fail before touching files
+      throw e;
     }
   }
 }
@@ -569,10 +561,4 @@ function planError(p: Plan): string | null {
   if (p.conflicts.length) return `files not restored, to keep work done elsewhere: ${p.conflicts.join('; ')}`;
   if (p.untracked.length) return `some changes can't be put back: ${p.untracked.join('; ')}`;
   return null;
-}
-
-/** A card isn't put back to work by a rewind or its undo: a status that would start (or seem to run) a run waits for the user. */
-function settle(s: CardState, reason: string): { status: CardStatus; block: Block | null } {
-  if (s.status === 'running' || s.status === 'ready') return { status: 'blocked', block: { kind: 'needs_input', reason, options: [], until: null } };
-  return { status: s.status, block: s.status === 'blocked' || (s.status === 'todo' && s.block?.kind === 'transient') ? s.block : null };
 }

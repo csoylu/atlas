@@ -251,7 +251,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   if (relocated) console.log(`moved ${relocated} project workspace(s) to data/projects/`);
   const voice = opts.voice ? new Voice(db, bus, opts.voice) : null;
   let url = '';
-  const voiceChat = opts.voice ? new VoiceChat(db, bus, kanban, agents, () => url) : null;
+  const voiceChat = opts.voice ? new VoiceChat(db, bus, kanban, () => url) : null;
   const documents = new Documents(db, bus, kanban, opts.dataDir, secrets);
   const files = new WorkspaceFiles(db, opts.dataDir, kanban, secrets);
   // The chat's browser is a tab of its pane (#306).
@@ -273,7 +273,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
   const refiled = documents.refileChatArtifacts();
   if (refiled) console.log(`moved ${refiled} artifact(s) made in another project's chat to that project`);
   const fileLog = new FileLog(db, new Snapshots(join(opts.dataDir, 'checkpoints')));
-  const review = new MemoryReview(db, kanban, memories, models, agents, settings, usage);
+  const review = new MemoryReview(db, kanban, memories, models, settings, usage);
   if (opts.memoryReview === false) review.after = () => {};
   const effects = new SideEffects(db, kanban, memories, workflows);
   const runner = new Runner(db, bus, kanban, agents, models, memories, workflows, { fileLog, effects, sandbox, dataDir: opts.dataDir, leaseMs: opts.leaseMs, letGoMs: opts.letGoMs, maxTurns: opts.maxTurns, usage, user: () => settings.user(), documents, cleanup, review, isVoiceChat: voiceChat ? (id) => voiceChat.isVoiceChat(id) : undefined, engine: () => ({ url, cookie: () => (auth.enabled ? auth.issue().token : null), answer: (method, path) => screenshotAnswer(kanban, method, path) }), shellEnv, secrets, prTool: opts.prs?.validate, browser, reads });
@@ -285,7 +285,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
     pump: () => children.pump(),
     space: (chatId) => children.prepareSpace(chatId),
   };
-  const rewinds = new Rewinds(db, bus, kanban, agents, runner, opts.dataDir, fileLog, effects);
+  const rewinds = new Rewinds(db, bus, kanban, runner, opts.dataDir, fileLog, effects);
   const dispatcher = new Dispatcher(bus, kanban, agents, models, settings, runner);
   // The chat tree (#542): agent_run, message_parent, child results, the project limit and tree stops.
   const children = new Children(db, bus, kanban, runner, {
