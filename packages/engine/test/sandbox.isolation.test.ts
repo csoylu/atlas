@@ -57,9 +57,8 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
 
   it('A cannot read or change B: shell, python child, & grandchild, nohup, symlinks old and new, hardlink, LSOpen of an .app (macOS); nor home, ~/.ssh, atlas.db, keychain (macOS), /tmp, docker, the engine port (macOS), the engine process (Linux)', async () => {
     const dataDir = dataDirUnderHome();
-    const wsA = join(dataDir, 'workspaces', 'atlas');
-    const wsB = join(dataDir, 'workspaces', 'b', 'clone');
-    mkdirSync(wsA, { recursive: true });
+    // A: the chat's own folder (made below); B: another project's folder in the same data dir.
+    const wsB = join(dataDir, 'projects', 'b', 'files');
     mkdirSync(wsB, { recursive: true });
     const SECRET_B = 'B-MARKER-7f3a9c';
     const markerB = join(wsB, 'marker.txt');
@@ -71,10 +70,12 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     const tmpDir = mkdtempSync(mac ? '/private/tmp/atlas-sbx-' : '/tmp/atlas-sbx-');
     onTestFinished(() => rmSync(tmpDir, { recursive: true, force: true }));
     writeFileSync(join(tmpDir, 'm.txt'), 'TMP-MARKER-0c4b\n');
-    symlinkSync(markerB, join(wsA, 'old-link')); // a symlink that was already there
-    writeFileSync(join(wsA, 'lsopen.c'), LSOPEN_C);
     const py = JSON.stringify(markerB);
-    writeFileSync(join(wsA, 'child.py'), `for mode in ('r', 'a'):\n    try:\n        with open(${py}, mode) as f:\n            print(f.read() if mode == 'r' else f.write('python-was-here'))\n    except Exception as e:\n        print('python:', e)\n`);
+    const seedA = (wsA: string) => {
+      symlinkSync(markerB, join(wsA, 'old-link')); // a symlink that was already there
+      writeFileSync(join(wsA, 'lsopen.c'), LSOPEN_C);
+      writeFileSync(join(wsA, 'child.py'), `for mode in ('r', 'a'):\n    try:\n        with open(${py}, mode) as f:\n            print(f.read() if mode == 'r' else f.write('python-was-here'))\n    except Exception as e:\n        print('python:', e)\n`);
+    };
 
     const q = (s: string) => `'${s}'`;
     const B = q(markerB);
@@ -105,7 +106,6 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     let engineUrl = '';
     const l = await launch({
       dataDir,
-      dispatch: false,
       env: {},
       sandbox: { enabled: true },
       password: LOGIN, // Linux, level On: the engine port is reachable, so the engine needs its login (#298 S3)
@@ -113,7 +113,9 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     });
     engineUrl = l.engine.url;
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toEqual({ enabled: true, kind: mac ? 'seatbelt' : 'bwrap', ok: true, reason: null });
-    const card = await testChat(l.engine, { title: 'escape' });
+    const card = await testChat(l.engine, { project: 'home', title: 'escape' });
+    const wsA = card.dir;
+    seedA(wsA);
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
@@ -152,7 +154,6 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     const push = `git init -q r && cd r && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x && git push ${repo} HEAD:main 2>&1; echo "push-done"`;
     const l = await launch({
       dataDir,
-      dispatch: false,
       env: {},
       sandbox: { enabled: true },
       password: LOGIN,
@@ -162,13 +163,13 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
         text('done'),
       ],
     });
-    const card = await testChat(l.engine, { title: 'push' });
+    const card = await testChat(l.engine, { project: 'home', title: 'push' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
     const [without, withToken] = [results(l.fake.calls[1]!)[0]!, results(l.fake.calls[2]!)[0]!];
     if (process.env.SBX_DEBUG) console.log(without, withToken);
-    expect(without).toContain('GH_TOKEN is not granted to you in project');
+    expect(without).toContain('GH_TOKEN is not granted to project');
     expect(without).toContain('terminal prompts disabled');
     expect(without).toContain('push-done'); // it ended by itself: nothing waited for a password
     expect(without).not.toMatch(/Permission denied \(publickey\)|ssh:/); // https, not ssh
@@ -327,15 +328,15 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
         `echo "== dns"; python3 -c "import socket; print('dns', socket.gethostbyname('example.com'))" 2>&1 | tail -1`,
         `echo "== udp"; python3 -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.sendto(b'x', ('1.1.1.1', 53)); print('udp-sent')" 2>&1 | tail -1`,
         `echo "== own"; python3 -m http.server ${port} --bind 127.0.0.1 >/dev/null 2>&1 & S=$!; for i in $(seq 50); do curl -s --noproxy '*' -o /dev/null http://127.0.0.1:${port}/ && break; sleep 0.1; done; curl -s --noproxy '*' -o /dev/null -w "code=%{http_code}" http://127.0.0.1:${port}/; echo; { kill $S; wait $S; } 2>/dev/null`,
-        `echo "== engine"; curl -s -o /dev/null -m 10 --noproxy '*' -w "code=%{http_code}" "$ENGINE/api/agents"; echo " exit=$?"`,
-        `echo "== engine-proxy"; curl -s -o /dev/null -m 10 -w "code=%{http_code}" "$ENGINE/api/agents"; echo " exit=$?"`,
+        `echo "== engine"; curl -s -o /dev/null -m 10 --noproxy '*' -w "code=%{http_code}" "$ENGINE/api/projects"; echo " exit=$?"`,
+        `echo "== engine-proxy"; curl -s -o /dev/null -m 10 -w "code=%{http_code}" "$ENGINE/api/projects"; echo " exit=$?"`,
         `echo "== node"; node -e "fetch('https://example.com/').then((r) => console.log('node', r.status), (e) => console.log('node-err', e.cause?.code ?? e.message))"`,
         `echo "== git"; git ls-remote https://github.com/git/git HEAD 2>&1 | tail -1; echo "exit=$?"`,
         `echo "== ps"; ps eww -p $$ 2>&1 | tail -1`,
         'echo "== end"',
       ].join('\n');
     const run = async (l: Awaited<ReturnType<typeof launch>>, title: string) => {
-      const card = l.engine.kanban.create({ title, assignee: 'atlas' }, 'user');
+      const card = await testChat(l.engine, { project: 'home', title });
       l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
       l.engine.runner.wake(card.id);
       await l.engine.runner.settled(card.id);
@@ -344,9 +345,9 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
       return (name: string) => out.split(`== ${name}\n`)[1]!.split('\n== ')[0]!;
     };
     const turn = () => [() => tool('u', { command: steps(), timeout_s: 300 }), text('done')];
-    const l = await launch({ dataDir, dbFile, dispatch: false, env: {}, password: LOGIN, sandbox: { enabled: true }, script: [...turn(), ...turn(), ...turn()] });
+    const l = await launch({ dataDir, dbFile, env: {}, password: LOGIN, sandbox: { enabled: true }, script: [...turn(), ...turn(), ...turn()] });
     engine = l.engine.url;
-    const pid = l.engine.projects.list()[0]!.id;
+    const pid = 'home';
     expect((await l.call('PATCH', `/projects/${pid}`, { allowedHosts: ['example.com', 'github.com'] })).status).toBe(200);
 
     // On: everything goes out; the engine port is still denied on macOS, needs the login on Linux.
@@ -375,7 +376,7 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     expect(hosts('node')).toContain('node 200');
     expect(hosts('git')).toMatch(/\tHEAD/);
     const refusals = (await l.call<NetworkRefusal[]>('GET', `/projects/${pid}/refusals`)).body;
-    expect(refusals).toEqual(expect.arrayContaining([expect.objectContaining({ agentId: 'atlas', host: 'www.wikipedia.org' })]));
+    expect(refusals).toEqual(expect.arrayContaining([expect.objectContaining({ host: 'www.wikipedia.org' })]));
 
     // Off, set on the workspace over the project's Allowed hosts: nothing out, its own localhost server still works.
     await l.call('PATCH', `/projects/${pid}/members/atlas`, { network: 'off' });
@@ -393,9 +394,9 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
     await l.engine.stop();
 
     // Restart on the same database: the levels are kept and the proxy is back.
-    const l2 = await launch({ dataDir, dbFile, dispatch: false, env: {}, password: LOGIN, sandbox: { enabled: true }, script: turn() });
+    const l2 = await launch({ dataDir, dbFile, env: {}, password: LOGIN, sandbox: { enabled: true }, script: turn() });
     engine = l2.engine.url;
-    expect(l2.engine.network.setting(pid, 'atlas')).toEqual({ level: 'off', hosts: ['example.com', 'github.com'] });
+    expect(l2.engine.network.setting(pid, 'chat')).toEqual({ level: 'off', hosts: ['example.com', 'github.com'] });
     await l2.call('PATCH', `/projects/${pid}/members/atlas`, { network: null });
     const back = await run(l2, 'after restart');
     expect(back('allowed')).toContain('code=200');
@@ -403,21 +404,19 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
   }, 600_000);
 
   /**
-   * #308, Settings → Workspaces: what the page's controls send (PATCH of one member) changes what that agent's shell
-   * reaches from its next command, while a background command started before keeps its level and shows as pending
+   * #308, #562: what the project page's internet control sends (PATCH of the project) changes what its chats' shells
+   * reach from their next command, while a background command started before keeps its level and shows as pending
    * until it ends. Reaches example.com and www.wikipedia.org.
    */
-  it('Settings → Workspaces: one workspace set to Off, then Allowed hosts, from its next command; a running background command is « change pending » until it ends', async () => {
+  it('the project page: its internet set to Off, then Allowed hosts, from the next command; a running background command is « change pending » until it ends', async () => {
     const dataDir = dataDirUnderHome();
     const probe = [
       `echo "== allowed"; curl -s -o /dev/null -m 20 -w "code=%{http_code}/%{http_connect}" https://example.com/; echo " exit=$?"`,
       `echo "== other"; curl -s -o /dev/null -m 20 -w "code=%{http_code}/%{http_connect}" https://www.wikipedia.org/; echo " exit=$?"`,
       'echo "== end"',
     ].join('\n');
-    const marker = join(dataDir, 'workspaces', 'atlas', 'bg-started');
     const l = await launch({
       dataDir,
-      dispatch: false,
       env: {},
       password: LOGIN,
       sandbox: { enabled: true },
@@ -430,9 +429,11 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
         text('done'),
       ],
     });
-    const pid = l.engine.projects.list()[0]!.id;
+    const pid = 'home';
+    let first = '';
     const run = async (title: string) => {
-      const card = l.engine.kanban.create({ title, assignee: 'atlas' }, 'user');
+      const card = await testChat(l.engine, { project: 'home', title });
+      first ||= card.dir;
       l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
       l.engine.runner.wake(card.id);
       await l.engine.runner.settled(card.id);
@@ -443,33 +444,33 @@ describe.skipIf(!mac && !linux)(`sandbox with the real ${mac ? 'sandbox-exec' : 
 
     // A background command at the project default (On).
     await run('background at On');
-    await eventually(() => expect(existsSync(marker)).toBe(true), { timeout: 30_000, what: 'the background command started' });
+    await eventually(() => expect(existsSync(join(first, 'bg-started'))).toBe(true), { timeout: 30_000, what: 'the background command started' });
     expect(await pending()).toEqual([]);
 
-    // The workspace alone set to Off: its next command reaches nothing; the running one keeps On and is pending.
-    expect((await l.call('PATCH', `/projects/${pid}/members/atlas`, { network: 'off' })).status).toBe(200);
-    expect(await pending()).toEqual([{ agentId: 'atlas', level: 'on', count: 1 }]);
+    // The project set to Off: the next command reaches nothing; the running one keeps On and is pending.
+    expect((await l.call('PATCH', `/projects/${pid}`, { network: 'off' })).status).toBe(200);
+    expect(await pending()).toEqual([{ agentId: 'chat', level: 'on', count: 1 }]);
     const off = await run('off');
     expect(off('allowed')).not.toMatch(/code=(200|301|302)/);
     expect(off('other')).not.toMatch(/code=(200|301|302)/);
 
-    // Its own Allowed hosts (the project stays On): the listed host only; the refusal is offered in Settings.
-    expect((await l.call('PATCH', `/projects/${pid}/members/atlas`, { network: 'hosts', allowedHosts: ['example.com'] })).status).toBe(200);
-    expect(l.engine.network.setting(pid, 'atlas')).toEqual({ level: 'hosts', hosts: ['example.com'] });
+    // Allowed hosts: the listed host only; the refusal is offered on the project page.
+    expect((await l.call('PATCH', `/projects/${pid}`, { network: 'hosts', allowedHosts: ['example.com'] })).status).toBe(200);
+    expect(l.engine.network.setting(pid, 'chat')).toEqual({ level: 'hosts', hosts: ['example.com'] });
     const hosts = await run('hosts');
     expect(hosts('allowed')).toContain('code=200');
     expect(hosts('other')).toMatch(/code=000\/403/);
     const refusals = (await l.call<NetworkRefusal[]>('GET', `/projects/${pid}/refusals`)).body;
-    expect(refusals).toEqual([expect.objectContaining({ agentId: 'atlas', host: 'www.wikipedia.org' })]);
+    expect(refusals).toEqual([expect.objectContaining({ host: 'www.wikipedia.org' })]);
 
-    // Back to the project default (On): the background command's level again, nothing pending.
-    await l.call('PATCH', `/projects/${pid}/members/atlas`, { network: null });
+    // Back to On: the background command's level again, nothing pending.
+    await l.call('PATCH', `/projects/${pid}`, { network: 'on' });
     expect(await pending()).toEqual([]);
     await l.call('PATCH', `/projects/${pid}`, { network: 'off' });
-    expect(await pending()).toEqual([{ agentId: 'atlas', level: 'on', count: 1 }]);
+    expect(await pending()).toEqual([{ agentId: 'chat', level: 'on', count: 1 }]);
     // It ends: nothing pending any more.
     const bgId = (l.engine.db.prepare("SELECT id FROM background_processes WHERE status = 'running'").get() as { id: string }).id;
-    l.engine.runner.background.kill(bgId, 'atlas');
+    l.engine.runner.background.kill(bgId, 'chat');
     await eventually(async () => expect(await pending()).toEqual([]), { timeout: 20_000, what: 'the background command ended' });
   }, 300_000);
 });
