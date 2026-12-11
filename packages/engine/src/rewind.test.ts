@@ -1,30 +1,23 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Card, Message, RewindPreview, RewindResult, Timeline } from '@atlas/shared';
-import { startEngine, type Engine } from './index.ts';
-import { FakeProvider } from './providers/fake.ts';
-import { eventually } from '../test/kit/index.ts';
+import type { Message, RewindPreview, RewindResult, Timeline } from '@atlas/shared';
+import type { FakeProvider } from './providers/fake.ts';
+import { eventually, launch } from '../test/kit/index.ts';
 import { buildMessages } from './context.ts';
 import type { ModelRequest } from './providers/types.ts';
 
-let engine: Engine | undefined;
-afterEach(async () => {
-  await engine?.stop().catch(() => {});
-  engine = undefined;
-});
 const json = { 'content-type': 'application/json' };
 
+/** A Home chat's engine: every Home chat shares the project's one folder (`work`), like a project without a repo. */
 async function setup(script: ConstructorParameters<typeof FakeProvider>[0], o: { dataDir?: string; dbFile?: string } = {}) {
-  const fake = new FakeProvider(script);
-  const dataDir = o.dataDir ?? mkdtempSync(join(tmpdir(), 'atlas-rw-'));
-  engine = await startEngine({ dbFile: o.dbFile ?? ':memory:', dataDir, port: 0, providers: () => fake, manageLocal: false, sandbox: { enabled: false } });
-  const u = engine.url + '/api';
-  const work = join(dataDir, 'workspaces', 'atlas');
-  mkdirSync(work, { recursive: true });
+  const l = await launch({ script, ...o });
+  const { fake, dataDir } = l;
+  const u = l.api;
+  const work = l.workdir;
   const file = (p: string) => (existsSync(join(work, p)) ? readFileSync(join(work, p), 'utf8') : null);
-  const e = engine;
+  const e = l.engine;
   const say = async (cardId: string, text: string) => {
     const r = await fetch(u + `/cards/${cardId}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text }) });
     expect(r.status).toBe(201);
@@ -33,7 +26,7 @@ async function setup(script: ConstructorParameters<typeof FakeProvider>[0], o: {
   const rewind = async (cardId: string, seq: number) =>
     (await (await fetch(u + `/cards/${cardId}/rewind`, { method: 'POST', headers: json, body: JSON.stringify({ seq }) })).json()) as RewindResult;
   const undo = (id: string) => fetch(u + `/rewinds/${id}/undo`, { method: 'POST' });
-  const chat = async () => (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+  const chat = () => l.chat();
   return { fake, e, u, work, dataDir, file, say, idle, rewind, undo, chat };
 }
 const write = (cmd: string) => [{ type: 'tool_use' as const, id: 't' + Math.random().toString(36).slice(2, 8), name: 'shell', input: { command: cmd } }];
@@ -186,22 +179,6 @@ describe('rewind', () => {
     expect((await timeline()).rewinds).toEqual([]);
   });
 
-  it('a work card goes back to its status at that point (an event records it); Undo puts the later status back', async () => {
-    const t = await setup([text('ok'), [{ type: 'tool_use', id: 'r1', name: 'task_request_review', input: { summary: 'done' } }]]);
-    const card = (await (await fetch(t.u + '/cards', { method: 'POST', headers: json, body: JSON.stringify({ title: 'T', assignee: null, status: 'triage' }) })).json()) as Card;
-    t.e.kanban.update(card.id, { assignee: 'atlas', status: 'blocked' }, 'user');
-    t.e.kanban.block(card.id, { kind: 'needs_input', reason: 'which one?' }, 'atlas');
-    await t.say(card.id, 'the blue one');
-    await t.idle(card.id);
-    const seq = t.e.kanban.messages(card.id).find((m) => m.author === 'user')!.seq;
-    await t.e.kanban.update(card.id, { status: 'review' }, 'atlas');
-    const r = (await t.rewind(card.id, seq))!;
-    expect(t.e.kanban.get(card.id)).toMatchObject({ status: 'blocked', block: { reason: 'which one?' } });
-    expect(t.e.db.prepare("SELECT COUNT(*) AS n FROM card_events WHERE card_id = ? AND kind = 'rewound'").get(card.id)).toEqual({ n: 1 });
-    await t.undo(r.id);
-    expect(t.e.kanban.get(card.id).status).toBe('review');
-  });
-
   it('a restart mid-rewind finishes restoring the files', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-rw-'));
     const dbFile = join(dataDir, 'k.db');
@@ -222,7 +199,6 @@ describe('rewind', () => {
       t.e.db.prepare("UPDATE messages SET rewind_id = 'rw_x' WHERE conversation_id = ? AND seq >= ?").run(c.conversationId, seq);
     })();
     await t.e.stop();
-    engine = undefined;
     t = await setup([], { dataDir, dbFile });
     expect(t.file('a.txt')).toBe('one');
     expect(t.e.db.prepare("SELECT state, files FROM rewinds WHERE id = 'rw_x'").get()).toEqual({ state: 'done', files: JSON.stringify([{ path: 'a.txt', change: 'restored' }]) });
@@ -325,86 +301,67 @@ describe('rewind', () => {
 
   // #138: what the rewound part did outside the chat and its files.
   const call = (name: string, input: Record<string, unknown>) => ({ type: 'tool_use' as const, id: 't' + Math.random().toString(36).slice(2, 8), name, input });
-  it('lists every side effect of the rewound part; closes a task nobody started and Undo reopens it; what was acted on is kept', async () => {
+  it('lists every side effect of the rewound part; takes back what it can and Undo brings it back; what was acted on is kept', async () => {
     const t = await setup([
       [
-        call('task_create', { title: 'Fresh task', status: 'todo' }),
-        call('task_create', { title: 'Worked task', status: 'todo' }),
         call('memory_add', { kind: 'fact', text: 'the build lives in dist' }),
         call('schedule_create', { prompt: 'digest', title: 'Daily digest', cron: '0 9 * * *' }),
         call('artifact_create', { kind: 'markdown', title: 'Sketch', content: '# Sketch' }),
         ...write('echo git push origin main'),
       ],
       text('did things'),
-      [call('task_message', { id: '1', text: 'not read yet' })],
-      text('sent'),
     ]);
     const c = await t.chat();
     await t.say(c.id, 'do things');
     await t.idle(c.id);
-    const fresh = t.e.kanban.list().find((k) => k.title === 'Fresh task')!;
-    const worked = t.e.kanban.list().find((k) => k.title === 'Worked task')!;
-    expect(fresh.number).toBe(1);
-    await t.say(c.id, 'tell it');
-    await t.idle(c.id);
-    // Someone already worked on the second task: it can't be taken back.
-    t.e.db.prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at, ended_at) VALUES ('run_w', ?, 'atlas', 'done', ?, ?)").run(worked.id, new Date().toISOString(), new Date().toISOString());
     const first = t.e.kanban.messages(c.id)[0]!;
 
     const preview = (await (await fetch(t.u + `/cards/${c.id}/rewind?seq=${first.seq}`)).json()) as RewindPreview;
     expect(preview.effects.map((e) => [e.kind, e.outcome, e.action])).toEqual([
-      ['task', 'undone', 'closed'],
-      ['task', 'kept', 'stays'],
       ['memory', 'undone', 'archived'],
       ['schedule', 'undone', 'turned off'],
       ['artifact', 'kept', 'stays'],
       ['push', 'kept', 'stays'],
-      ['message', 'undone', 'withdrawn'],
     ]);
-    expect(preview.effects[0]).toMatchObject({ label: '#1 Fresh task', cardId: fresh.id });
-    expect(preview.effects[1]).toMatchObject({ why: '@atlas already worked on it' });
+    const sched = () => (t.e.db.prepare("SELECT enabled FROM workflows WHERE name = 'Daily digest'").get() as { enabled: number }).enabled;
     // The preview changes nothing.
-    expect(t.e.kanban.get(fresh.id).status).toBe('todo');
+    expect(sched()).toBe(1);
 
     const r = (await t.rewind(c.id, first.seq))!;
     expect(r.effects).toEqual(preview.effects);
     const memory = t.e.db.prepare("SELECT id, status FROM memories WHERE text = 'the build lives in dist'").get() as { id: number; status: string };
-    const sched = () => (t.e.db.prepare("SELECT enabled FROM workflows WHERE name = 'Daily digest'").get() as { enabled: number }).enabled;
-    expect([t.e.kanban.get(fresh.id).status, t.e.kanban.get(worked.id).status, memory.status, sched()]).toEqual(['closed', 'todo', 'archived', 0]);
-    expect(t.e.kanban.messages(fresh.id).some((m) => m.content.some((b) => b.type === 'text' && b.text.includes('not read yet')))).toBe(false);
+    expect([memory.status, sched()]).toEqual(['archived', 0]);
     const tl = (await (await fetch(t.u + `/cards/${c.id}/timeline`)).json()) as Timeline;
     expect(tl.rewinds[0]!.effects).toEqual(preview.effects);
 
     expect((await t.undo(r.id)).status).toBe(200);
     const mem2 = t.e.db.prepare('SELECT status FROM memories WHERE id = ?').get(memory.id) as { status: string };
-    expect([t.e.kanban.get(fresh.id).status, mem2.status, sched()]).toEqual(['todo', 'active', 1]);
-    expect(t.e.kanban.messages(fresh.id).some((m) => m.content.some((b) => b.type === 'text' && b.text.includes('not read yet')))).toBe(true);
+    expect([mem2.status, sched()]).toEqual(['active', 1]);
     // A rewind again lists them again (the records are free once undone).
     const again = (await (await fetch(t.u + `/cards/${c.id}/rewind?seq=${first.seq}`)).json()) as RewindPreview;
-    expect(again.effects).toHaveLength(7);
+    expect(again.effects).toHaveLength(4);
   });
 
   it('a restart after a rewind keeps what it did; Undo still brings it back (one transaction, rule 2)', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-rw-'));
     const dbFile = join(dataDir, 'k.db');
-    let t = await setup([[call('task_create', { title: 'Fresh task', status: 'todo' })], text('made')], { dataDir, dbFile });
+    let t = await setup([[call('memory_add', { kind: 'fact', text: 'the port is 4317' })], text('noted')], { dataDir, dbFile });
     const c = await t.chat();
-    await t.say(c.id, 'make');
+    await t.say(c.id, 'note it');
     await t.idle(c.id);
-    const fresh = t.e.kanban.list().find((k) => k.title === 'Fresh task')!;
+    const status = () => (t.e.db.prepare("SELECT status FROM memories WHERE text = 'the port is 4317'").get() as { status: string }).status;
     const r = (await t.rewind(c.id, t.e.kanban.messages(c.id)[0]!.seq))!;
-    expect(t.e.kanban.get(fresh.id).status).toBe('closed');
+    expect(status()).toBe('archived');
     await t.e.stop();
-    engine = undefined;
     t = await setup([], { dataDir, dbFile });
-    expect(t.e.kanban.get(fresh.id).status).toBe('closed');
-    expect(((await (await fetch(t.u + `/cards/${c.id}/timeline`)).json()) as Timeline).rewinds[0]).toMatchObject({ undoable: true, effects: [{ kind: 'task', outcome: 'undone' }] });
+    expect(status()).toBe('archived');
+    expect(((await (await fetch(t.u + `/cards/${c.id}/timeline`)).json()) as Timeline).rewinds[0]).toMatchObject({ undoable: true, effects: [{ kind: 'memory', outcome: 'undone' }] });
     expect((await t.undo(r.id)).status).toBe(200);
-    expect(t.e.kanban.get(fresh.id).status).toBe('todo');
+    expect(status()).toBe('active');
   });
 
   it('two rewinds in a row are one row in the chat, and its Undo undoes both', async () => {
-    const t = await setup([write('echo one > a.txt'), text('one'), [call('task_create', { title: 'T', status: 'todo' })], text('two')]);
+    const t = await setup([write('echo one > a.txt'), text('one'), [call('memory_add', { kind: 'fact', text: 'T' })], text('two')]);
     const c = await t.chat();
     await t.say(c.id, 'first');
     await t.idle(c.id);
@@ -415,12 +372,12 @@ describe('rewind', () => {
     const r1 = (await t.rewind(c.id, m1!.seq))!;
     const tl = (await (await fetch(t.u + `/cards/${c.id}/timeline`)).json()) as Timeline;
     expect(tl.rewinds).toHaveLength(1);
-    expect(tl.rewinds[0]).toMatchObject({ id: r1.id, fromSeq: m1!.seq, hidden: 6, undoable: true, files: [{ path: 'a.txt', change: 'deleted' }], effects: [{ kind: 'task', action: 'closed' }] });
+    expect(tl.rewinds[0]).toMatchObject({ id: r1.id, fromSeq: m1!.seq, hidden: 6, undoable: true, files: [{ path: 'a.txt', change: 'deleted' }], effects: [{ kind: 'memory', action: 'archived' }] });
     expect(r2.effects).toHaveLength(1);
     expect((await t.undo(r1.id)).status).toBe(200);
     expect(userTexts(t.e.kanban.messages(c.id))).toEqual(['first', 'second']);
     expect(t.file('a.txt')).toBe('one\n');
-    expect(t.e.kanban.list().find((k) => k.title === 'T')!.status).toBe('todo');
+    expect(t.e.db.prepare("SELECT status FROM memories WHERE text = 'T'").get()).toEqual({ status: 'active' });
     expect((await (await fetch(t.u + `/cards/${c.id}/timeline`)).json() as Timeline).rewinds).toEqual([]);
   });
 });

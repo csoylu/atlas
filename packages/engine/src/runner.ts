@@ -858,6 +858,7 @@ export class Runner {
               r = runTeamTool(u.name, u.input, {
                 kanban: this.kanban,
                 memories: this.memories,
+                workflows: this.workflows,
                 cardId,
                 source: { conversationId: card.conversationId, seq: reply.seq },
               });

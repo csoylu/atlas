@@ -3,6 +3,7 @@ import { CHAT_AGENT, currentToolName, FREE_PROJECT, MEMORY_BUDGET, MEMORY_BUDGET
 import { renderTodos, searchSummary } from './context.ts';
 import { imageLine } from './images.ts';
 import type { Kanban } from './kanban.ts';
+import { describeTrigger, oneStep, type Workflows } from './workflows.ts';
 import { GLOBAL, inView, kindTag, memoryRef, parseMemoryRef, SHARED, type Memories, type Source, type View } from './memory.ts';
 import type { ToolSpec } from './providers/types.ts';
 import { specsOf } from './toolSpec.ts';
@@ -10,6 +11,7 @@ import { specsOf } from './toolSpec.ts';
 export interface TeamToolContext {
   kanban: Kanban;
   memories: Memories;
+  workflows: Workflows;
   cardId: string;
   /** The message the tool call is in: where a new memory was learned. */
   source?: Source | null;
@@ -165,7 +167,77 @@ export const TEAM_TOOLS = {
       return (lines.length > 15 ? lines.slice(-15) : lines).join('\n') + (lines.length > 15 ? `\n(${lines.length - 15} older matches not shown)` : '');
     },
   }),
+  // Schedules are one-step workflows (#170): a time trigger and one chat step, in this chat's project (a free chat's:
+  // global). The step runs on the model given, else this chat's.
+  schedule_list: tool({
+    description: "List this project's and the global schedules: when, model, last run.",
+    input: z.object({}),
+    run: (_i, ctx) => {
+      const all = ctx.workflows.list({ project: scheduleProject(ctx) ?? undefined }).filter((w) => w.projectId === scheduleProject(ctx) || w.projectId === null);
+      if (!all.length) return '(no schedules)';
+      return all
+        .map((w) => {
+          const one = oneStep(w);
+          const trigger = w.nodes.find((n) => n.kind === 'trigger')!;
+          const last = w.lastRun;
+          return [
+            `${w.id} "${w.name}": ${trigger.kind === 'trigger' ? describeTrigger(trigger.config) : ''}`,
+            one ? `model ${one.step.config.modelId ?? 'not set'}` : '',
+            w.enabled ? (w.nextRunAt ? `next ${w.nextRunAt}` : 'no next run') : 'off',
+            one ? (one.step.config.newTaskEachRun ? 'a new chat each run' : 'one chat that keeps its history') : `workflow of ${w.nodes.length - 1} steps (edit it in Workflows, not with these tools)`,
+            last && last.state === 'failed' ? `LAST RUN FAILED: ${last.reason}` : '',
+            w.lastError ? `LAST RUN FAILED: ${w.lastError}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
+        })
+        .join('\n');
+    },
+  }),
+  schedule_create: tool({
+    description:
+      'Schedule a prompt: cron to repeat (5 fields, "0 9 * * 1-5" = weekdays 09:00, in timezone, default the ' +
+      "engine's) or at once (ISO time with offset). It runs in a chat of this project, on model (default this chat's). " +
+      'new_chat_each_time: false = one chat that keeps its history across runs, true = a fresh one. Tell the user what you scheduled.',
+    input: z.object({
+      prompt: z.string().min(1),
+      title: z.string().max(200).optional(),
+      cron: z.string().optional(),
+      at: z.string().optional(),
+      timezone: z.string().optional(),
+      model: z.string().optional().describe("a model id; default this chat's"),
+      new_chat_each_time: z.boolean().default(false),
+    }),
+    run: (i, ctx) => {
+      if (!!i.cron === !!i.at) throw new Error('give exactly one of cron or at');
+      const modelId = i.model ?? ctx.kanban.modelOf(ctx.kanban.get(ctx.cardId));
+      if (!modelId) throw new Error('this chat has no model to give the schedule: pass model');
+      const w = ctx.workflows.createOneStep(
+        { modelId, title: i.title, prompt: i.prompt, kind: i.cron ? 'cron' : 'at', cron: i.cron ?? null, at: i.at ?? null, timezone: i.timezone, createCard: i.new_chat_each_time, projectId: scheduleProject(ctx) },
+        BY,
+      );
+      const one = oneStep(w)!;
+      return `scheduled ${w.id} "${w.name}" on ${modelId}: ${describeTrigger(one.trigger.config)}, first run ${w.nextRunAt}`;
+    },
+  }),
+  schedule_delete: tool({
+    description: 'Delete a schedule (its chats stay).',
+    input: z.object({ id: z.string() }),
+    run: ({ id }, ctx) => {
+      const w = ctx.workflows.get(id);
+      if (w.projectId !== null && w.projectId !== scheduleProject(ctx)) throw new Error(`no schedule ${id} in this project`);
+      if (!oneStep(w)) throw new Error(`${id} is a workflow of several steps: Master deletes it in Workflows`);
+      ctx.workflows.remove(id, BY);
+      return `schedule ${id} deleted`;
+    },
+  }),
 } satisfies Record<string, TeamTool<z.ZodType>>;
+
+/** Where this chat's schedules live: its project, or global for a free chat. */
+function scheduleProject(ctx: TeamToolContext): string | null {
+  const p = viewOf(ctx).projectId;
+  return p === FREE_PROJECT ? null : p;
+}
 
 export function teamToolSpecs(): ToolSpec[] {
   return specsOf(TEAM_TOOLS);

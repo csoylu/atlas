@@ -7,7 +7,8 @@ import { startEngine, type Engine } from './index.ts';
 import { FakeProvider } from './providers/fake.ts';
 import type { ModelRequest } from './providers/types.ts';
 import { upcoming, Workflows } from './workflows.ts';
-import { eventually, launch } from '../test/kit/index.ts';
+import { eventually, launch, testChat } from '../test/kit/index.ts';
+import { runTeamTool } from './teamTools.ts';
 
 let engines: Engine[] = [];
 afterEach(async () => {
@@ -220,6 +221,23 @@ describe('workflows (#170, design §9), with model steps (#561, #562)', () => {
     expect(seen).toContain('workflow.updated');
     expect(seen).toContain('workflow.run');
     expect(seen.at(-1)).toBe('workflow.deleted');
+  });
+
+  it('chats keep the schedule_* tools: they create, list and delete one-step workflows of their project', async () => {
+    const t = await launch();
+    const chat = await testChat(t.engine, { project: 'home', title: 'the chat the tools are called from' });
+    t.engine.db.prepare("UPDATE cards SET model_id = 'opus' WHERE id = ?").run(chat.id);
+    const ctx = { kanban: t.engine.kanban, memories: t.engine.memories, workflows: t.engine.workflows, cardId: chat.id };
+    const made = runTeamTool('schedule_create', { prompt: 'Check the backups', cron: '0 3 * * *', timezone: 'Europe/Paris' }, ctx);
+    expect(made).toMatchObject({ isError: false, output: expect.stringMatching(/^scheduled wf_\w+ "Check the backups" on opus: cron "0 3 \* \* \*" \(Europe\/Paris\), first run \S+$/) });
+    expect(runTeamTool('schedule_create', { prompt: 'x' }, ctx)).toMatchObject({ isError: true, output: 'give exactly one of cron or at' });
+    const w = t.engine.workflows.list({ project: 'home' })[0]!;
+    expect(w.projectId).toBe('home');
+    expect(runTeamTool('schedule_list', {}, ctx).output).toMatch(new RegExp(`^${w.id} "Check the backups": cron "0 3 \\* \\* \\*" \\(Europe/Paris\\) · model opus · next \\S+ · one chat that keeps its history$`));
+    const multi = t.engine.workflows.create({ name: 'Build and ship', projectId: 'home', nodes: [trigger({ kind: 'manual' }), step('a', 'build'), step('b', 'ship')], edges: [edge('trigger', 'start', 'a'), edge('a', 'done', 'b')] }, 'user');
+    expect(runTeamTool('schedule_list', {}, ctx).output).toContain(`${multi.id} "Build and ship": by hand only · no next run · workflow of 2 steps (edit it in Workflows, not with these tools)`);
+    expect(runTeamTool('schedule_delete', { id: multi.id }, ctx)).toMatchObject({ isError: true, output: expect.stringContaining('several steps') });
+    expect(runTeamTool('schedule_delete', { id: w.id }, ctx).output).toBe(`schedule ${w.id} deleted`);
   });
 
   it('the engine stops its trigger clock on stop', async () => {
