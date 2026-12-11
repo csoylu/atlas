@@ -1,4 +1,3 @@
-import { cardRef } from '@atlas/shared';
 import { testChat } from '../test/kit/index.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -10,7 +9,7 @@ import { FakeProvider } from './providers/fake.ts';
 import { toolInput, type ModelRequest } from './providers/types.ts';
 import { realProviders } from './models.ts';
 import { COMPACT_AT, estimateTokens, INTERRUPTED, serverToolProblem, SUMMARY_ASK, SUMMARY_LEAD, TODO_LEAD } from './context.ts';
-import { runCardTool } from './cardTools.ts';
+import { runTeamTool } from './teamTools.ts';
 import { stopNote } from './loopGuard.ts';
 
 let engines: Engine[] = [];
@@ -24,7 +23,6 @@ async function setup(fake: FakeProvider | null, dbFile = ':memory:', dataDir = m
     dbFile,
     dataDir,
     port: 0,
-    dispatch: false,
     providers: fake ? () => fake : realProviders,
     env: {},
     ...extra,
@@ -64,12 +62,11 @@ describe('runner', () => {
     expect(runId).toBeTruthy();
     await engine.runner.settled(card.id);
 
-    expect(readFileSync(join(dataDir, 'workspaces/atlas/hero.html'), 'utf8')).toBe('<h1>Hi</h1>');
+    expect(readFileSync(join(card.dir, 'hero.html'), 'utf8')).toBe('<h1>Hi</h1>');
     const msgs = engine.kanban.messages(card.id);
-    expect(msgs.map((m) => m.author)).toEqual(['user', 'atlas', 'tool', 'atlas']);
+    expect(msgs.map((m) => m.author)).toEqual(['user', 'chat', 'tool', 'chat']);
     expect(msgs[2]!.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 't1' });
     expect(engine.runner.runs(card.id)[0]).toMatchObject({ status: 'done', error: null });
-    expect(fake.calls[0]!.system).toContain(cardRef(card));
     expect(fake.calls[0]!.tools.map((t) => t.name)).toContain('shell');
     expect(events.filter((e) => e.type === 'run.delta').map((e) => (e as { text: string }).text).join('')).toBe(
       'Writing it. Done: hero.html written.',
@@ -115,13 +112,6 @@ describe('runner', () => {
     expect(tails.every((c) => c.toolUseId === 's1' && c.status === 'running')).toBe(true);
     expect(tails[0]!.tail).toBe('first');
     expect(calls.get('s1')!.tail).toBeUndefined();
-  });
-
-  it('does nothing without an assignee', async () => {
-    const { engine } = await setup(new FakeProvider([]));
-    const card = engine.kanban.create({ title: 'x' }, 'user');
-    engine.kanban.appendMessage(card.id, 'user', 'user', text('hi'));
-    expect(engine.runner.wake(card.id)).toBeNull();
   });
 
   it('delivers a message posted mid-run at the next turn', async () => {
@@ -175,7 +165,7 @@ describe('runner', () => {
 
     expect(engine.runner.runs(card.id)[0]).toMatchObject({ status: 'done', error: null });
     const msgs = engine.kanban.messages(card.id);
-    expect(msgs.map((m) => m.author)).toEqual(['user', 'atlas', 'tool', 'atlas', 'tool', 'atlas']);
+    expect(msgs.map((m) => m.author)).toEqual(['user', 'chat', 'tool', 'chat', 'tool', 'chat']);
     // The raw text stays in the transcript; the error says why and where.
     expect(msgs[1]!.content[0]).toMatchObject({ type: 'tool_use', input: { _invalid_json: bad } });
     const err = msgs[2]!.content[0] as { content: string; is_error?: boolean };
@@ -183,7 +173,7 @@ describe('runner', () => {
     expect(err.content).toMatch(/not valid JSON .*position 41/);
     expect(err.content).toContain('⟨HERE⟩x">hi');
     expect(err.content).toMatch(/Resend the call/);
-    expect(readFileSync(join(dataDir, 'workspaces/atlas/a.html'), 'utf8')).toBe('<p class="x">hi</p>');
+    expect(readFileSync(join(card.dir, 'a.html'), 'utf8')).toBe('<p class="x">hi</p>');
   });
 
   it('tells a call cut at the output limit it was cut, not to escape its quotes (#274)', async () => {
@@ -257,11 +247,11 @@ describe('runner', () => {
     const first = await setup(new FakeProvider([]), dbFile, dataDir);
     const card = await testChat(first.engine, { title: 'x' });
     first.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
-    first.engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [
+    first.engine.kanban.appendMessage(card.id, 'assistant', 'chat', [
       { type: 'tool_use', id: 't9', name: 'shell', input: { command: 'make' } },
     ]);
     first.engine.db
-      .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r_dead', ?, 'atlas', 'running', ?)")
+      .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r_dead', ?, 'chat', 'running', ?)")
       .run(card.id, new Date().toISOString());
     first.engine.db.close();
     engines = [];
@@ -281,9 +271,9 @@ describe('runner', () => {
     const first = await setup(new FakeProvider([]), dbFile, dataDir);
     const card = await testChat(first.engine, { title: 'x' });
     first.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
-    first.engine.kanban.appendMessage(card.id, 'assistant', 'atlas', text('finished'));
+    first.engine.kanban.appendMessage(card.id, 'assistant', 'chat', text('finished'));
     first.engine.db
-      .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r_dead', ?, 'atlas', 'running', ?)")
+      .prepare("INSERT INTO runs (id, card_id, agent_id, status, started_at) VALUES ('r_dead', ?, 'chat', 'running', ?)")
       .run(card.id, new Date().toISOString());
     first.engine.db.close();
     engines = [];
@@ -301,7 +291,7 @@ describe('runner', () => {
     const { engine } = await setup(new FakeProvider([text('never asked')]));
     const card = await testChat(engine, { title: 'x' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
-    engine.kanban.appendMessage(card.id, 'assistant', 'atlas', text('Which option, A or B?'));
+    engine.kanban.appendMessage(card.id, 'assistant', 'chat', text('Which option, A or B?'));
     // The kill window of the old code: the run row stored, the kick not yet.
     const append = engine.kanban.appendMessage.bind(engine.kanban);
     engine.kanban.appendMessage = () => {
@@ -319,23 +309,23 @@ describe('context management (design §8)', () => {
   async function longCard(fake: FakeProvider, kind: 'tools' | 'text' = 'tools') {
     const s = await setup(fake);
     const { engine } = s;
-    engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
+    engine.models.update('sonnet', { contextWindow: 40_000 });
     const card = await testChat(engine, { title: 'Long job' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('build the importer'));
     if (kind === 'text') {
       // Prose can't be pruned: only a summary helps. An early todo list gets folded into it.
-      engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [{ type: 'tool_use', id: 'td', name: 'todo_write', input: { todos: [{ content: 'parse the CSV', status: 'in_progress' }] } }], 1);
+      engine.kanban.appendMessage(card.id, 'assistant', 'chat', [{ type: 'tool_use', id: 'td', name: 'todo_write', input: { todos: [{ content: 'parse the CSV', status: 'in_progress' }] } }], 1);
       engine.kanban.appendMessage(card.id, 'user', 'tool', [{ type: 'tool_result', tool_use_id: 'td', content: 'todo list saved' }]);
       engine.kanban.setTodos(card.id, [{ content: 'parse the CSV', status: 'in_progress' }]);
     }
     for (let i = 0; i < 20; i++) {
       const at = engine.kanban.messages(card.id).at(-1)!.seq;
       if (kind === 'text') {
-        engine.kanban.appendMessage(card.id, 'assistant', 'atlas', text(`thoughts ${i} `.padEnd(8000, '.')), at);
+        engine.kanban.appendMessage(card.id, 'assistant', 'chat', text(`thoughts ${i} `.padEnd(8000, '.')), at);
         engine.kanban.appendMessage(card.id, 'user', 'user', text('go on'));
         continue;
       }
-      engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [{ type: 'tool_use', id: 'u' + i, name: 'shell', input: { command: 'step ' + i } }], at);
+      engine.kanban.appendMessage(card.id, 'assistant', 'chat', [{ type: 'tool_use', id: 'u' + i, name: 'shell', input: { command: 'step ' + i } }], at);
       engine.kanban.appendMessage(card.id, 'user', 'tool', [{ type: 'tool_result', tool_use_id: 'u' + i, content: `log ${i} `.padEnd(8000, '.') }]);
     }
     engine.kanban.appendMessage(card.id, 'user', 'user', text('what is left?'));
@@ -465,7 +455,7 @@ describe('context management (design §8)', () => {
     const fake = new FakeProvider(script);
     const { engine } = await setup(fake);
     // The tool schemas count in the window: small enough to prune, large enough that pruning (not a summary) reaches the pair.
-    engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 33_000 });
+    engine.models.update('sonnet', { contextWindow: 33_000 });
     const card = await testChat(engine, { title: 'Search and work' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('look it up, then run the steps'));
     engine.runner.wake(card.id);
@@ -494,7 +484,7 @@ describe('context management (design §8)', () => {
     const { engine } = await setup(fake);
     const card = await testChat(engine, { title: 'Poisoned' });
     const add = (role: 'user' | 'assistant', content: Parameters<typeof engine.kanban.appendMessage>[3]) =>
-      engine.kanban.appendMessage(card.id, role, role === 'user' ? 'tool' : 'atlas', content, role === 'assistant' ? engine.kanban.messages(card.id).at(-1)!.seq : undefined);
+      engine.kanban.appendMessage(card.id, role, role === 'user' ? 'tool' : 'chat', content, role === 'assistant' ? engine.kanban.messages(card.id).at(-1)!.seq : undefined);
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     add('assistant', [{ type: 'tool_use', id: 'a', name: 'shell', input: { command: 'ls' } }, { type: 'server_tool_use', id: 'srv_9', name: 'web_search', input: { query: 'x' } }]);
     add('user', [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }]);
@@ -515,7 +505,7 @@ describe('context management (design §8)', () => {
     const card = await testChat(engine, { title: 'Open search' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     const search = { type: 'server_tool_use' as const, id: 'srv_open', name: 'web_search', input: { query: 'x' } };
-    engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [{ type: 'thinking', thinking: 'hm', signature: 'sig' }, { type: 'tool_use', id: 'a', name: 'shell', input: { command: 'ls' } }, search], 1);
+    engine.kanban.appendMessage(card.id, 'assistant', 'chat', [{ type: 'thinking', thinking: 'hm', signature: 'sig' }, { type: 'tool_use', id: 'a', name: 'shell', input: { command: 'ls' } }, search], 1);
     engine.kanban.appendMessage(card.id, 'user', 'tool', [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }]);
     engine.kanban.appendMessage(card.id, 'user', 'system', text('[memory] a note'));
     engine.kanban.appendMessage(card.id, 'user', 'system', text('a reply from paris'));
@@ -532,12 +522,12 @@ describe('context management (design §8)', () => {
   it("#426's stored shape (text and an open search after a tool call) goes with the call last, in the turn and the summary call (#439)", async () => {
     const fake = new FakeProvider(responder(3, 'They looked it up.', 'Carrying on.'));
     const { engine } = await setup(fake);
-    engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
+    engine.models.update('sonnet', { contextWindow: 40_000 });
     const card = await testChat(engine, { title: 'Prefill' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('look into it'));
     const fetch = { type: 'tool_use' as const, id: 'f', name: 'web_fetch', input: { url: 'https://ex.com' } };
     const search = { type: 'server_tool_use' as const, id: 'srv_426', name: 'web_search', input: { query: 'x' } };
-    engine.kanban.appendMessage(card.id, 'assistant', 'atlas', [{ type: 'thinking', thinking: 'hm', signature: 'sig' }, { type: 'text', text: 'Fetching.' }, fetch, search], 1);
+    engine.kanban.appendMessage(card.id, 'assistant', 'chat', [{ type: 'thinking', thinking: 'hm', signature: 'sig' }, { type: 'text', text: 'Fetching.' }, fetch, search], 1);
     engine.kanban.appendMessage(card.id, 'user', 'tool', [{ type: 'tool_result', tool_use_id: 'f', content: 'page' }]);
     engine.kanban.appendMessage(card.id, 'user', 'user', text('continue'));
     const callsLast = (req: ModelRequest) => {
@@ -562,7 +552,7 @@ describe('context management (design §8)', () => {
   it('decides with the provider’s real token count, chars/4 only without one', async () => {
     const fake = new FakeProvider(responder(4, 'They said hello.', 'Hi again.'));
     const { engine } = await setup(fake);
-    engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
+    engine.models.update('sonnet', { contextWindow: 40_000 });
     const card = await testChat(engine, { title: 'Small' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hello'));
     engine.runner.wake(card.id);
@@ -599,7 +589,7 @@ describe('context management (design §8)', () => {
       text('Hi again.'),
     ]);
     const { engine } = await setup(fake);
-    engine.models.update(engine.agents.get('atlas').modelId, { contextWindow: 40_000 });
+    engine.models.update('sonnet', { contextWindow: 40_000 });
     const card = await testChat(engine, { title: 'Small' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hello'));
     engine.runner.wake(card.id);
@@ -622,12 +612,12 @@ describe('context management (design §8)', () => {
     await engine.runner.settled(card.id);
     const req = fake.calls[0]!;
     const stable = req.system.slice(0, req.cache!.systemStable);
-    expect(stable).toContain('# Team');
+    expect(stable).toContain('# How to work');
     expect(stable).not.toContain('# Memory');
-    expect(req.system.slice(req.cache!.systemStable)).toMatch(/^# Memory[\s\S]*# Current task[\s\S]*Today is /);
+    expect(req.system.slice(req.cache!.systemStable)).toMatch(/^# Memory[\s\S]*Today is /);
 
     // A memory edit changes only the tail: the prefix is still read from the cache.
-    engine.memories.add({ kind: 'preference', scope: 'agent:atlas', text: 'likes tea' }, 'atlas');
+    engine.memories.add({ kind: 'preference', scope: 'global', text: 'likes tea' }, 'user');
     engine.kanban.appendMessage(card.id, 'user', 'user', text('two'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
@@ -652,7 +642,7 @@ describe('context management (design §8)', () => {
     engine.kanban.appendMessage(card.id, 'user', 'user', text('continue'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
-    expect(engine.kanban.messages(card.id).at(-1)).toMatchObject({ author: 'atlas', content: text('All three steps done.') });
+    expect(engine.kanban.messages(card.id).at(-1)).toMatchObject({ author: 'chat', content: text('All three steps done.') });
     expect(fake.calls[2]!.messages.at(-1)!.content.at(-1)).toEqual({ type: 'text', text: 'continue' });
   });
 
@@ -677,13 +667,13 @@ describe('context management (design §8)', () => {
 
   it('history_search finds and reads omitted parts of the transcript', async () => {
     const { engine, card } = await longCard(new FakeProvider([]));
-    const ctx = { kanban: engine.kanban, agentId: 'atlas', cardId: card.id };
-    const found = runCardTool('history_search', { query: 'log 7 ' }, ctx);
+    const ctx = { kanban: engine.kanban, memories: engine.memories, cardId: card.id };
+    const found = runTeamTool('history_search', { query: 'log 7 ' }, ctx);
     expect(found.isError).toBe(false);
     expect(found.output).toMatch(/^#17 tool: …← log 7 /);
-    const full = runCardTool('history_search', { seq: 17 }, ctx);
+    const full = runTeamTool('history_search', { seq: 17 }, ctx);
     expect(full.output).toContain('log 7 '.padEnd(8000, '.'));
-    expect(runCardTool('history_search', {}, ctx).isError).toBe(true);
-    expect(runCardTool('history_search', { query: 'nowhere-to-be-found' }, ctx).output).toBe('no message contains "nowhere-to-be-found"');
+    expect(runTeamTool('history_search', {}, ctx).isError).toBe(true);
+    expect(runTeamTool('history_search', { query: 'nowhere-to-be-found' }, ctx).output).toBe('no message contains "nowhere-to-be-found"');
   });
 });
