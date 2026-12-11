@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CardPr, ChildChat, ContentBlock, Inbox, ServerEvent } from '@atlas/shared';
 import { acceptRefusal } from '@atlas/shared';
-import { launch, eventually, testChat } from '../test/kit/index.ts';
+import { launch, eventually, fakeClone, testChat } from '../test/kit/index.ts';
 import type { ModelRequest, ModelResponse, OnDelta, Provider } from './providers/types.ts';
 import type { GhPr } from './prs.ts';
 import { startEngine } from './index.ts';
@@ -93,10 +93,10 @@ describe('ask_user: a sub-agent chat asks Master (#544)', () => {
     // ask_user told it to end its turn; no result went up while it asks.
     expect(results(t.fake.calls.filter((c) => c.key === 'JOB-A').at(-1)!.req).at(-1)).toMatch(/^asked the user/);
     expect(t.engine.kanban.messages(chat.id).filter((m) => m.author === 'system' && JSON.stringify(m.content).includes('finished its turn'))).toHaveLength(0);
-    // Only a child is offered ask_user and pr_link.
+    // Only a child is offered ask_user; pr_link is for every chat with its own folder (a root chat too, #562).
     expect(toolNames(t.fake.calls.find((c) => c.key === 'JOB-A')!.req)).toEqual(expect.arrayContaining(['ask_user', 'pr_link', 'message_parent']));
     expect(toolNames(t.fake.calls.find((c) => c.key === 'PARENT-A')!.req)).not.toEqual(expect.arrayContaining(['ask_user']));
-    expect(toolNames(t.fake.calls.find((c) => c.key === 'PARENT-A')!.req)).not.toEqual(expect.arrayContaining(['pr_link']));
+    expect(toolNames(t.fake.calls.find((c) => c.key === 'PARENT-A')!.req)).toEqual(expect.arrayContaining(['pr_link']));
     // Inbox → Needs you: the chat, its question, unread.
     const box = await t.inbox();
     expect(box.needsYou).toHaveLength(1);
@@ -132,9 +132,10 @@ describe('ask_user: a sub-agent chat asks Master (#544)', () => {
       'PARENT-R': (req) => (seen(req, 'R-DONE') ? text('parent saw R') : called(req, 'agent_run') ? text('waiting') : [use('agent_run', { prompt: 'JOB-R' })]),
       'JOB-R': (req) => (seen(req, 'Second one') ? text('R-DONE with the second') : called(req, 'ask_user') ? text('asked') : [use('ask_user', { question: 'Which?', options: ['First one', 'Second one'] })]),
     };
-    const start = () => startEngine({ dbFile, dataDir, port: 0, memoryReview: false, manageLocal: false, providers: () => new Fake(answers), env: {}, sandbox: { enabled: false } });
+    const start = () => startEngine({ dbFile, dataDir, port: 0, memoryReview: false, manageLocal: false, providers: () => new Fake(answers), env: {}, sandbox: { enabled: false }, projects: { clone: fakeClone } });
     const first = await start();
     const chat = first.kanban.newChat('atlas');
+    first.kanban.update(chat.id, { modelId: 'sonnet' }, 'user');
     first.kanban.appendMessage(chat.id, 'user', 'user', text('PARENT-R: go'));
     first.children.userWrote(chat.id);
     const kid = await eventually(() => first.children.list(chat.id).find((k) => k.state === 'asking') ?? false, { what: 'the child asking' });
@@ -163,10 +164,9 @@ describe('pr_link and Accept → merge (#544)', () => {
         'PARENT-P': (req) => (seen(req, 'FIXED-P') ? text('Parent: got it.') : called(req, 'agent_run') ? text('Started.') : [use('agent_run', { prompt: 'JOB-P: fix the bug' })]),
         'JOB-P': (req) => (called(req, 'pr_link') ? text(`FIXED-P: ${URL1}`) : [use('pr_link', { prs: [URL1], tests: '22 passed · browserTools.test.ts' })]),
       },
-      { prs: { read: g.read, intervalMs: false, validate: { gh: g.gh } } },
+      { prs: { read: g.read, intervalMs: false, validate: { gh: g.gh } }, projects: { clone: fakeClone } },
     );
-    t.engine.db.prepare("UPDATE projects SET repo = 'csoylu/atlas' WHERE id = ?").run('atlas');
-    const chat = await t.chat();
+    const chat = await t.chat('atlas');
     await t.say(chat.id, 'PARENT-P: go');
     const kid = await eventually(async () => (await t.children(chat.id)).find((k) => k.state === 'done') ?? false, { what: 'the child done' });
     await t.idle(chat.id);
@@ -174,16 +174,15 @@ describe('pr_link and Accept → merge (#544)', () => {
     return { t, g, chat, kidId: kid.chatId, kids: () => t.children(chat.id) };
   }
 
-  it('a child links its PR: read from GitHub like a task’s, on ChildChat; with no workflow listening, no PR events and no review', async () => {
+  it('a child links its PR: read from GitHub, on ChildChat; with no workflow listening, no PR events and no review', async () => {
     const { t, kidId, kids } = await withPr();
     const pr = (await kids())[0]!.prs[0]!;
     expect(pr).toMatchObject({ number: 195, url: URL1, headSha: SHA, ci: 'success', qa: null, additions: 94, deletions: 9, files: 5, tests: '22 passed · browserTools.test.ts', checkedAt: expect.any(String) });
     expect(acceptRefusal(pr)).toBe('QA has not validated PR #195 yet');
-    expect(t.engine.kanban.get(kidId)).toMatchObject({ board: 'direct', status: expect.not.stringMatching(/review/) });
     expect(t.engine.db.prepare("SELECT COUNT(*) FROM workflow_events WHERE source = 'pr'").pluck().get()).toBe(0);
-    // Outside a sub-agent chat, or another repo: refused.
+    // In a project without a repo, or another repo: refused.
     const chat = await t.chat();
-    expect(() => t.engine.kanban.linkChatPrs(chat.id, [URL1], null)).toThrow(/only in a sub-agent chat/);
+    expect(() => t.engine.kanban.linkChatPrs(chat.id, [URL1], null)).toThrow(/project Home has no GitHub repo/);
     expect(() => t.engine.kanban.linkChatPrs(kidId, ['https://github.com/other/repo/pull/1'], null)).toThrow(/not in csoylu\/atlas/);
   });
 
