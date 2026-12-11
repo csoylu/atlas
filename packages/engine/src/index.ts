@@ -451,7 +451,7 @@ export async function startEngine(opts: EngineOptions): Promise<Engine> {
       step('stopping agent runs and their commands');
       const stuck = await runner.shutdown(limit);
       if (stuck.length) {
-        const line = `agent runs still running after ${limit / 1000} s (left to resume at the next start): ${stuck.map(stuckText).join('; ')}`;
+        const line = `chat runs still running after ${limit / 1000} s (left to resume at the next start): ${stuck.map(stuckText).join('; ')}`;
         console.error(line);
         step(line);
       }

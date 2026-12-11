@@ -151,17 +151,15 @@ export { LEASE_LOST } from './run/lease.ts';
 /** A run still going after the shutdown limit: what the quit log names. */
 export interface StuckRun {
   runId: string;
-  /** « #370 » (a task) or the chat's id. */
+  /** The chat, as kanban.ref names it. */
   card: string;
-  agentId: string;
-  kind: RunKind;
   /** Its tool calls still running, in order. */
   tools: string[];
 }
 
 /** « #370 munih (work run) in shell, web_fetch », « c_1a2b atlas (chat run) in its model call ». */
 export const stuckText = (s: StuckRun): string =>
-  `${s.card} @${s.agentId} (${s.kind} run ${s.runId}) in ${s.tools.length ? s.tools.join(', ') : 'its model call or between calls'}`;
+  `${s.card} (run ${s.runId}) in ${s.tools.length ? s.tools.join(', ') : 'its model call or between calls'}`;
 
 
 export { MAX_TURNS };
@@ -645,7 +643,7 @@ export class Runner {
       const calls = this.db.prepare("SELECT name, pid FROM tool_calls WHERE run_id = ? AND status = 'running' ORDER BY id").all(a.runId) as { name: string; pid: number | null }[];
       for (const c of calls) killOrphan(c.pid);
       this.leases.expire(a.runId);
-      return { runId: a.runId, card: this.kanban.ref(cardId), agentId: a.agentId, kind: a.kind, tools: calls.map((c) => c.name) };
+      return { runId: a.runId, card: this.kanban.ref(cardId), tools: calls.map((c) => c.name) };
     });
   }
 

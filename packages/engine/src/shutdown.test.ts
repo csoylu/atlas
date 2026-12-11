@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ContentBlock } from '@atlas/shared';
-import { eventually, launch } from '../test/kit/index.ts';
+import { eventually, fakeClone, launch } from '../test/kit/index.ts';
 import { FakeGitHub, fakeApp } from '../test/updaterKit.ts';
 import { FakeProvider } from './providers/fake.ts';
 import { startEngine, type Engine } from './index.ts';
@@ -67,7 +67,7 @@ class FrozenHost implements BrowserHost {
 }
 
 async function start(provider: Provider, extra: Parameters<typeof launch>[0] = {}) {
-  const l = await launch({ dispatch: false, env: {}, provider, ...extra });
+  const l = await launch({ env: {}, provider, ...extra });
   const card = await testChat(l.engine, { title: 'long tool' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
   l.engine.runner.wake(card.id);
@@ -166,7 +166,7 @@ describe.skipIf(!mac)('the quit after Update with a run that ignores the abort (
     const steps = readFileSync(join(dataDir, 'update', 'quit.log'), 'utf8').trim().split('\n').map((l) => l.replace(/^\S+ /, ''));
     const i = steps.indexOf('stopping agent runs and their commands');
     expect(i).toBeGreaterThan(0);
-    expect(steps[i + 1]).toMatch(new RegExp(`^agent runs still running after 0.3 s \\(left to resume at the next start\\): ${ref} @atlas \\(chat run r_\\w+\\) in its model call or between calls$`));
+    expect(steps[i + 1]).toMatch(new RegExp(`^chat runs still running after 0.3 s \\(left to resume at the next start\\): ${ref} \\(run r_\\w+\\) in its model call or between calls$`));
     expect(steps.at(-1)).toBe(QUIT_DONE);
 
     // The next start: the run left « running » is interrupted at once (its lease was expired) and resumed.
@@ -183,20 +183,22 @@ describe.skipIf(!mac)('the quit after Update with a run that ignores the abort (
   it('a tool that ignores the abort (pr_validate on a gh that never answers): shutdown returns after the limit, naming the run and its tool', async () => {
     const hang = () => new Promise<never>(() => {});
     const p = new Waiting([use('pr_validate', { pr: 3, verdict: 'ok', sha: 'a'.repeat(40), reason: 'read it' })]);
-    const l = await launch({ dispatch: false, env: {}, provider: p, stopLimitMs: 200, prs: { read: hang, intervalMs: false, validate: { gh: hang } }, projects: { clone: async (_r, dir) => void mkdirSync(dir, { recursive: true }) } });
+    const l = await launch({ env: {}, provider: p, stopLimitMs: 200, prs: { read: hang, intervalMs: false, validate: { gh: hang } }, projects: { clone: fakeClone } });
     const e = l.engine;
-    for (const id of ['zurich', 'munih']) if (!e.agents.list().some((a) => a.id === id)) e.agents.create({ id, modelId: e.agents.get('atlas').modelId });
-    e.projects.create({ name: 'Datinel', repo: 'datinel/datinel', lead: 'munih', members: ['zurich'] });
-    await eventually(() => e.projects.get('datinel').members.every((m) => m.cloneState === 'ready'), { what: 'Datinel workspaces ready' });
-    const c = e.kanban.create({ title: 'x', status: 'running', assignee: 'munih', projectId: 'datinel' }, 'user');
-    e.kanban.requestReview(c.id, ['https://github.com/datinel/datinel/pull/3'], 'munih', 'built');
-    e.db.prepare('UPDATE cards SET reviewer = ? WHERE id = ?').run('zurich', c.id);
-    e.runner.wake(c.id, { agentId: 'zurich', kind: 'work', kick: 'review it' });
+    // A review chat (#549) of a chat that linked PR 3, as the Review step makes it.
+    const url = 'https://github.com/datinel/datinel/pull/3';
+    e.projects.create({ name: 'Datinel', repo: 'datinel/datinel' });
+    const builder = await testChat(e, { project: 'datinel', title: 'x' });
+    e.kanban.linkChatPrs(builder.id, [url], 'built');
+    const c = e.kanban.insertChildChat('datinel', 'sonnet', 'workflow:test');
+    e.db.prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace_state, review_pr, created_at) VALUES (?, ?, 1, 'ready', ?, ?)").run(c.id, builder.id, url, new Date().toISOString());
+    e.kanban.appendMessage(c.id, 'user', 'user', [{ type: 'text', text: 'review it' }]);
+    e.runner.wake(c.id);
     await eventually(() => e.db.prepare("SELECT 1 FROM tool_calls WHERE name = 'pr_validate' AND status = 'running'").get(), { what: 'pr_validate to be running' });
     const t0 = Date.now();
     const stuck = await e.runner.shutdown(200);
     expect(Date.now() - t0).toBeLessThan(2000);
-    expect(stuck).toEqual([{ runId: expect.stringMatching(/^r_/), card: e.kanban.ref(c.id), agentId: 'zurich', kind: 'work', tools: ['pr_validate'] }]);
+    expect(stuck).toEqual([{ runId: expect.stringMatching(/^r_/), card: e.kanban.ref(c.id), tools: ['pr_validate'] }]);
     // Its lease is expired: the next start (or this engine's next recover) takes it over at once.
     const lease = e.db.prepare("SELECT lease_until FROM runs WHERE id = ? AND status = 'running'").get(stuck[0]!.runId) as { lease_until: string };
     expect(Date.parse(lease.lease_until)).toBeLessThanOrEqual(Date.now());
