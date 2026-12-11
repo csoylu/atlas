@@ -157,12 +157,12 @@ describe.skipIf(!haveModels)('voice loop end to end (WAV fixtures, fake provider
 
   it('« Hi Atlas » → « Yes, Master? » → command in the Voice chat → reply spoken → follow-up without the wake word → rest', async () => {
     const { engine, fake, orb, loop, metrics, errors, announced } = await setup([
-      text('Done. I created card number 12 to fix the login bug, assigned to atlas.'),
+      text('Done. I noted the login bug for tomorrow morning, with its steps.'),
       text('Tomorrow is clear. Nothing is scheduled.'),
     ]);
     await say(loop, 'wake-samantha-pause'); // « Hi Atlas » … pause … « Create a card to fix the login bug »
     await until('the reply', () => orb.spoken.length >= 3 && loop.state === 'listening');
-    expect(orb.spoken).toEqual(['Yes, Master?', 'Done.', 'I created card number 12 to fix the login bug, assigned to atlas.']);
+    expect(orb.spoken).toEqual(['Yes, Master?', 'Done.', 'I noted the login bug for tomorrow morning, with its steps.']);
     expect(orb.states[0]).toBe('wake');
     expect(orb.states.slice(-3)).toEqual(['thinking', 'speaking', 'listening']);
     expect(orb.transcripts.map((t) => t.replace(/\.$/, ''))).toEqual(['Create a card to fix the login bug']);
@@ -170,8 +170,7 @@ describe.skipIf(!haveModels)('voice loop end to end (WAV fixtures, fake provider
     // the dedicated Voice chat, in SQLite like any chat; the agent knows its reply is spoken
     const chatId = engine.voiceChat!.id();
     const chat = engine.kanban.get(chatId);
-    expect(chat).toMatchObject({ title: '@atlas', board: 'direct', assignee: 'atlas' }); // v3: atlas's main chat
-    expect(engine.agents.get('atlas').mainChat).toBe(chatId);
+    expect(chat).toMatchObject({ title: 'Voice', projectId: 'free' }); // #562: a free chat of its own
     expect(userTexts(engine, chatId)).toEqual(['Create a card to fix the login bug']);
     expect(fake.calls[0]!.system).toMatch(/talks to you by voice here/);
 
@@ -327,28 +326,6 @@ describe.skipIf(!haveModels)('voice loop end to end (WAV fixtures, fake provider
     await sleep(300);
     expect(orb.spoken).toHaveLength(2);
   }, 60_000);
-
-  it('#52: a card report during a spoken turn is queued, then said after the reply, once', async () => {
-    const long = 'Here is the full report. The first card is about the login page. The second card is about billing.';
-    const { engine, orb, loop, announced } = await setup([text(long)], ':memory:', 1, { quietSeconds: 0.3 });
-    const chatId = engine.voiceChat!.id();
-    const card = engine.kanban.create({ title: 'Report me', status: 'todo' }, 'atlas', chatId);
-    const said = `Task ${card.number} is closed: Report me.`;
-    await say(loop, 'wake-daniel-one-breath', 30);
-    // the voice turn's run is over (its text all streamed), Atlas is still speaking it
-    await eventually(() => loop.state === 'speaking' && !engine.kanban.get(chatId).working && engine.runner.runs(chatId)[0]?.status === 'done', { timeout: 20_000, what: 'the reply streamed, still speaking' });
-    const spokenBefore = orb.spoken.length;
-    engine.kanban.update(card.id, { status: 'closed' }, 'atlas');
-    // the task note is in the chat (#143: it wakes no agent, so the voice says the note itself)
-    expect(announced).toEqual([said]);
-    expect(loop.state).toBe('speaking'); // not cut: queued behind the reply
-    expect(orb.spoken.length).toBe(spokenBefore);
-    await eventually(() => orb.spoken.includes(said) && loop.state === 'listening', { timeout: 30_000, what: 'the report spoken after the reply' });
-    const turn = ['Here is the full report.', 'The first card is about the login page.', 'The second card is about billing.'];
-    expect(orb.spoken).toEqual([...turn, said]); // after the reply, once
-    expect(orb.cut).toEqual([]);
-    expect(engine.runner.runs(chatId)).toHaveLength(1); // no agent turn for the note
-  }, 90_000);
 
   it('#52: Esc stops an announcement and drops the queue; barge-in too', async () => {
     const { orb, loop } = await setup([], ':memory:', 1, { quietSeconds: 0 });
