@@ -57,60 +57,30 @@ describe('loop guard rules (#239)', () => {
 describe('loop guard in runs (#239)', () => {
   it('300 distinct progressing turns are not paused', async () => {
     const script = Array.from({ length: 300 }, (_, i) => use('todo_write', { todos: [{ content: `step ${i}`, status: 'in_progress' }] }));
-    const t = await launch({ script: [...script, use('task_complete', { summary: 'all 300 steps' })] });
-    const card = t.engine.kanban.create({ title: 'Big build', status: 'ready', assignee: 'atlas' }, 'user');
-    await eventually(() => expect(t.engine.kanban.get(card.id).status).toBe('done'), { timeout: 60_000, what: 'the task done' });
+    const t = await launch({ script: [...script, text('all 300 steps done')] });
+    const chat = await t.chat();
+    await t.say(chat.id, 'build it');
+    await t.idle(chat.id, 60_000);
     expect(t.fake.calls).toHaveLength(301);
-    expect(t.engine.kanban.messages(card.id).some((m) => m.author === 'system' && m.role === 'assistant')).toBe(false);
+    expect(t.engine.kanban.messages(chat.id).some((m) => m.author === 'system' && m.role === 'assistant')).toBe(false);
   }, 90_000);
 
-  it("a repeated failing call stops the lead's own task at the limit and the block reaches Master with the reason", async () => {
+  it("a repeated failing call stops the chat's run at the limit, with the reason in the chat", async () => {
     const t = await launch({ script: Array.from({ length: REPEAT_LIMIT }, missing) });
-    const card = t.engine.kanban.create({ title: 'Loop', status: 'ready', assignee: 'atlas' }, 'user');
-    expect(t.engine.kanban.leadOf(card.projectId)).toBe('atlas');
-    await eventually(() => expect(t.engine.kanban.get(card.id).status).toBe('blocked'), { what: 'blocked for Master' });
+    const chat = await t.chat();
+    await t.say(chat.id, 'read it');
+    await t.idle(chat.id);
     const reason = '`read_file {"path":"nowhere/missing.txt"}` failed the same way 5 times in a row';
-    expect(t.engine.kanban.get(card.id).block).toMatchObject({ kind: 'needs_input' });
-    expect(t.engine.kanban.get(card.id).block!.reason).toContain(reason);
-    expect(t.engine.runner.runs(card.id)[0]).toMatchObject({ status: 'done', error: null });
-    expect(t.engine.runner.runs(card.id)[0]!.limit).toContain(reason);
-    expect(t.engine.kanban.messages(card.id).at(-1)).toMatchObject({ role: 'assistant', author: 'system' });
+    expect(t.engine.runner.runs(chat.id)[0]).toMatchObject({ status: 'done', error: null });
+    expect(t.engine.runner.runs(chat.id)[0]!.limit).toContain(reason);
+    const last = t.engine.kanban.messages(chat.id).at(-1)!;
+    expect(last).toMatchObject({ role: 'assistant', author: 'system' });
+    expect(JSON.stringify(last.content)).toContain('failed the same way 5 times in a row');
     expect(t.fake.calls).toHaveLength(REPEAT_LIMIT);
+    expect(t.engine.runner.owesReply(chat.id)).toBe(false);
   });
 
-  it("another agent's stop wakes the lead in the thread; the lead continues and the assignee goes on", async () => {
-    const t = await launch({
-      script: [
-        ...Array.from({ length: REPEAT_LIMIT }, missing), // munih loops
-        text('@munih: the file is not there, create it first.'), // atlas, the lead
-        use('task_complete', { summary: 'created it' }), // munih again
-      ],
-    });
-    t.engine.agents.create({ id: 'munih', modelId: t.engine.agents.get('atlas').modelId });
-    const card = t.engine.kanban.create({ title: 'Loop', status: 'ready', assignee: 'munih' }, 'user');
-    await eventually(() => expect(t.engine.kanban.get(card.id).status).toBe('done'), { what: 'the task done after the lead answered' });
-    const runs = t.engine.runner.runs(card.id).reverse();
-    expect(runs.map((r) => r.agentId)).toEqual(['munih', 'atlas', 'munih']);
-    expect(runs[0]!.limit).toMatch(/failed the same way 5 times/);
-    // The lead got the stop with its own job; the assignee got the lead's answer.
-    const leadCall = t.fake.calls[REPEAT_LIMIT]!;
-    expect(leadCall.system).toContain("@munih's run on the task below was stopped by the loop guard");
-    expect(JSON.stringify(leadCall.messages.at(-1))).toContain('You are the project lead');
-    expect(JSON.stringify(t.fake.calls[REPEAT_LIMIT + 1]!.messages.at(-1))).toContain('@atlas (project lead) answered above');
-    expect(t.engine.kanban.eventCount(card.id, 'run_limited')).toBe(1);
-  });
-
-  it('the lead can block it for Master', async () => {
-    const t = await launch({
-      script: [...Array.from({ length: REPEAT_LIMIT }, missing), use('task_block', { kind: 'needs_input', question: 'Is this file supposed to exist?' })],
-    });
-    t.engine.agents.create({ id: 'munih', modelId: t.engine.agents.get('atlas').modelId });
-    const card = t.engine.kanban.create({ title: 'Loop', status: 'ready', assignee: 'munih' }, 'user');
-    await eventually(() => expect(t.engine.kanban.get(card.id).status).toBe('blocked'), { what: 'blocked by the lead' });
-    expect(t.engine.kanban.get(card.id).block).toMatchObject({ kind: 'needs_input', reason: 'Is this file supposed to exist?' });
-  });
-
-  it('the safety ceiling stops a direct chat with a message in the chat', async () => {
+  it('the safety ceiling stops a chat with a message in the chat', async () => {
     const t = await launch({ script: [use('todo_write', { todos: [{ content: 'a', status: 'in_progress' }] }), use('todo_write', { todos: [{ content: 'b', status: 'in_progress' }] })], maxTurns: 2 });
     const chat = await t.chat();
     await t.say(chat.id, 'go');
@@ -134,7 +104,8 @@ describe('loop guard in runs (#239)', () => {
       },
     } as Provider;
     const a = await launch({ provider: hanging, dbFile, dataDir, leaseMs: 300 });
-    const card = a.engine.kanban.create({ title: 'Loop', status: 'ready', assignee: 'atlas' }, 'user');
+    const chat = await a.chat();
+    await a.say(chat.id, 'read it');
     await eventually(() => expect(hung).toBe(true), { what: 'the 4th model call' });
     expect(a.engine.db.prepare("SELECT turns, repeat_streak FROM runs WHERE status = 'running'").get()).toEqual({ turns: 3, repeat_streak: 3 });
     // A hard kill: the database as it is now, run still 'running' with a lease that will expire.
@@ -142,29 +113,32 @@ describe('loop guard in runs (#239)', () => {
     await a.engine.stop();
 
     const b = await launch({ script: Array.from({ length: 2 }, missing), dbFile: copy, dataDir, leaseMs: 300 });
-    await eventually(() => expect(b.engine.kanban.get(card.id).status).toBe('blocked'), { what: 'stopped after the restart' });
+    await eventually(() => expect(b.engine.runner.runs(chat.id).some((r) => r.limit)).toBe(true), { what: 'stopped after the restart' });
+    await b.idle(chat.id);
     expect(b.fake.calls).toHaveLength(2); // 3 before the kill + 2 after = 5
-    const runs = b.engine.runner.runs(card.id);
+    const runs = b.engine.runner.runs(chat.id);
     expect(runs.map((r) => r.status).sort()).toEqual(['done', 'interrupted']);
-    expect(runs[0]!.limit).toMatch(/5 times in a row/);
-    expect(b.engine.db.prepare('SELECT turns FROM runs WHERE id = ?').get(runs[0]!.id)).toEqual({ turns: 5 });
+    const limited = runs.find((r) => r.limit)!;
+    expect(limited.limit).toMatch(/5 times in a row/);
+    expect(b.engine.db.prepare('SELECT turns FROM runs WHERE id = ?').get(limited.id)).toEqual({ turns: 5 });
   }, 30_000);
 
-  it('a run killed right after its stop is not resumed nor stopped twice: the stop is routed after the restart', async () => {
+  it('a run killed right after its stop is not resumed nor stopped twice', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-guard-'));
     const dbFile = join(dataDir, 'a.db');
-    const a = await launch({ dbFile, dataDir, dispatch: false });
-    const card = a.engine.kanban.create({ title: 'Loop', status: 'running', assignee: 'atlas' }, 'user');
-    a.engine.kanban.appendMessage(card.id, 'assistant', 'system', text(stopNote('x repeated')));
+    const a = await launch({ dbFile, dataDir });
+    const chat = await a.chat();
+    a.engine.kanban.appendMessage(chat.id, 'user', 'user', text('go'));
+    a.engine.kanban.appendMessage(chat.id, 'assistant', 'system', text(stopNote('x repeated')));
     a.engine.db
-      .prepare("INSERT INTO runs (id, card_id, agent_id, kind, status, started_at, lease_until, limit_reason) VALUES ('r_dead', ?, 'atlas', 'work', 'running', ?, ?, 'x repeated')")
-      .run(card.id, new Date().toISOString(), new Date(Date.now() - 1000).toISOString());
+      .prepare("INSERT INTO runs (id, card_id, agent_id, kind, status, started_at, lease_until, limit_reason) VALUES ('r_dead', ?, 'chat', 'chat', 'running', ?, ?, 'x repeated')")
+      .run(chat.id, new Date().toISOString(), new Date(Date.now() - 1000).toISOString());
     await a.engine.stop();
 
     const b = await launch({ dbFile, dataDir });
-    await eventually(() => expect(b.engine.kanban.get(card.id).status).toBe('blocked'), { what: 'the stop routed to Master' });
-    expect(b.engine.runner.runs(card.id)).toEqual([expect.objectContaining({ id: 'r_dead', status: 'done', limit: 'x repeated' })]);
+    await eventually(() => expect(b.engine.runner.runs(chat.id)).toEqual([expect.objectContaining({ id: 'r_dead', status: 'done', limit: 'x repeated' })]), { what: 'the stopped run closed' });
+    await b.idle(chat.id);
     expect(b.fake.calls).toHaveLength(0);
-    expect(b.engine.kanban.messages(card.id).filter((m) => m.author === 'system')).toHaveLength(1);
+    expect(b.engine.kanban.messages(chat.id).filter((m) => m.author === 'system')).toHaveLength(1);
   });
 });

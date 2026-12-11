@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 async function setup(fake: FakeProvider, dbFile = ':memory:', dataDir = mkdtempSync(join(tmpdir(), 'atlas-'))) {
-  const engine = await startEngine({ dbFile, dataDir, port: 0, dispatch: false, providers: () => fake, env: {}, sandbox: { enabled: false } });
+  const engine = await startEngine({ dbFile, dataDir, port: 0, providers: () => fake, env: {}, sandbox: { enabled: false } });
   engines.push(engine);
   return { engine, dataDir };
 }
@@ -65,9 +65,9 @@ describe('background shell', () => {
     expect(engine.kanban.messages(card.id).at(-2)!.author).toBe('system');
     expect(engine.runner.background.get(id)).toMatchObject({ status: 'exited', exitCode: 4 });
     // Reading after the end: status + nothing new.
-    expect(engine.runner.background.read(id, 'atlas')).toMatch(/bye\n$/); // the rest since shell_output
-    expect(engine.runner.background.read(id, 'atlas')).toMatch(/exited with code 4\n\(no new output; 7 bytes in total\)/);
-    expect(engine.runner.background.read(id, 'atlas', 3)).toContain('bye');
+    expect(engine.runner.background.read(id, 'chat')).toMatch(/bye\n$/); // the rest since shell_output
+    expect(engine.runner.background.read(id, 'chat')).toMatch(/exited with code 4\n\(no new output; 7 bytes in total\)/);
+    expect(engine.runner.background.read(id, 'chat', 3)).toContain('bye');
     expect(() => engine.runner.background.read(id, 'someone-else')).toThrow(/no background process/);
   });
 
@@ -82,7 +82,7 @@ describe('background shell', () => {
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
     const [p] = engine.runner.background.running();
-    expect(engine.runner.background.kill(p!.id, 'atlas')).toMatch(/sent SIGTERM/);
+    expect(engine.runner.background.kill(p!.id, 'chat')).toMatch(/sent SIGTERM/);
     await until(() => engine.runner.background.get(p!.id)!.status !== 'running');
     expect(engine.runner.background.get(p!.id)!.status).toBe('killed');
     expect(alive(p!.pid!)).toBe(false);
@@ -95,7 +95,7 @@ describe('background shell', () => {
     const dbFile = join(dataDir, 'bg.db');
     const first = await setup(new FakeProvider([]), dbFile, dataDir);
     const card = await testChat(first.engine, { title: 'bg' });
-    const p = first.engine.runner.background.start({ command: 'sleep 30', cwd: dataDir, logDir: join(dataDir, 'outputs/atlas'), agentId: 'atlas', cardId: card.id });
+    const p = first.engine.runner.background.start({ command: 'sleep 30', cwd: dataDir, logDir: join(dataDir, 'outputs/chat'), agentId: 'chat', cardId: card.id });
     expect(alive(p.pid!)).toBe(true);
     // The first engine "dies": its lease is never renewed.
     first.engine.db.prepare("UPDATE background_processes SET lease_until = '2000-01-01T00:00:00Z'").run();
@@ -108,7 +108,7 @@ describe('background shell', () => {
     expect(lastText(fake.calls[0]!)).toContain(`Background process ${p.id} (\`sleep 30\`) lost: the engine stopped while it ran`);
 
     // Graceful shutdown kills the engine's own processes.
-    const q = second.engine.runner.background.start({ command: 'sleep 30', cwd: dataDir, logDir: join(dataDir, 'outputs/atlas'), agentId: 'atlas', cardId: card.id });
+    const q = second.engine.runner.background.start({ command: 'sleep 30', cwd: dataDir, logDir: join(dataDir, 'outputs/chat'), agentId: 'chat', cardId: card.id });
     await second.engine.runner.settled(card.id);
     await second.engine.stop();
     engines = engines.filter((e) => e !== second.engine);
@@ -138,22 +138,21 @@ describe('provider web search in the loop', () => {
 
 describe('project instructions', () => {
   it('puts AGENTS.md and CLAUDE.md from the workdir in the system prompt, labelled and capped', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'atlas-'));
-    const wd = join(dataDir, 'workspaces/atlas');
+    const fake = new FakeProvider([text('ok')]);
+    const { engine } = await setup(fake);
+    const card = await testChat(engine, { title: 'p' });
+    const wd = card.dir;
     mkdirSync(wd, { recursive: true });
     writeFileSync(join(wd, 'AGENTS.md'), 'Use pnpm here.');
     writeFileSync(join(wd, 'CLAUDE.md'), 'C'.repeat(PROJECT_FILE_CAP + 500));
-    const fake = new FakeProvider([text('ok')]);
-    const { engine } = await setup(fake, ':memory:', dataDir);
-    const card = await testChat(engine, { title: 'p' });
     engine.kanban.appendMessage(card.id, 'user', 'user', text('hi'));
     engine.runner.wake(card.id);
     await engine.runner.settled(card.id);
     const system = fake.calls[0]!.system;
     expect(system).toContain(`# Project instructions\nFrom files in your working directory; follow them for work there.\n\n## ${join(wd, 'AGENTS.md')}\nUse pnpm here.\n\n## ${join(wd, 'CLAUDE.md')}\nCCC`);
     expect(system).toContain(`C\n[… cut: the file has ${PROJECT_FILE_CAP + 500} chars; read_file CLAUDE.md for the rest]`);
-    // Before the card and the date (the per-conversation tail of the prompt).
-    expect(system.indexOf('# Project instructions')).toBeLessThan(system.indexOf('# Current task'));
+    // Before the date (the per-conversation tail of the prompt).
+    expect(system.indexOf('# Project instructions')).toBeLessThan(system.indexOf('Today is'));
     expect(projectInstructions(mkdtempSync(join(tmpdir(), 'empty-')))).toEqual([]);
   });
 });
