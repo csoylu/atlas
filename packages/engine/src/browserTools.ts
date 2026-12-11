@@ -18,8 +18,8 @@ import { headTail } from './web.ts';
  *
  * Master's Stop (#525): Master's Stop button, or Master's own input in the tab while the run is live, cancels the call
  * in progress (it returns at once, saying so) and every later browser call of the same run is refused, nothing done.
- * The run goes on; only its next run (Master writes, or the task starts again) can browse. There is no hand-over: an
- * agent that needs Master on a page (a sign-in, a captcha) asks with a normal question or task_block.
+ * The run goes on; only its next run (Master writes, or a result wakes the chat) can browse. There is no hand-over: an
+ * agent that needs Master on a page (a sign-in, a captcha) asks with a normal question or ask_user.
  *
  * Dialogs (#520): a page's alert, confirm or prompt is never drawn on an agent's tab; it waits for the agent. A
  * snapshot shows it (« Dialog (confirm): … »), `browser_act dialog` answers it, and a call waiting on the page when one
@@ -51,7 +51,7 @@ const ANSWER_IT = 'Answer it with browser_act dialog (answer: accept or dismiss;
 export const timedOut = (ms: number, waiting: string | null, dialog: BrowserDialog | null = null) =>
   `The browser did not answer within ${ms / 1000} s${waiting ? ` (waiting for ${waiting})` : ''}. ` +
   (dialog ? `A dialog is open on the page (${dialogText(dialog)}): the page takes nothing until it is answered. ${ANSWER_IT} ` : 'The page may be frozen or not drawing. ') +
-  'The action may or may not have happened. Recover first: browser_snapshot (it shows an open dialog), browser_act press Escape (a popup of the page itself), browser_act reload (a stuck page; its view is made again if it still does not answer). Ask Master (a question, or task_block in a task) only for what needs them: a sign-in, a captcha, a payment.';
+  'The action may or may not have happened. Recover first: browser_snapshot (it shows an open dialog), browser_act press Escape (a popup of the page itself), browser_act reload (a stuck page; its view is made again if it still does not answer). Ask Master (a question, or ask_user in a sub-agent chat) only for what needs them: a sign-in, a captcha, a payment.';
 
 /** A page call stopped because a dialog opened on the page (#520). */
 class DialogOpened extends Error {

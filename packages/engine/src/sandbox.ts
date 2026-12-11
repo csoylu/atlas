@@ -283,7 +283,7 @@ export function bwrapFailure(stderr: string, procSys: string): string {
  * credential helper answers x-access-token / $GH_TOKEN for github.com, and without GH_TOKEN it stops git with what to do.
  */
 export function gitEnv(projectName: string, identity: { name?: string; email?: string }): Record<string, string> {
-  const missing = `GH_TOKEN is not granted to you in project ${projectName}: ask Master for it with task_block(kind: "capability", secret: "GH_TOKEN")`;
+  const missing = `GH_TOKEN is not granted to project ${projectName}: ask Master to set it on the project's page (Secrets)`;
   // git runs it with sh as `<helper> get`, the request on stdin; it is set for https://github.com only (the token never
   // goes to another host). Without GH_TOKEN it says what to do and answers nothing: GIT_TERMINAL_PROMPT=0 makes git stop.
   const helper =

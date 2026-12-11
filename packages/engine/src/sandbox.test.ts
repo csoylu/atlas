@@ -160,7 +160,6 @@ describe('sandbox (#298 S1, S2)', () => {
     const db = openDb(':memory:');
     db.pragma('foreign_keys = OFF');
     db.prepare("INSERT INTO projects (id, name, colour, created_at) VALUES ('p', 'P', 212, 'now')").run();
-    db.prepare("INSERT INTO project_members (project_id, agent_id, joined_at) VALUES ('p', 'a', 'now')").run();
     const network = new Network(db, { unixSocket: true });
     await network.start();
     onTestFinished(() => network.stop());
@@ -189,7 +188,7 @@ describe('sandbox (#298 S1, S2)', () => {
     await noSocat.probe();
     expect(() => noSocat.wrap(scope(noSocat), 'x', env, ws)).toThrow(/needs socat/);
 
-    db.prepare("UPDATE project_members SET network = 'on'").run();
+    db.prepare("UPDATE projects SET network = 'on'").run();
     expect(() => linux.wrap(scope(linux), 'true', env, ws)).toThrow(/start Atlas with ATLAS_PASSWORD/);
     login = true;
     expect(linux.wrap(scope(linux), 'true', env, ws).args).not.toContain('--unshare-net');
@@ -211,7 +210,7 @@ describe('sandbox (#298 S1, S2)', () => {
     expect(withToken.out).toContain('password=ghp_test_token_123');
     const without = fill('github.com');
     expect(without.out).not.toContain('password=');
-    expect(without.err).toContain('GH_TOKEN is not granted to you in project Atlas: ask Master for it with task_block(kind: "capability", secret: "GH_TOKEN")');
+    expect(without.err).toContain("GH_TOKEN is not granted to project Atlas: ask Master to set it on the project's page (Secrets)");
     expect(without.err).toContain('terminal prompts disabled');
     // Another host never gets the token.
     expect(fill('example.com', { GH_TOKEN: 'ghp_test_token_123' }).out).not.toContain('ghp_test_token_123');
@@ -225,7 +224,7 @@ describe('sandbox (#298 S1, S2)', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-sbx-on-'));
     mkdirSync(join(dataDir, 'workspaces', 'atlas'), { recursive: true });
     const { startEngine } = await import('./index.ts');
-    const engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, dispatch: false, manageLocal: false, memoryReview: false, env: { ATLAS_SANDBOX: '0' }, sandbox: { platform: 'darwin', sandboxExec: fake.bin } });
+    const engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, manageLocal: false, memoryReview: false, env: { ATLAS_SANDBOX: '0' }, sandbox: { platform: 'darwin', sandboxExec: fake.bin } });
     onTestFinished(() => engine.stop());
     expect(engine.sandbox.status()).toMatchObject({ enabled: true, kind: 'seatbelt', ok: true });
     // The engine's real entry points (server, desktop) pass no sandbox option: nothing can turn it off.
@@ -239,9 +238,9 @@ describe('sandbox (#298 S1, S2)', () => {
   });
 
   it('off (test harnesses only): GET /api/sandbox says so and commands run on the host', async () => {
-    const l = await launch({ dispatch: false, env: {}, script: [tool('u1', 'shell', { command: 'echo "home=$HOME"' }), text('done')] });
+    const l = await launch({ env: {}, script: [tool('u1', 'shell', { command: 'echo "home=$HOME"' }), text('done')] });
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toMatchObject({ enabled: false, ok: false });
-    const card = await testChat(l.engine, { title: 'off' });
+    const card = await testChat(l.engine, { project: 'home', title: 'off' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
@@ -254,11 +253,11 @@ describe('sandbox (#298 S1, S2)', () => {
       ['shell', { command: 'echo hi > ran.txt', background: true }],
       ['secret_set', { name: 'X_TOKEN', command: 'echo hi > ran.txt; echo value-1234567890' }],
     ] as const) {
-      const l = await launch({ dispatch: false, env: {}, sandbox: { enabled: true, platform: 'darwin', sandboxExec: '/nonexistent/sandbox-exec' }, script: [tool('u1', name, input), text('should not get here')] });
+      const l = await launch({ env: {}, sandbox: { enabled: true, platform: 'darwin', sandboxExec: '/nonexistent/sandbox-exec' }, script: [tool('u1', name, input), text('should not get here')] });
       const st = (await l.call<SandboxStatus>('GET', '/sandbox')).body;
       expect(st).toMatchObject({ enabled: true, kind: 'seatbelt', ok: false });
       expect(st.reason).toContain('/nonexistent/sandbox-exec');
-      const card = await testChat(l.engine, { title: 'probe' });
+      const card = await testChat(l.engine, { project: 'home', title: 'probe' });
       l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
       l.engine.runner.wake(card.id);
       await l.engine.runner.settled(card.id);
@@ -277,19 +276,19 @@ describe('sandbox (#298 S1, S2)', () => {
     vi.stubEnv('GIT_ASKPASS', '/bin/echo');
     onTestFinished(() => void vi.unstubAllEnvs());
     const l = await launch({
-      dispatch: false,
+
       env: {},
       shellPath: 'engine',
       sandbox: { enabled: true, platform: 'darwin', sandboxExec: fake.bin },
       script: [tool('u1', 'shell', { command: 'echo "home=$HOME tmp=$TMPDIR ssh=${SSH_AUTH_SOCK:-none} askpass=${GIT_ASKPASS:-none} git=$GIT_CONFIG_COUNT prompt=$GIT_TERMINAL_PROMPT shell=$BASH_VERSION nohup=$(command -v nohup)"' }), text('done')],
     });
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toEqual({ enabled: true, kind: 'seatbelt', ok: true, reason: null });
-    const card = await testChat(l.engine, { title: 'on' });
+    const card = await testChat(l.engine, { project: 'home', title: 'on' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
     const out = results(l.fake.calls[1]!)[0]!;
-    const priv = join(l.dataDir, 'sandbox', l.engine.projects.list()[0]!.id, 'atlas');
+    const priv = join(l.dataDir, 'sandbox', 'home', 'chat');
     expect(out).toContain(`home=${l.workdir} tmp=${join(priv, 'tmp')}/ ssh=none askpass=none git=`);
     expect(out).toContain('prompt=0');
     expect(out).toMatch(/shell=\d/); // bash
@@ -371,7 +370,7 @@ describe('sandbox (#298 S1, S2)', () => {
   it('Linux on: the command goes through bwrap with the §1.4 arguments, HOME = workspace, a private TMPDIR, the git env', async () => {
     const fake = fakeBwrap();
     const l = await launch({
-      dispatch: false,
+
       env: {},
       shellPath: 'engine',
       sandbox: { enabled: true, platform: 'linux', bwrap: fake.bin },
@@ -379,12 +378,12 @@ describe('sandbox (#298 S1, S2)', () => {
       script: [tool('u1', 'shell', { command: 'echo "home=$HOME tmp=$TMPDIR prompt=$GIT_TERMINAL_PROMPT shell=$BASH_VERSION"' }), text('done')],
     });
     expect((await l.call<SandboxStatus>('GET', '/sandbox')).body).toEqual({ enabled: true, kind: 'bwrap', ok: true, reason: null });
-    const card = await testChat(l.engine, { title: 'on' });
+    const card = await testChat(l.engine, { project: 'home', title: 'on' });
     l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
     l.engine.runner.wake(card.id);
     await l.engine.runner.settled(card.id);
     const out = results(l.fake.calls[1]!)[0]!;
-    const priv = join(l.dataDir, 'sandbox', l.engine.projects.list()[0]!.id, 'atlas');
+    const priv = join(l.dataDir, 'sandbox', 'home', 'chat');
     expect(out).toContain(`home=${l.workdir} tmp=${join(priv, 'tmp')}/ prompt=0 shell=`);
     const args = readFileSync(fake.args, 'utf8').split('\n');
     expect(args.slice(0, 4)).toEqual(['--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session']);

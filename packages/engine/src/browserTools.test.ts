@@ -311,12 +311,12 @@ describe('browser tools (#298 S7)', () => {
     await l.tool('browser_act', { action: 'select', ref: 9, text: 'Large' });
     await l.tool('browser_act', { action: 'scroll', text: 'down' });
     expect(l.host.signals).toEqual([
-      { caption: 'atlas opened localhost:5173/tenders', point: null },
-      { caption: 'atlas clicked « Click me »', point: { x: 60, y: 40 } },
-      { caption: 'atlas typed in « Name »', point: { x: 60, y: 40 } },
-      { caption: 'atlas pressed « Enter »', point: null },
-      { caption: 'atlas selected « Size »', point: { x: 60, y: 40 } },
-      { caption: 'atlas scrolled « down »', point: null },
+      { caption: 'Atlas opened localhost:5173/tenders', point: null },
+      { caption: 'Atlas clicked « Click me »', point: { x: 60, y: 40 } },
+      { caption: 'Atlas typed in « Name »', point: { x: 60, y: 40 } },
+      { caption: 'Atlas pressed « Enter »', point: null },
+      { caption: 'Atlas selected « Size »', point: { x: 60, y: 40 } },
+      { caption: 'Atlas scrolled « down »', point: null },
     ]);
     expect(JSON.stringify(l.host.signals)).not.toContain('hunter2');
     expect(JSON.stringify(l.engine.browser.get(l.chat.id))).not.toContain('hunter2');
@@ -441,7 +441,7 @@ describe('upload a workspace file to a file input (#511)', () => {
     expect(r.output.startsWith('Attached media/clip.mp4 (16 bytes) to the file input.')).toBe(true);
     expect(r.output).toContain('URL: http://localhost:3000/compose');
     expect(l.host.files).toEqual([{ files: [realpathSync(join(l.workdir, 'media', 'clip.mp4'))], objectId: 'file-input' }]);
-    expect(l.host.signals).toEqual([{ caption: 'atlas attached « clip.mp4 »', point: { x: 60, y: 40 } }]);
+    expect(l.host.signals).toEqual([{ caption: 'Atlas attached « clip.mp4 »', point: { x: 60, y: 40 } }]);
     // An absolute path inside the workspace is fine too.
     expect((await l.tool('browser_act', { action: 'upload', ref: 11, path: join(l.workdir, 'media', 'clip.mp4') })).isError).toBe(false);
   });
@@ -615,7 +615,7 @@ describe('dialogs, beforeunload and stuck pages (#520)', () => {
     expect(msg).toContain('within 60 s (waiting for Page.captureScreenshot)');
     expect(msg).toContain('A dialog is open on the page (confirm: « Delete this post? »)');
     expect(msg).toContain('browser_act dialog');
-    expect(timedOut(1_000, null)).toMatch(/browser_act press Escape .*browser_act reload .*Ask Master \(a question, or task_block in a task\) only for what needs them: a sign-in, a captcha, a payment/);
+    expect(timedOut(1_000, null)).toMatch(/browser_act press Escape .*browser_act reload .*Ask Master \(a question, or ask_user in a sub-agent chat\) only for what needs them: a sign-in, a captcha, a payment/);
     expect(timedOut(1_000, null)).not.toContain('browser_ask');
     // In a call: a dialog the host reported while no page call was waiting (the race the abort cannot see).
     const l = await setup();
