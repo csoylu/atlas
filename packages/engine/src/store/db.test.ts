@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { migrate, openDb } from './db.ts';
 
+/** The old migrations are tested on the schema they ran on: before the Atlas v2 cut (#562) dropped tasks and agents. */
+const PRE_CUT = { before: '0088_v2_cut.sql' };
+
 describe('store', () => {
   it('applies migrations once and survives reopening', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'atlas-')), 'h.db');
@@ -32,7 +35,7 @@ describe('store', () => {
     db.prepare("INSERT INTO claude_account (id, client_id, email, expires_at, signed_in_at, welcomed) VALUES (1, 'cid', 'user@example.com', '2026-11-11T23:50:04Z', '2026-11-11T10:00:00Z', 1)").run();
     db.prepare("INSERT INTO chatgpt_account (id, host_id, client_id, subject, email, scopes, welcomed) VALUES (1, 'urn:uuid:h', 'oaiapp_1', 'sub1', 'can@example.com', 'chatgpt.tokens.use.direct', 1)").run();
     db.prepare("INSERT INTO model_usage (at, model_id, provider, kind) VALUES ('2026-11-11', 'opus', 'claude_plan', 'turn')").run();
-    expect(migrate(db)).toContain('0020_plan_accounts.sql');
+    expect(migrate(db, PRE_CUT)).toContain('0020_plan_accounts.sql');
     expect(db.prepare('SELECT id, provider, label, position, secret, client_id, email, subject FROM plan_accounts ORDER BY provider').all()).toEqual([
       { id: 'pa_chatgpt1', provider: 'chatgpt', label: 'Main', position: 0, secret: 'CHATGPT_TOKENS', client_id: 'oaiapp_1', email: 'can@example.com', subject: 'sub1' },
       { id: 'pa_claude1', provider: 'claude_plan', label: 'Main', position: 0, secret: 'CLAUDE_TOKENS', client_id: 'cid', email: 'user@example.com', subject: null },
@@ -59,7 +62,7 @@ describe('store', () => {
     db.prepare("INSERT INTO cards (id, title, status, conversation_id, created_by, created_at, updated_at) VALUES ('c', 't', 'triage', 'k', 'can', 'x', 'x')").run();
     db.prepare("INSERT INTO messages (id, conversation_id, seq, role, author, content, at) VALUES ('m1', 'k', 1, 'user', 'can', '[]', 'x'), ('m2', 'k', 2, 'assistant', 'atlas', '[]', 'x')").run();
     db.prepare(`INSERT INTO card_events (card_id, at, kind, payload) VALUES ('c', 'x', 'created', '{"by":"can"}')`).run();
-    expect(migrate(db)[0]).toBe('0021_user.sql');
+    expect(migrate(db, PRE_CUT)[0]).toBe('0021_user.sql');
     expect(db.prepare('SELECT author FROM messages ORDER BY seq').all()).toEqual([{ author: 'user' }, { author: 'atlas' }]);
     expect(db.prepare('SELECT created_by FROM cards').get()).toEqual({ created_by: 'user' });
     expect(db.prepare('SELECT payload FROM card_events').get()).toEqual({ payload: '{"by":"user"}' });
@@ -89,7 +92,7 @@ describe('store', () => {
       add.run('conv_' + id);
       card.run(id, board, id, status, 'conv_' + id, 'user', at, at);
     }
-    expect(migrate(db)[0]).toBe('0025_card_numbers.sql');
+    expect(migrate(db, PRE_CUT)[0]).toBe('0025_card_numbers.sql');
     expect(db.prepare('SELECT id, number FROM cards ORDER BY id').all()).toEqual([
       { id: 'c_chat', number: null },
       { id: 'c_first', number: 1 },
@@ -157,7 +160,7 @@ describe('store', () => {
       db.prepare("INSERT INTO panel_tabs VALUES ('c_1', ?, 'atlas', 'x', 'x', NULL, 1)").run(id);
     }
     db.pragma('foreign_keys = ON');
-    expect(migrate(db)).toContain('0041_artifacts.sql');
+    expect(migrate(db, PRE_CUT)).toContain('0041_artifacts.sql');
     expect(db.prepare('SELECT id, kind, pinned_at, folder_id FROM documents').all()).toEqual([{ id: 'doc_f', kind: 'markdown', pinned_at: 'p', folder_id: null }]);
     expect(db.prepare('SELECT doc_id FROM document_versions').all()).toEqual([{ doc_id: 'doc_f' }]);
     expect(db.prepare('SELECT doc_id FROM panel_tabs').all()).toEqual([{ doc_id: 'doc_f' }]);
@@ -188,7 +191,7 @@ describe('store', () => {
     db.prepare("INSERT INTO cards (id, title, status, conversation_id, created_by, created_at, updated_at) VALUES ('c_1', 't', 'ready', 'k', 'user', 'x', 'x')").run();
     db.prepare("INSERT INTO folders (id, name, created_at) VALUES ('fld_1', 'Feeds', 'x')").run();
     db.prepare("UPDATE agents SET main_chat = 'c_1' WHERE id = 'munih'").run();
-    expect(migrate(db)).toEqual(expect.arrayContaining(['0048_projects.sql', '0051_project_workspaces.sql'])); // and every later one
+    expect(migrate(db, PRE_CUT)).toEqual(expect.arrayContaining(['0048_projects.sql', '0051_project_workspaces.sql'])); // and every later one
     expect(db.prepare("SELECT id, name, repo, lead, status FROM projects WHERE id != 'free'").all()).toEqual([{ id: 'atlas', name: 'Atlas', repo: 'csoylu/atlas', lead: 'munih', status: 'active' }]);
     expect(db.prepare('SELECT agent_id, workspace, clone_state FROM project_members ORDER BY agent_id').all()).toEqual([
       { agent_id: 'atlas', workspace: null, clone_state: 'ready' },
@@ -219,7 +222,7 @@ describe('store', () => {
     }
     db.pragma('foreign_keys = ON');
     db.prepare("INSERT INTO projects (id, name, repo, colour, created_at) VALUES ('datinel', 'Datinel', 'datinel/datinel', 200, 'x')").run();
-    migrate(db);
+    migrate(db, PRE_CUT);
     expect(db.prepare("SELECT id, ci_job FROM projects WHERE id != 'free' ORDER BY id").all()).toEqual([
       { id: 'atlas', ci_job: 'test' },
       { id: 'datinel', ci_job: null },
@@ -244,7 +247,7 @@ describe('store', () => {
     const shared = Number(add.run('rule', 'shared', 'Master wants short answers').lastInsertRowid);
     const own = Number(add.run('fact', 'agent:atlas', 'Clone lives in publish-atlas').lastInsertRowid);
     db.prepare("INSERT INTO memory_changes (memory_id, at, by, action, before_text, before_kind, before_scope, before_status, before_pinned) VALUES (?, 'x', 'user', 'update', 'old', 'rule', 'shared', 'active', 0)").run(shared);
-    expect(migrate(db)[0]).toBe('0052_project_memory.sql');
+    expect(migrate(db, PRE_CUT)[0]).toBe('0052_project_memory.sql');
     expect(db.prepare('SELECT id, scope, project_id FROM memories ORDER BY id').all()).toEqual([
       { id: shared, scope: 'shared', project_id: 'atlas' },
       { id: own, scope: 'agent:atlas', project_id: 'atlas' },
@@ -282,7 +285,7 @@ describe('store', () => {
     const row = (t: string) => db.prepare(`SELECT * FROM ${t}`).get() as Record<string, unknown>;
     const keep = (r: Record<string, unknown>) => Object.fromEntries(Object.entries(r).filter(([k]) => !gone.includes(k)));
     const rows = { cards: keep(row('cards')), card_prs: keep(row('card_prs')) };
-    expect(migrate(db)).toContain('0057_drop_merge_queue.sql');
+    expect(migrate(db, PRE_CUT)).toContain('0057_drop_merge_queue.sql');
     // Later migrations may add columns (0072: cards.files): only the columns there before 0057 are compared.
     const old = (t: 'cards' | 'card_prs', names: string[]) => names.filter((c) => before[t].includes(c));
     const oldRow = (t: 'cards' | 'card_prs') => Object.fromEntries(Object.entries(row(t)).filter(([k]) => before[t].includes(k)));
@@ -314,7 +317,7 @@ describe('store', () => {
     ev.run('c_1', '2026-11-18T12:00:00Z', 'status', JSON.stringify({ from: 'running', to: 'review' }));
     ev.run('c_2', '2026-11-18T13:00:00Z', 'blocked', JSON.stringify({ from: 'running', kind: 'needs_input' }));
     db.pragma('foreign_keys = ON');
-    expect(migrate(db)).toContain('0056_stalls.sql');
+    expect(migrate(db, PRE_CUT)).toContain('0056_stalls.sql');
     const since = () => db.prepare('SELECT id, status_since FROM cards ORDER BY id').all();
     expect(since()).toEqual([
       { id: 'c_1', status_since: '2026-11-18T12:00:00Z' },
@@ -350,18 +353,18 @@ describe('store', () => {
     ran
       .prepare("INSERT INTO documents (id, agent_id, path, kind, title, version, updated_by, updated_at, from_canvas, project_id) VALUES ('doc_1', 'paris', 'pages/canvases/kept.html', 'html', 'Kept', 1, 'paris', 'x', 'cv_kept', 'atlas')")
       .run();
-    expect(migrate(ran)).toContain('0058_canvas_converted.sql');
+    expect(migrate(ran, PRE_CUT)).toContain('0058_canvas_converted.sql');
     expect(marked(ran)).toEqual([{ id: 'cv_deleted' }, { id: 'cv_kept' }]);
     ran.close();
     // Every converted page deleted, the « Canvases » folder left: the conversion ran too.
     const folderOnly = upTo0058();
     folderOnly.prepare("INSERT INTO folders (id, name, created_at, project_id) VALUES ('fld_1', 'Canvases', 'x', 'atlas')").run();
-    migrate(folderOnly);
+    migrate(folderOnly, PRE_CUT);
     expect(marked(folderOnly)).toHaveLength(2);
     folderOnly.close();
     // Straight from before #120: nothing converted yet, so nothing is marked and the next start converts both.
     const never = upTo0058();
-    migrate(never);
+    migrate(never, PRE_CUT);
     expect(marked(never)).toEqual([]);
     never.close();
   });
@@ -389,7 +392,7 @@ describe('0076 agent message exchanges (#441)', () => {
     row.run('y', 2);
     row.run('y', 3);
     row.run(null, null);
-    expect(migrate(db)[0]).toBe('0076_agent_message_exchanges.sql');
+    expect(migrate(db, PRE_CUT)[0]).toBe('0076_agent_message_exchanges.sql');
     expect(db.prepare('SELECT kind, outcome, error FROM agent_messages ORDER BY id').all()).toEqual([
       { kind: 'agent', outcome: 'answered', error: null },
       { kind: 'agent', outcome: 'failed', error: 'its run failed: fake: script exhausted' },
