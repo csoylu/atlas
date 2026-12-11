@@ -93,7 +93,7 @@ describe('webhook trigger (#260)', () => {
     expect(dump).not.toContain(token);
     expect(engine.secrets.redact(`curl ${engine.url}/hook/${token}`).text).toBe(`curl ${engine.url}/hook/[secret WEBHOOK_TOKEN]`);
     // An agent's shell never gets it.
-    expect(Object.values(engine.secrets.envFor('atlas', 'atlas', {}, 'env'))).not.toContain(token);
+    expect(Object.values(engine.secrets.envFor('atlas', {}, 'env'))).not.toContain(token);
   });
 
   it('a wrong token gets 404 and leaves no trace; a bad body is refused and its content not kept', async () => {

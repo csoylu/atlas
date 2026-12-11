@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CardPr, ChildChat, ContentBlock, Inbox, ServerEvent } from '@atlas/shared';
 import { acceptRefusal } from '@atlas/shared';
-import { launch, eventually } from '../test/kit/index.ts';
+import { launch, eventually, testChat } from '../test/kit/index.ts';
 import type { ModelRequest, ModelResponse, OnDelta, Provider } from './providers/types.ts';
 import type { GhPr } from './prs.ts';
 import { startEngine } from './index.ts';
@@ -136,7 +136,7 @@ describe('ask_user: a sub-agent chat asks Master (#544)', () => {
     const first = await start();
     const chat = first.kanban.newChat('atlas');
     first.kanban.appendMessage(chat.id, 'user', 'user', text('PARENT-R: go'));
-    first.dispatcher.onUserMessage(chat.id);
+    first.children.userWrote(chat.id);
     const kid = await eventually(() => first.children.list(chat.id).find((k) => k.state === 'asking') ?? false, { what: 'the child asking' });
     await eventually(() => !first.runner.current(chat.id) && !first.runner.current(kid.chatId));
     await first.stop();
@@ -145,7 +145,7 @@ describe('ask_user: a sub-agent chat asks Master (#544)', () => {
       expect(second.children.list(chat.id)[0]).toMatchObject({ state: 'asking', ask: { question: 'Which?' } });
       expect(second.notifications.inbox().needsYou.map((n) => n.card.id)).toEqual([kid.chatId]);
       second.kanban.appendMessage(kid.chatId, 'user', 'user', text('Second one'));
-      second.dispatcher.onUserMessage(kid.chatId);
+      second.children.userWrote(kid.chatId);
       await eventually(() => second.kanban.messages(chat.id).some((m) => JSON.stringify(m.content).includes('parent saw R')), { what: 'the parent woken', timeout: 8000 });
       expect(second.children.list(chat.id)[0]).toMatchObject({ state: 'done', ask: { answer: 'Second one' } });
       await eventually(() => !second.runner.current(chat.id) && !second.runner.current(kid.chatId));
@@ -221,11 +221,11 @@ describe('pr_link and Accept → merge (#544)', () => {
     expect((await accept({ number: 195, sha: SHA })).status).toBe(409);
   });
 
-  it('Accept is not a task route and no agent tool reaches it', async () => {
+  it('Accept is refused on a chat with no PR waiting, and no agent tool reaches it', async () => {
     const { t } = await withPr();
-    const task = t.engine.kanban.create({ title: 'x', status: 'ready', assignee: null }, 'user');
-    expect((await t.call('POST', `/cards/${task.id}/accept`, { number: 195, sha: SHA })).status).toBe(400);
-    // No tool of any chat or task offers a merge: the tree tools are agent_run, message_parent, ask_user and pr_link.
+    const other = await testChat(t.engine, { project: 'home', title: 'x' });
+    expect((await t.call('POST', `/cards/${other.id}/accept`, { number: 195, sha: SHA })).status).toBeGreaterThanOrEqual(400);
+    // No tool of any chat offers a merge: the tree tools are agent_run, message_parent, ask_user and pr_link.
     const names = new Set(t.fake.calls.flatMap((c) => toolNames(c.req)));
     expect([...names].filter((n) => /accept|merge/i.test(n))).toEqual([]);
   });

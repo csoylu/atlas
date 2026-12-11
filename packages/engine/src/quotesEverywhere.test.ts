@@ -6,6 +6,7 @@ import { formatQuote, parseComment, parseQuote } from '@atlas/shared';
 import { startEngine, type Engine } from './index.ts';
 import { FakeProvider } from './providers/fake.ts';
 import { userText } from './rewind.ts';
+import { testChat } from '../test/kit/index.ts';
 
 // #368: a selection on every surface (a document, a page, a code file, the browser, a tool row, the task's text)
 // reaches the agent with what it needs to find the exact place: pane tabs as #304 comments with a text anchor, chat
@@ -24,7 +25,7 @@ const CODE = Array.from({ length: 12 }, (_, i) => `const line${i + 1} = ${i + 1}
 async function setup() {
   const dataDir = mkdtempSync(join(tmpdir(), 'atlas-quotes-all-'));
   const fake = new FakeProvider([[{ type: 'text', text: 'On it.' }]]);
-  const engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, dispatch: false, memoryReview: false, providers: () => fake, env: {}, pageShots: false });
+  const engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, memoryReview: false, providers: () => fake, env: {}, pageShots: false });
   engines.push(engine);
   const ws = join(dataDir, 'workspaces', 'atlas');
   const put = (rel: string, content: string) => {
@@ -108,8 +109,10 @@ describe('quotes everywhere: what reaches the model (#368, fake provider)', () =
     put('docs/plan.md', PLAN);
     put('src/app.ts', CODE);
     const md = engine.documents.indexFile('atlas', 'docs/plan.md', 'atlas');
-    const task = engine.kanban.create({ title: 'Quote everything', body: 'Typing q in an input types a q.', assignee: 'atlas', status: 'done' }, 'user');
-    engine.kanban.appendMessage(task.id, 'assistant', 'atlas', [{ type: 'text', text: 'The pill is the same everywhere.' }]);
+    const task = await testChat(engine, { project: 'atlas', title: 'Quote everything' });
+    engine.kanban.appendMessage(task.id, 'assistant', 'chat', [{ type: 'text', text: 'Typing q in an input types a q.' }]);
+    const asked = engine.kanban.messages(task.id).at(-1)!.seq;
+    engine.kanban.appendMessage(task.id, 'assistant', 'chat', [{ type: 'text', text: 'The pill is the same everywhere.' }]);
     const said = engine.kanban.messages(task.id).at(-1)!.seq;
     const res = await send(engine, task.id, {
       text: '',
@@ -119,13 +122,13 @@ describe('quotes everywhere: what reaches the model (#368, fake provider)', () =
       ],
       quotes: [
         { n: 4, on: { kind: 'message', seq: said }, passage: 'the same everywhere' },
-        { n: 2, on: { kind: 'task' }, passage: 'types a q', note: 'Test it.' },
+        { n: 2, on: { kind: 'message', seq: asked }, passage: 'types a q', note: 'Test it.' },
       ],
     });
     expect(res.status).toBe(201);
     const texts = await toModel(engine, fake, task.id);
     expect(texts.map((t) => parseComment(t)?.n ?? parseQuote(t)?.n)).toEqual([1, 2, 3, 4]);
-    expect(texts[1]).toMatch(new RegExp(`^\\[quote 2\\] task #${task.number} · .+ · this task's description\\n> types a q\\nNote: Test it\\.$`));
+    expect(texts[1]).toMatch(new RegExp(`^\\[quote 2\\] \\S+ · .+ · message ${asked} in this chat\\n> types a q\\nNote: Test it\\.$`));
   });
 
   it('refuses what is not there: a tool call the message lacks, file lines past its end, a comment with no words', async () => {

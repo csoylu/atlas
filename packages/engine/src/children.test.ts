@@ -393,7 +393,7 @@ describe('the chat tree across a restart (#542, rule 2)', () => {
     });
     const chat = first.kanban.newChat('atlas');
     first.kanban.appendMessage(chat.id, 'user', 'user', text('PARENT-9: go'));
-    first.dispatcher.onUserMessage(chat.id);
+    first.children.userWrote(chat.id);
     const kid = await eventually(() => first.children.list(chat.id).find((k) => k.state === 'working') ?? false, { what: 'the child running' });
     await first.stop();
     hold.open();

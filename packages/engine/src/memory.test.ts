@@ -20,7 +20,7 @@ afterEach(async () => {
 const V = (projectId = 'atlas') => ({ projectId });
 const text = (t: string): ContentBlock[] => [{ type: 'text', text: t }];
 const start = async (fake = new FakeProvider([])) => (engine = (await launch({ provider: fake, projects: { clone: fakeClone } })).engine);
-const ctxFor = (e: Engine, projectId: string = 'atlas'): TeamToolContext => ({ kanban: e.kanban, memories: e.memories, cardId: e.kanban.newChat(projectId).id, source: null });
+const ctxFor = (e: Engine, projectId: string = 'atlas'): TeamToolContext => ({ kanban: e.kanban, memories: e.memories, workflows: e.workflows, cardId: e.kanban.newChat(projectId).id, source: null });
 
 describe('memory v2: migration of the v1 text', () => {
   it('0033 turns every non-empty line into a rule of the same scope; the v2 cut (#562) then makes the private ones stale project memories', () => {
