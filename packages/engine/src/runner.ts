@@ -1137,6 +1137,13 @@ export class Runner {
    */
   private routeEnd(runId: string): void {
     const run = toRun(this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunRow);
+    // A weekly memory cleanup chat's run ended (#83): its one Inbox item, in the same transaction.
+    if (run.status === 'done' && this.opts.cleanup) {
+      const card = this.kanban.get(run.cardId);
+      const last = this.kanban.messages(card.id).filter((m) => m.role === 'assistant').at(-1);
+      const n = isCleanupCard(card) ? this.opts.cleanup.finished(card.id, last ? last.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n').trim() : '') : null;
+      if (n) this.kanban.notifyNow(n);
+    }
     // A sub-agent chat's result goes up to its parent in the run end's transaction (#542): exactly once.
     try {
       if (this.tree) this.db.transaction(() => this.tree!.afterRun(run))();

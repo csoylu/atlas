@@ -7,6 +7,7 @@ import { GLOBAL, kindTag, memoryRef, parseMemoryRef, SHARED, type Memories } fro
 import { localTimeZone, type Workflows } from './workflows.ts';
 import type { ToolSpec } from './providers/types.ts';
 import { specsOf } from './toolSpec.ts';
+import type { NewNotification } from './notifications.ts';
 
 /**
  * Weekly memory cleanup (#83, design §8). A built-in one-step workflow opens a fresh chat each week; in that chat the
@@ -78,6 +79,16 @@ export class MemoryCleanup {
       'system',
       CLEANUP_SCHEDULE,
     );
+  }
+
+  /**
+   * The Inbox item of a cleanup chat whose run ended (#83): one per chat, for the week's proposals, approved or rejected
+   * line by line. null when it has one already (Master wrote in the chat and it ran again).
+   */
+  finished(cardId: string, summary: string): NewNotification | null {
+    if (this.db.prepare("SELECT 1 FROM notifications WHERE card_id = ? AND kind = 'memory.cleanup'").get(cardId)) return null;
+    const n = this.db.prepare("SELECT COUNT(*) FROM memory_proposals WHERE card_id = ? AND status = 'pending'").pluck().get(cardId) as number;
+    return { kind: 'memory.cleanup', title: n ? `Memory cleanup: ${n} proposal${n === 1 ? '' : 's'}` : 'Memory cleanup: nothing to change', body: summary, cardId };
   }
 
   get(id: number): MemoryProposal {
@@ -196,7 +207,7 @@ export class MemoryCleanup {
         ...(m.pinned ? ['pinned'] : []),
         ...(m.status !== 'active' ? [m.status] : []),
         `confirmed ${m.confirmedAt.slice(0, 10)}`,
-        ...(m.cardId ? [`chat ${cardRef(m.cardId)} ${card?.status ?? 'deleted'}`] : []),
+        ...(m.cardId ? [card ? `${cardRef(m.cardId)}${card.status === 'archived' ? ' archived' : ''}` : 'its chat deleted'] : []),
       ];
       return `- [${tags.join(' · ')}] ${m.text}`;
     };
