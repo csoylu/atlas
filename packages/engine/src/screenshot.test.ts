@@ -93,22 +93,12 @@ const lastText = (req: ModelRequest) =>
 const text = (t: string): ContentBlock[] => [{ type: 'text', text: t }];
 
 describe('in the engine', () => {
-  it('answers the main-chat lookup read-only: the existing chat, never a new one', async () => {
-    const engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, dispatch: false, providers: () => new FakeProvider([]), env: {} });
-    engines.push(engine);
-    const count = () => engine.kanban.list().filter((c) => c.board === 'direct').length;
-    const before = count();
-    expect(screenshotAnswer(engine.kanban, 'POST', '/api/agents/atlas/main-chat')).toBeUndefined();
-    expect(count()).toBe(before); // nothing created
-    const chat = engine.kanban.mainChat('atlas');
-    expect(screenshotAnswer(engine.kanban, 'POST', '/api/agents/atlas/main-chat')).toMatchObject({ id: chat.id });
-    expect(screenshotAnswer(engine.kanban, 'POST', '/api/agents/atlas/main-chat/new')).toBeUndefined();
-    expect(screenshotAnswer(engine.kanban, 'GET', '/api/agents/atlas/main-chat')).toBeUndefined();
-    expect(screenshotAnswer(engine.kanban, 'POST', '/api/agents/nobody/main-chat')).toBeUndefined();
-    // The pane's report (#305) gets a harmless answer; other writes on a card are still refused.
-    expect(screenshotAnswer(engine.kanban, 'PUT', `/api/cards/${chat.id}/pane`)).toBeNull();
-    expect(screenshotAnswer(engine.kanban, 'POST', `/api/cards/${chat.id}/pane`)).toBeUndefined();
-    expect(screenshotAnswer(engine.kanban, 'PUT', `/api/cards/${chat.id}`)).toBeUndefined();
+  it('answers the pane report read-only; every other write is refused', () => {
+    // The pane's report (#305) gets a harmless answer; other writes on a chat are refused.
+    expect(screenshotAnswer('PUT', '/api/cards/c_1/pane')).toBeNull();
+    expect(screenshotAnswer('POST', '/api/cards/c_1/pane')).toBeUndefined();
+    expect(screenshotAnswer('PUT', '/api/cards/c_1')).toBeUndefined();
+    expect(screenshotAnswer('POST', '/api/chats')).toBeUndefined();
   });
 
   it('gets the engine address from the runner, so the agent never looks for a port', async () => {
@@ -116,7 +106,7 @@ describe('in the engine', () => {
     process.env.ATLAS_CHROME = '/nonexistent/chrome-for-test';
     try {
       const fake = new FakeProvider([[{ type: 'tool_use', id: 't1', name: 'screenshot', input: { target: '#/board' } }], text('ok')]);
-      const engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, dispatch: false, providers: () => fake, env: {} });
+      const engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => fake, env: {} });
       engines.push(engine);
       const card = await testChat(engine, { title: 'shot' });
       engine.kanban.appendMessage(card.id, 'user', 'user', text('take it'));

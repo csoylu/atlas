@@ -19,8 +19,8 @@ export interface EngineAccess {
   /** Value of the session cookie when the engine has a login (server mode); null without login. */
   cookie: () => string | null;
   /**
-   * A read-only answer for a write the app makes only to look something up (POST /api/agents/x/main-chat: get or
-   * create): the JSON to give the page, or undefined to refuse the request.
+   * A read-only answer for a write the app makes without changing anything (the pane's report, #305): the JSON to give
+   * the page, or undefined to refuse the request.
    */
   answer?: (method: string, path: string) => unknown;
 }

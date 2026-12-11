@@ -35,13 +35,13 @@ describe.skipIf(!ready)('screenshot with Chrome', () => {
     signal: new AbortController().signal,
     conversationId: 'c',
     outputsDir: join(dataDir, 'outputs'),
-    engine: { url: engine.url, agentId: 'atlas', cookie: () => null, answer: (m, p) => screenshotAnswer(engine.kanban, m, p) },
+    engine: { url: engine.url, agentId: 'atlas', cookie: () => null, answer: screenshotAnswer },
   });
   const shoot = (input: Record<string, unknown>) => runTool('screenshot', input, ctx());
 
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), 'atlas-shot-'));
-    engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, dispatch: false, uiDir, providers: () => new FakeProvider([]), env: {} });
+    engine = await startEngine({ dbFile: ':memory:', dataDir, port: 0, uiDir, providers: () => new FakeProvider([]), env: {} });
     wd = join(dataDir, 'workspaces', 'atlas');
     mkdirSync(join(wd, 'pages'), { recursive: true });
     mkdirSync(join(wd, 'links'), { recursive: true });
@@ -59,30 +59,31 @@ describe.skipIf(!ready)('screenshot with Chrome', () => {
   });
 
   it('shoots an app route at a width and theme, as a picture saved in the workspace', async () => {
-    const r = await shoot({ target: '#/board', width: 1100, height: 700, theme: 'light' });
+    const r = await shoot({ target: '#/library', width: 1100, height: 700, theme: 'light' });
     expect(r.isError, r.output).toBe(false);
-    expect(r.output).toContain('Screenshot of /?theme=light#/board');
+    expect(r.output).toContain('Screenshot of /?theme=light#/library');
     expect(r.output).toContain('Viewport: 1100×700 CSS px, desktop mode, scale 2, theme light');
     const file = /Saved: (\S+)/.exec(r.output)![1]!;
-    expect(file).toMatch(/^screenshots\/\d{4}-\d\d-\d\d-board-1100-light\.png$/);
+    expect(file).toMatch(/^screenshots\/\d{4}-\d\d-\d\d-library-1100-light\.png$/);
     const meta = await sharp(readFileSync(join(wd, file))).metadata();
     expect([meta.width, meta.height]).toEqual([2200, 1400]);
     expect(r.images).toHaveLength(1);
     expect(r.images![0]).toMatchObject({ width: 2200, height: 1400, media_type: 'image/png' });
   }, 30_000);
 
-  it('an agent chat: the main-chat lookup is answered read-only, so the chat shows without any write', async () => {
-    engine.kanban.mainChat('atlas');
-    const r = await shoot({ target: '#/chat/atlas', wait_for: 'textarea' });
+  it('a chat shows without any write', async () => {
+    const chat = engine.kanban.newChat(null);
+    const r = await shoot({ target: '#/chat/' + chat.id, wait_for: 'textarea' });
     expect(r.isError, r.output).toBe(false);
     expect(r.output).not.toContain('Writes refused');
     expect(r.output).toContain('Page errors: none');
   }, 30_000);
 
   it('a mockup: page errors, console.error and refused writes come back with the picture', async () => {
-    const cards = engine.kanban.list().length;
+    const cards = () => engine.db.prepare('SELECT COUNT(*) FROM cards').pluck().get();
+    const before = cards();
     const r = await shoot({ target: 'pages/mock.html', width: 390, height: 600 });
-    expect(engine.kanban.list()).toHaveLength(cards);
+    expect(cards()).toBe(before);
     expect(r.isError, r.output).toBe(false);
     expect(r.output).toContain('phone mode (mobile, touch)');
     expect(r.output).toContain('console.error: mock says no');
