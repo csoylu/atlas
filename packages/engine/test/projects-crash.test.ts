@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { startEngine } from '../src/index.ts';
 import { spawnClone } from '../src/projects.ts';
-import { eventually, expectNoProcessLeft } from './kit/index.ts';
+import { expectNoProcessLeft } from './kit/index.ts';
 import { LEASE_MS, SlowProvider } from './crash-fixture.ts';
 
 /**
- * #218 — a SIGKILL during a clone and during a member's removal, repeated at random instants, then a last engine
- * that must find everything whole (design §6, §17). `CRASH_KILLS=n` shortens it (default 20 per test).
+ * #218, #560 — a SIGKILL during the clone of a repo project's chat checkout, repeated at random instants, then a last
+ * engine that must find it whole (design §6, §17). `CRASH_KILLS=n` shortens it (default 20).
  */
 const KILLS = Number(process.env.CRASH_KILLS ?? 20);
 const child = join(import.meta.dirname, 'projects-crash-child.ts');
@@ -32,9 +32,9 @@ function remote(): string {
 }
 
 /** Start the child, wait until it has said `after`, then kill it a random time later. */
-function runChild(mode: string, dbFile: string, dataDir: string, marker: string, remotes: string, after: string, window: number): Promise<void> {
+function runChild(dbFile: string, dataDir: string, marker: string, remotes: string, after: string, window: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, ['--import', 'tsx', child, mode, dbFile, dataDir, marker, remotes], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const p = spawn(process.execPath, ['--import', 'tsx', child, dbFile, dataDir, marker, remotes], { stdio: ['ignore', 'pipe', 'inherit'] });
     let killed = false;
     p.stdout.on('data', (d: Buffer) => {
       if (killed || !d.toString().includes(after)) return;
@@ -47,22 +47,22 @@ function runChild(mode: string, dbFile: string, dataDir: string, marker: string,
 }
 
 describe('projects survive a kill (#218)', () => {
-  it(`a kill in the middle of a clone, ${KILLS} times: the last engine clones each member once, whole, with no half folder`, async (ctx) => {
+  it(`a kill in the middle of a clone, ${KILLS} times: the last engine has the checkout once, whole, with no half folder`, async (ctx) => {
     const remotes = remote();
     const dataDir = mkdtempSync(join(tmpdir(), 'atlas-pcrash-'));
     const dbFile = join(dataDir, 'atlas.db');
     const marker = 'atlas-pcrash-' + randomUUID().slice(0, 8);
-    for (let i = 0; i < KILLS; i++) await runChild('clone', dbFile, dataDir, marker, remotes, 'ready', 250);
+    for (let i = 0; i < KILLS; i++) await runChild(dbFile, dataDir, marker, remotes, 'ready', 250);
 
     const cloned: string[] = [];
     const engine = await startEngine({
       dbFile,
       dataDir,
       port: 0,
-      dispatch: false,
       leaseMs: LEASE_MS,
       providers: () => new SlowProvider(marker),
       env: {},
+      manageLocal: false,
       projects: {
         clone: (repo, dir, o) => {
           cloned.push(dir);
@@ -71,69 +71,17 @@ describe('projects survive a kill (#218)', () => {
       },
     });
     try {
-      await eventually(() => expect(engine.projects.get('datinel').members.map((m) => m.cloneState)).toEqual(['ready', 'ready']), { timeout: 20_000, what: 'both clones ready after the kills' });
-      for (const agent of ['munih', 'zurich']) {
-        const ws = join(dataDir, 'projects', 'datinel', agent); // #245: clones live outside every agent workdir
-        expect(readFileSync(join(ws, 'README.md'), 'utf8')).toBe('datinel readme\n');
-        expect(existsSync(join(ws, 'partial.txt'))).toBe(false); // the partial folder of a killed clone is never the workspace
-        expect(git(ws, 'status', '--porcelain').toString()).toBe('');
-        expect(existsSync(`${ws}.cloning`)).toBe(false);
-        expect(engine.projects.get('datinel').members.find((m) => m.agentId === agent)).toMatchObject({ cloneState: 'ready', cloneError: null, workspace: ws });
-      }
+      const ws = await engine.projects.chatCheckout('datinel');
+      expect(ws).toBe(join(dataDir, 'projects', 'datinel', 'chat')); // #245: clones live outside every workdir
+      expect(readFileSync(join(ws, 'README.md'), 'utf8')).toBe('datinel readme\n');
+      expect(existsSync(join(ws, 'partial.txt'))).toBe(false); // the partial folder of a killed clone is never the checkout
+      expect(git(ws, 'status', '--porcelain').toString()).toBe('');
+      expect(existsSync(`${ws}.cloning`)).toBe(false);
       expect(readdirSync(join(dataDir, 'projects', 'datinel')).filter((f) => f.endsWith('.cloning'))).toEqual([]);
-      // Two engines never both cloned the same member: no member cloned twice in the last engine.
-      expect(new Set(cloned).size).toBe(cloned.length);
-    } finally {
-      await engine.stop();
-    }
-    expectNoProcessLeft(marker, ctx);
-  }, 180_000);
-
-  it(`a kill around a member's removal, ${KILLS} times: either still a member with its work, or gone with its tasks back to the lead; never in between`, async (ctx) => {
-    const remotes = remote();
-    const dataDir = mkdtempSync(join(tmpdir(), 'atlas-pcrash-'));
-    const dbFile = join(dataDir, 'atlas.db');
-    const marker = 'atlas-pcrash-' + randomUUID().slice(0, 8);
-    // The first child sets Datinel up and removes zurich; each later child resumes what the kill left, and removes zurich if still a member.
-    for (let i = 0; i < KILLS; i++) await runChild('removal', dbFile, dataDir, marker, remotes, i === 0 ? 'ready' : 'ready', 500);
-
-    const engine = await startEngine({
-      dbFile,
-      dataDir,
-      port: 0,
-      dispatch: false,
-      leaseMs: LEASE_MS,
-      providers: () => new SlowProvider(marker),
-      env: {},
-      projects: { clone: (repo, dir, o) => spawnClone('git', ['clone', '--quiet', join(remotes, `${repo}.git`), dir], o) },
-    });
-    try {
-      const p = engine.projects.get('datinel');
-      const works = engine.kanban.list({ project: 'datinel' }).filter((c) => c.title.startsWith('datinel work'));
-      const chat = engine.db.prepare("SELECT status FROM cards WHERE project_id = 'datinel' AND board = 'direct' AND assignee = 'zurich'").all() as { status: string }[];
-      const member = p.members.some((m) => m.agentId === 'zurich');
-      const kept = engine.db.prepare("SELECT path FROM kept_workspaces WHERE project_id = 'datinel' AND agent_id = 'zurich'").all() as { path: string }[];
-      expect(works).toHaveLength(3); // the child prints « ready » only after creating them: a kill never comes before
-      if (member) {
-        // Killed before the transaction committed: nothing of the removal happened.
-        expect(kept).toEqual([]);
-        expect(chat.every((c) => c.status !== 'archived')).toBe(true);
-        await eventually(() => expect(engine.kanban.list({ project: 'datinel' }).filter((c) => c.title.startsWith('datinel work')).every((c) => c.status === 'blocked' || c.status === 'done' || c.status === 'review')).toBe(true), { timeout: 30_000, what: 'zurich finishes its work after the kills' });
-      } else {
-        // Committed: the tasks are with the lead, unassigned; the chat is archived; the workspace is kept; no run goes on for it.
-        for (const c of works) expect(c, c.title).toMatchObject({ assignee: null });
-        expect(works.filter((c) => c.status !== 'done').every((c) => c.status === 'triage')).toBe(true);
-        expect(chat.every((c) => c.status === 'archived')).toBe(true);
-        expect(kept).toEqual([{ path: join(dataDir, 'projects', 'datinel', 'zurich') }]);
-        expect(existsSync(join(dataDir, 'projects', 'datinel', 'zurich', 'README.md'))).toBe(true);
-        // A resumed run of the removed member must not be left running, nor fail the card in the lead's triage.
-        await eventually(() => expect(engine.db.prepare("SELECT COUNT(*) n FROM runs r JOIN cards c ON c.id = r.card_id WHERE c.project_id = 'datinel' AND r.agent_id = 'zurich' AND r.status = 'running'").get()).toEqual({ n: 0 }), { timeout: 30_000, what: 'no run of the removed member keeps going' });
-        expect(engine.kanban.list({ project: 'datinel' }).filter((c) => c.title.startsWith('datinel work')).every((c) => c.assignee === null)).toBe(true);
-      }
-      // Either way: no card was lost, task numbers are unique, and munih (the lead) is untouched.
-      expect(p.members.some((m) => m.agentId === 'munih' && m.cloneState === 'ready')).toBe(true);
-      const nums = engine.db.prepare('SELECT COUNT(number) n, COUNT(DISTINCT number) d FROM cards').get() as { n: number; d: number };
-      expect(nums.d).toBe(nums.n);
+      // Cloned at most once by the last engine (none if a child had finished it), and a second ask reuses it.
+      expect(cloned.length).toBeLessThanOrEqual(1);
+      expect(await engine.projects.chatCheckout('datinel')).toBe(ws);
+      expect(cloned.length).toBeLessThanOrEqual(1);
     } finally {
       await engine.stop();
     }
