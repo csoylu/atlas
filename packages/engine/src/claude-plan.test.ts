@@ -82,7 +82,7 @@ afterEach(async () => {
   engine = undefined;
 });
 
-async function setup(env: Record<string, string> = SETTINGS, o: { dispatch?: boolean; t?: number } = {}) {
+async function setup(env: Record<string, string> = SETTINGS, o: { t?: number } = {}) {
   const clock = { t: o.t ?? Date.parse('2026-11-10T12:00:00Z') };
   const an = fakeAnthropic();
   an.messages = [() => answer('Hello from the plan.')];
@@ -92,7 +92,6 @@ async function setup(env: Record<string, string> = SETTINGS, o: { dispatch?: boo
     dataDir: mkdtempSync(join(tmpdir(), 'atlas-')),
     port: 0,
     secrets,
-    dispatch: o.dispatch ?? false,
     env: { ...env },
     claude: { fetch: an.fetch, now: () => clock.t },
   });
@@ -295,7 +294,7 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
 
   it('fails over to the next subscription on a usage limit, notifies the user, and waits for the earliest reset when all are out', async () => {
     const t0 = Math.floor(Date.now() / 1000) * 1000;
-    const { an, u, status, clock } = await setup({}, { dispatch: true, t: t0 });
+    const { an, u, status, clock } = await setup({}, { t: t0 });
     const j = { 'content-type': 'application/json' };
     const complete = async (accountId?: string) => {
       const { url } = (await (await fetch(u + '/claude/login', { method: 'POST', headers: j, body: JSON.stringify({ accountId }) })).json()) as { url: string };
@@ -314,7 +313,7 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
     ]);
     const main = s0.accounts[0]!;
     engine!.models.create({ id: 'opus', provider: 'claude_plan', name: 'claude-opus-5' });
-    engine!.agents.update('atlas', { modelId: 'opus' });
+    engine!.settings.update({ defaultModel: 'opus' });
 
     const secs = (ms: number) => String(Math.floor(ms / 1000));
     const mainReset = clock.t + 2 * 3600_000;
@@ -343,9 +342,9 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
               'anthropic-ratelimit-unified-7d-reset': secs(clock.t + 4 * 86_400_000),
             }),
     ];
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as { id: string };
+    const chat = (await (await fetch(u + '/chats', { method: 'POST', headers: j, body: JSON.stringify({ project: null }) })).json()) as { id: string };
     await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: j, body: JSON.stringify({ text: 'hi' }) });
-    await expect.poll(() => engine!.kanban.messages(chat.id).find((m) => m.author === 'atlas')?.content, { timeout: 5000 }).toEqual([{ type: 'text', text: 'From Work.' }]);
+    await expect.poll(() => engine!.kanban.messages(chat.id).find((m) => m.role === 'assistant')?.content, { timeout: 5000 }).toEqual([{ type: 'text', text: 'From Work.' }]);
     const auths = an.seen.filter((r) => r.url.includes('/v1/messages')).map((r) => r.headers.get('authorization'));
     expect(auths).toEqual(['Bearer at1', 'Bearer at2']);
 
@@ -358,16 +357,12 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
     const usage = (await (await fetch(u + `/cards/${chat.id}/usage`)).json()) as { plan: { label: string; quota: { fiveHour: { usedPct: number } } } };
     expect(usage.plan).toMatchObject({ label: 'Work', quota: { fiveHour: { usedPct: 62 } } });
 
-    // Work runs out too: the card waits until the earliest reset (Work's, before Main's) and shows the time.
+    // Work runs out too: the chat's run stops with the earliest reset (Work's, before Main's) in its error.
     const workReset = clock.t + 3600_000;
     an.messages = [limited(workReset)];
-    const card = engine!.kanban.create({ title: 'Board work', status: 'ready', assignee: 'atlas' }, 'user');
-    // Not the user's problem (#131): it waits in todo with the retry time, not blocked.
-    await expect.poll(() => engine!.kanban.get(card.id).retry, { timeout: 5000 }).not.toBeNull();
-    const blocked = engine!.kanban.get(card.id);
-    expect(blocked).toMatchObject({ status: 'todo', block: null, retry: { at: new Date(workReset).toISOString() } });
-    expect(blocked.retry!.reason).toMatch(/every Claude subscription reached its usage limit \(Main, Work\); work waits until/);
-    expect(blocked.waiting).toMatch(/^retrying at /);
+    await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: j, body: JSON.stringify({ text: 'again' }) });
+    await expect.poll(() => engine!.runner.runs(chat.id)[0]?.status, { timeout: 5000 }).toBe('failed');
+    expect(engine!.runner.runs(chat.id)[0]!.error).toMatch(/every Claude subscription reached its usage limit \(Main, Work\)/);
     expect(engine!.notifications.list()[0]).toMatchObject({ kind: 'plan.exhausted' });
     expect((await status()).pausedUntil).toBe(new Date(workReset).toISOString());
     // Only Work was tried: Main is still paused.
@@ -375,7 +370,7 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
   });
 
   it('a web search replays only through the subscription that ran it: after a failover it goes as text (#173)', async () => {
-    const { an, u } = await setup({}, { dispatch: true });
+    const { an, u } = await setup({});
     const j = { 'content-type': 'application/json' };
     const complete = async (accountId?: string) => {
       const { url } = (await (await fetch(u + '/claude/login', { method: 'POST', headers: j, body: JSON.stringify({ accountId }) })).json()) as { url: string };
@@ -387,7 +382,7 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
     const [main, work] = [created.accounts[0]!, created.accounts.find((a) => a.label === 'Work')!];
     await complete(work.id);
     engine!.models.create({ id: 'opus', provider: 'claude_plan', name: 'claude-opus-5' });
-    engine!.agents.update('atlas', { modelId: 'opus' });
+    engine!.settings.update({ defaultModel: 'opus' });
     const results = [{ type: 'web_search_result', url: 'https://ex.com/a', title: 'A', encrypted_content: 'EncByMain', page_age: null }];
     const searched = () =>
       sseWith({}, [
@@ -404,16 +399,16 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
         { type: 'message_stop' },
       ]);
     an.messages = [() => searched()];
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as { id: string };
+    const chat = (await (await fetch(u + '/chats', { method: 'POST', headers: j, body: JSON.stringify({ project: null }) })).json()) as { id: string };
     const say = (text: string) => fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: j, body: JSON.stringify({ text }) });
     await say('look it up');
-    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.author === 'atlas').length, { timeout: 5000 }).toBe(1);
-    expect(engine!.kanban.messages(chat.id).find((m) => m.author === 'atlas')!.content[1]).toEqual({ type: 'web_search_tool_result', tool_use_id: 'srv_1', content: results, origin: `plan:${main.id}` });
+    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.role === 'assistant').length, { timeout: 5000 }).toBe(1);
+    expect(engine!.kanban.messages(chat.id).find((m) => m.role === 'assistant')!.content[1]).toEqual({ type: 'web_search_tool_result', tool_use_id: 'srv_1', content: results, origin: `plan:${main.id}` });
 
     // Main answers again: the search goes exactly as Anthropic sent it. Then Main is out and Work answers: as text.
     an.messages = [() => answer('Again from Main.')];
     await say('more');
-    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.author === 'atlas').length, { timeout: 5000 }).toBe(2);
+    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.role === 'assistant').length, { timeout: 5000 }).toBe(2);
     an.messages = [
       (h) =>
         h.get('authorization') === 'Bearer at1'
@@ -421,7 +416,7 @@ describe('Claude plan (Atlas’s own approved OAuth client)', () => {
           : answer('From Work.'),
     ];
     await say('and now?');
-    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.author === 'atlas').length, { timeout: 5000 }).toBe(3);
+    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.role === 'assistant').length, { timeout: 5000 }).toBe(3);
     const sent = an.seen.filter((r) => r.url.includes('/v1/messages')).map((r) => ({ auth: r.headers.get('authorization'), msgs: r.body!.messages as { content: unknown[] }[] }));
     // (The chat's naming call may come in between: the turns are found by what they send.)
     const turn = (auth: string, last: string) => sent.find((r) => r.auth === auth && r.msgs.length > 1 && JSON.stringify(r.msgs.at(-1)).includes(last))!.msgs;
