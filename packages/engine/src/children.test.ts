@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { ChildChat, ContentBlock, ServerEvent } from '@atlas/shared';
 import { launch, eventually } from '../test/kit/index.ts';
 import type { ModelRequest, ModelResponse, OnDelta, Provider } from './providers/types.ts';
@@ -91,21 +91,19 @@ describe('agent_run and message_parent (#542)', () => {
       },
       { what: 'the child to finish' },
     );
-    await eventually(() => t.texts(chat.id).at(-1) === 'atlas: Thanks, got 3.', { what: 'the parent woken by the result' });
+    await eventually(() => t.texts(chat.id).at(-1) === 'chat: Thanks, got 3.', { what: 'the parent woken by the result' });
     await t.idle(chat.id);
 
-    // The child: in the parent's project, linked to it, depth 1, its prompt from the parent's agent, its own folder.
+    // The child: in the parent's project, linked to it, depth 1, its own folder.
     const card = t.engine.kanban.get(kid!.chatId);
     expect(card).toMatchObject({
-      board: 'direct',
       projectId: chat.projectId,
-      assignee: 'atlas',
       parentChat: chat.id,
       title: 'JOB-A: count the files',
     });
     expect(kid).toMatchObject({
       depth: 1,
-      agentId: 'atlas',
+      agentId: 'chat',
       state: 'done',
       reason: null,
       workspace: join(t.workdir, CHILD_DIR, kid!.chatId),
@@ -113,14 +111,14 @@ describe('agent_run and message_parent (#542)', () => {
       children: 0,
     });
     expect(existsSync(kid!.workspace!)).toBe(true);
-    expect(t.texts(kid!.chatId)).toEqual(['atlas: JOB-A: count the files', 'atlas: RESULT-A: 3 files. Proof: ls output. Open: none.']);
+    expect(t.texts(kid!.chatId)).toEqual(['chat: JOB-A: count the files', 'chat: RESULT-A: 3 files. Proof: ls output. Open: none.']);
     // Its system prompt says who started it, its depth, how to end and how to ask; it works in its folder.
     const sys = t.fake.calls.find((c) => c.key === 'JOB-A')!.req.system;
     expect(sys).toContain(`(${chat.id}) started you with agent_run, at depth 1 of 2`);
     expect(sys).toContain('End your turn with your result as a short summary');
     expect(sys).toContain('message_parent');
     expect(sys).toContain(`Working directory: ${kid!.workspace}.`);
-    expect(sys).toContain(`/api/files/atlas/${CHILD_DIR}/${kid!.chatId}/<path>`);
+    expect(sys).toContain(`/api/files/chat@home/${CHILD_DIR}/${kid!.chatId}/<path>`);
     expect(toolNames(t.fake.calls.find((c) => c.key === 'JOB-A')!.req)).toEqual(expect.arrayContaining(['agent_run', 'message_parent']));
     // The parent: agent_run returned the id at once; one result note, with a link to the child.
     const parentTexts = t.texts(chat.id);
@@ -160,7 +158,7 @@ describe('agent_run and message_parent (#542)', () => {
     const chat = await t.chat();
     await t.say(chat.id, 'PARENT-2: go');
     kidId = (await eventually(async () => (await t.children(chat.id))[0]?.chatId ?? false, { what: 'the child' }))!;
-    await eventually(() => t.texts(chat.id).at(-1) === 'atlas: All done.', {
+    await eventually(() => t.texts(chat.id).at(-1) === 'chat: All done.', {
       what: 'the final result in the parent',
       timeout: 8000,
     });
@@ -169,7 +167,7 @@ describe('agent_run and message_parent (#542)', () => {
     expect(up).toHaveLength(1);
     expect(up[0]).toMatch(new RegExp(`^system: Sub-agent chat \\[JOB-Q: build it\\]\\(#/chat/${kidId}\\) \\(${kidId}\\) writes`));
     // The parent's answer is a message in the child from the parent's agent, marked as the parent's.
-    expect(t.texts(kidId)).toContain(`atlas: ${PARENT_LEAD}\nUse 4317.`);
+    expect(t.texts(kidId)).toContain(`chat: ${PARENT_LEAD}\nUse 4317.`);
     expect(t.texts(chat.id).filter((x) => x.includes('RESULT-Q'))).toHaveLength(1);
     expect(t.events.filter((e) => e.type === 'chat.tree' && e.kind === 'message')).toHaveLength(1);
     // Only one's own children can be continued.
@@ -260,7 +258,8 @@ describe('agent_run and message_parent (#542)', () => {
     expect((await t.call('POST', `/cards/${chat.id}/stop`)).body).toEqual({
       stopped: true,
     });
-    for (const id of below) await t.idle(id);
+    // (The grandchild never ran: it still owes its first turn, so wait for runs only.)
+    for (const id of below) await eventually(() => t.engine.runner.current(id) === null, { what: `no run on ${id}` });
     const [s1, s2] = await t.children(chat.id);
     expect([s1!.state, s2!.state]).toEqual(['stopped', 'stopped']);
     expect((await t.children(s1!.chatId))[0]!.state).toBe('waiting'); // never ran; its wake is dropped:
@@ -286,7 +285,7 @@ describe('agent_run and message_parent (#542)', () => {
       return k?.state === 'working' && k;
     }))!;
     expect((await t.call('PATCH', `/cards/${chat2.id}`, { status: 'archived' })).status).toBe(200);
-    await t.idle(s3.chatId);
+    await eventually(() => t.engine.runner.current(s3.chatId) === null, { what: 'the archived child stopped' });
     expect(t.engine.db.prepare('SELECT status, error FROM runs WHERE card_id = ?').get(s3.chatId)).toEqual({
       status: 'stopped',
       error: 'stopped: its parent chat was archived',
@@ -306,7 +305,7 @@ describe('agent_run and message_parent (#542)', () => {
       return k?.state === 'done' && k;
     }))!;
     await t.say(kid.chatId, 'also check the tests');
-    await eventually(() => t.texts(kid.chatId).at(-1) === 'atlas: checked', {
+    await eventually(() => t.texts(kid.chatId).at(-1) === 'chat: checked', {
       what: 'the child to answer Master',
     });
     // Its turn's end goes up as a result too: the parent sees what Master got done there.
@@ -330,14 +329,18 @@ describe('agent_run and message_parent (#542)', () => {
     git(src, 'commit', '-q', '-m', 'one');
     const bare = join(mkdtempSync(join(tmpdir(), 'atlas-bare-')), 'o', 'r.git');
     git(src, 'clone', '-q', '--bare', src, bare);
-    const dataDir = mkdtempSync(join(tmpdir(), 'atlas-t-'));
-    const ws = join(dataDir, 'workspaces', 'atlas');
-    mkdirSync(ws, { recursive: true });
-    git(ws, 'clone', '-q', bare, 'repo');
-    // origin moves on after the checkout was made: the child starts from origin, not from the stale checkout.
-    writeFileSync(join(src, 'README.md'), 'v2\n');
-    git(src, 'commit', '-q', '-am', 'two');
-    git(src, 'push', '-q', bare, 'main');
+    let moved = false;
+    // The project's checkout for chats is cloned from the bare origin; origin moves on after that, so the child starts
+    // from origin, not from the stale checkout.
+    const clone = async (_repo: string, dir: string) => {
+      mkdirSync(join(dir, '..'), { recursive: true });
+      git(join(dir, '..'), 'clone', '-q', bare, dir);
+      if (moved) return;
+      moved = true;
+      writeFileSync(join(src, 'README.md'), 'v2\n');
+      git(src, 'commit', '-q', '-am', 'two');
+      git(src, 'push', '-q', bare, 'main');
+    };
     const t = await setup(
       {
         'PARENT-8': (req) => (!called(req, 'agent_run') ? [use('agent_run', { prompt: 'JOB-W' })] : text('ok')),
@@ -350,11 +353,11 @@ describe('agent_run and message_parent (#542)', () => {
               ]
             : text('done'),
       },
-      { dataDir },
+      { projects: { clone } },
     );
-    const chat = await t.chat();
-    // The default project has no repo in tests: say which one it is (the checkout's origin ends with it).
-    t.engine.db.prepare("UPDATE projects SET repo = 'o/r' WHERE id = ?").run(chat.projectId);
+    t.engine.projects.create({ name: 'Repo', repo: 'o/r' });
+    const chat = await t.chat('repo');
+    const ws = t.engine.children.dir(t.engine.kanban.get(chat.id));
     await t.say(chat.id, 'PARENT-8: go');
     const kid = (await eventually(
       async () => {
@@ -364,11 +367,10 @@ describe('agent_run and message_parent (#542)', () => {
       { timeout: 15_000 },
     ))!;
     expect(kid.branch).toBe(`atlas/${kid.chatId}`);
-    expect(kid.workspace).toBe(join(ws, CHILD_DIR, kid.chatId));
+    expect(kid.workspace).toBe(join(dirname(ws), kid.chatId));
     expect(t.texts(kid.chatId).find((x) => x.startsWith('tool:'))).toMatch(/v2\n.*atlas\/c_/s);
-    // The checkout itself is untouched and doesn't list the children's folders.
-    expect(git(join(ws, 'repo'), 'status', '--porcelain')).toBe('');
-    expect(git(join(ws, 'repo'), 'branch', '--show-current').trim()).toBe('main');
+    // The parent's own worktree is untouched and doesn't list the children's folders.
+    expect(git(ws, 'status', '--porcelain')).toBe('');
   });
 });
 
@@ -391,7 +393,9 @@ describe('the chat tree across a restart (#542, rule 2)', () => {
       env: {},
       sandbox: { enabled: false },
     });
-    const chat = first.kanban.newChat('atlas');
+    first.projects.create({ name: 'Home', repo: null });
+    const chat = first.kanban.newChat('home');
+    first.kanban.update(chat.id, { modelId: 'sonnet' }, 'user');
     first.kanban.appendMessage(chat.id, 'user', 'user', text('PARENT-9: go'));
     first.children.userWrote(chat.id);
     const kid = await eventually(() => first.children.list(chat.id).find((k) => k.state === 'working') ?? false, { what: 'the child running' });
@@ -427,7 +431,7 @@ describe('the chat tree across a restart (#542, rule 2)', () => {
 
       // A kill right after a message of the tree committed, before its wake ran: the next start sends it.
       second.db.transaction(() => {
-        const m = second.kanban.insertInTx(kid.chatId, 'user', 'atlas', text(`${PARENT_LEAD}\nagain`));
+        const m = second.kanban.insertInTx(kid.chatId, 'user', 'chat', text(`${PARENT_LEAD}\nagain`));
         second.db.prepare("INSERT INTO chat_wakes (chat_id, reason, from_chat, message_id, at) VALUES (?, 'prompt', ?, ?, ?)").run(kid.chatId, chat.id, m.id, new Date().toISOString());
       })();
       second.children.stop(); // no pump in this engine: as if killed here
