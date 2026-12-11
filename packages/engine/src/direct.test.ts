@@ -14,44 +14,46 @@ afterEach(async () => {
   engine = undefined;
 });
 const json = { 'content-type': 'application/json' };
+/** An engine whose app default model is set (a chat runs on it when it picks none). */
+async function start(o: Partial<Parameters<typeof startEngine>[0]>): Promise<Engine> {
+  const e = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, ...o });
+  if (!e.settings.get().defaultModel) e.settings.update({ defaultModel: 'sonnet' });
+  return e;
+}
+/** « New chat » (#560): a free chat. */
+const newChatAt = async (u: string) => (await (await fetch(u + '/chats', { method: 'POST', headers: json, body: JSON.stringify({ project: null }) })).json()) as Card;
 
-describe('direct chat with an agent', () => {
-  it('makes a new chat per click, off the board, named by the first message, answered in chat mode, refusing work-card moves', async () => {
+describe('chats', () => {
+  it('makes a new chat per click, named by the first message, answered in chat mode, refusing other statuses', async () => {
     const fake = new FakeProvider([[{ type: 'text', text: 'Hello.' }]]);
-    engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => fake });
+    engine = await start({ providers: () => fake });
     const u = engine.url + '/api';
-    const newChat = async () => (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    const newChat = () => newChatAt(u);
     const chat = await newChat();
-    expect(chat).toMatchObject({ board: 'direct', assignee: 'atlas', status: 'done', title: 'New chat' });
-    // A second click is a second chat; neither is on the board.
+    expect(chat).toMatchObject({ status: 'done', title: 'New chat' });
+    // A second click is a second chat.
     const other = await newChat();
     expect(other.id).not.toBe(chat.id);
-    expect(((await (await fetch(u + '/cards')).json()) as Card[]).some((c) => c.board === 'direct')).toBe(false);
-    expect((await fetch(u + '/agents/nobody/chats', { method: 'POST' })).status).toBe(404);
+    expect((await fetch(u + '/chats', { method: 'POST', headers: json, body: JSON.stringify({ project: 'nowhere' }) })).status).toBe(404);
 
     await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: 'hi, how is the   build going?' }) });
-    await expect.poll(() => engine!.kanban.messages(chat.id).some((m) => m.author === 'atlas'), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => engine!.kanban.messages(chat.id).some((m) => m.role === 'assistant'), { timeout: 5000 }).toBe(true);
     // Named by the user's first message, not renamed by the answer; the chat with activity comes first in the history.
     expect(engine.kanban.get(chat.id).title).toBe('hi, how is the build going?');
     expect(((await (await fetch(u + '/chats')).json()) as Card[]).map((c) => c.id)).toEqual([chat.id, other.id]);
-    expect(fake.calls[0]!.system).toMatch(/direct chat with the user/);
-    expect(fake.calls[0]!.system).not.toMatch(/Current card:/);
+    expect(fake.calls[0]!.system).toMatch(/A free chat with the user/);
     // Still a chat: not moved by the run.
     expect(engine.kanban.get(chat.id).status).toBe('done');
 
-    // An agent (or the UI) can't turn it into a work card.
+    // The UI can't give it a task status (#562: a chat is done or archived).
     const move = await fetch(u + `/cards/${chat.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ status: 'ready' }) });
     expect(move.status).toBe(400);
-    expect(() => engine!.kanban.block(chat.id, { kind: 'needs_input', reason: 'x' }, 'atlas')).toThrow(/direct chat/);
   });
 
   it("uses the chat's own model and effort when picked, without moving it up the history", async () => {
     const fake = new FakeProvider([[{ type: 'text', text: 'one' }], [{ type: 'text', text: 'two' }]]);
     const used: string[] = [];
-    engine = await startEngine({
-      dbFile: ':memory:',
-      dataDir: mkdtempSync(join(tmpdir(), 'atlas-')),
-      port: 0,
+    engine = await start({
       providers: (m) => {
         used.push(m.id);
         return fake;
@@ -59,10 +61,10 @@ describe('direct chat with an agent', () => {
     });
     const u = engine.url + '/api';
     await fetch(u + '/models', { method: 'POST', headers: json, body: JSON.stringify({ id: 'other', provider: 'openai_compat', name: 'other-model', baseUrl: 'http://127.0.0.1:9/v1' }) });
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
-    const later = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    const chat = await newChatAt(u);
+    const later = await newChatAt(u);
     await fetch(u + `/cards/${later.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: 'first' }) });
-    await expect.poll(() => engine!.kanban.messages(later.id).some((m) => m.author === 'atlas'), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => engine!.kanban.messages(later.id).some((m) => m.role === 'assistant'), { timeout: 5000 }).toBe(true);
     expect(fake.calls[0]!.effort).toBeUndefined();
 
     const picked = await fetch(u + `/cards/${chat.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ modelId: 'other', effort: 'high' }) });
@@ -74,46 +76,28 @@ describe('direct chat with an agent', () => {
 
     used.length = 0;
     await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: 'hi' }) });
-    await expect.poll(() => engine!.kanban.messages(chat.id).some((m) => m.author === 'atlas'), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => engine!.kanban.messages(chat.id).some((m) => m.role === 'assistant'), { timeout: 5000 }).toBe(true);
     expect(used).toContain('other');
     expect(fake.calls[1]).toMatchObject({ model: 'other-model', effort: 'high' });
 
-    // Back to the agent's model and the model's default effort.
+    // Back to the app's default model and the model's default effort.
     expect(await (await fetch(u + `/cards/${chat.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ modelId: null, effort: null }) })).json()).toMatchObject({ modelId: null, effort: null });
   });
 
-  it("sends the agent's default effort when the chat's is Auto, the chat's pick when set, nothing when both are unset (#380)", async () => {
-    const fake = new FakeProvider([[{ type: 'text', text: 'one' }], [{ type: 'text', text: 'two' }], [{ type: 'text', text: 'three' }]]);
-    engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => fake });
+  it("sends the chat's effort when picked, nothing when it is Auto (#380)", async () => {
+    const fake = new FakeProvider([[{ type: 'text', text: 'one' }], [{ type: 'text', text: 'two' }]]);
+    engine = await start({ providers: () => fake });
     const u = engine.url + '/api';
-    const patchAgent = (body: unknown) => fetch(u + '/agents/atlas', { method: 'PATCH', headers: json, body: JSON.stringify(body) });
-    expect(engine.agents.get('atlas').effort).toBeNull();
-    expect((await patchAgent({ effort: 'extreme' })).status).toBe(400);
-    expect(await (await patchAgent({ effort: 'high' })).json()).toMatchObject({ effort: 'high' });
-
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
-    // Its 3rd message would have the model name the chat: the last step takes a fresh chat.
+    const chat = await newChatAt(u);
     const say = async (c: Card, text: string, n: number) => {
       await fetch(u + `/cards/${c.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text }) });
-      await expect.poll(() => engine!.kanban.messages(c.id).filter((m) => m.author === 'atlas').length, { timeout: 5000 }).toBe(n);
+      await expect.poll(() => engine!.kanban.messages(c.id).filter((m) => m.role === 'assistant').length, { timeout: 5000 }).toBe(n);
     };
     await say(chat, 'first', 1);
-    expect(fake.calls[0]!.effort).toBe('high');
-
+    expect(fake.calls[0]!.effort).toBeUndefined();
     await fetch(u + `/cards/${chat.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ effort: 'low' }) });
     await say(chat, 'second', 2);
     expect(fake.calls[1]!.effort).toBe('low');
-
-    expect(await (await patchAgent({ effort: null })).json()).toMatchObject({ effort: null });
-    const fresh = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
-    await say(fresh, 'third', 1);
-    expect(fake.calls[2]!.effort).toBeUndefined();
-
-    // A new agent: no effort by default, one when given, 400 on an unknown one.
-    const create = (body: object) => fetch(u + '/agents', { method: 'POST', headers: json, body: JSON.stringify({ modelId: engine!.agents.get('atlas').modelId, ...body }) });
-    expect(await (await create({ id: 'plain' })).json()).toMatchObject({ id: 'plain', effort: null });
-    expect(await (await create({ id: 'thinker', effort: 'max' })).json()).toMatchObject({ id: 'thinker', effort: 'max' });
-    expect((await create({ id: 'odd', effort: 'extreme' })).status).toBe(400);
   });
 
   it('titles a chat with the start of a long first message, cut at a word', () => {
@@ -132,9 +116,9 @@ describe('direct chat with an agent', () => {
       if (!req.system.startsWith('You name a chat')) await gate;
       return complete(req, onText, signal);
     };
-    engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => fake });
+    engine = await start({ providers: () => fake });
     const u = engine.url + '/api';
-    const newChat = async () => (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    const newChat = () => newChatAt(u);
     const [a, b, idle] = [await newChat(), await newChat(), await newChat()];
     expect(a.working).toBe(false);
     const live = new Map<string, boolean>();
@@ -167,12 +151,12 @@ describe('direct chat with an agent', () => {
       return complete(req, onText, signal);
     };
     for (let i = 0; i < 4; i++) (fake as unknown as { script: unknown[] }).script.push([{ type: 'text', text: 'ok' }]);
-    engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => fake });
+    engine = await start({ providers: () => fake });
     const u = engine.url + '/api';
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    const chat = await newChatAt(u);
     const say = async (text: string, n: number) => {
       await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text }) });
-      await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.author === 'atlas').length, { timeout: 5000 }).toBe(n);
+      await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.role === 'assistant').length, { timeout: 5000 }).toBe(n);
     };
     await say('hi', 1);
     await say('the deploy broke', 2);
@@ -197,7 +181,7 @@ describe('direct chat with an agent', () => {
 
   it("puts the user's name and own description in the prompt, and requires both", async () => {
     const fake = new FakeProvider([[{ type: 'text', text: 'Hi Ada.' }]]);
-    engine = await startEngine({ dbFile: ':memory:', dataDir: mkdtempSync(join(tmpdir(), 'atlas-')), port: 0, providers: () => fake });
+    engine = await start({ providers: () => fake });
     const u = engine.url + '/api';
     const patch = (body: unknown) => fetch(u + '/settings', { method: 'PATCH', headers: json, body: JSON.stringify(body) });
     expect(await (await fetch(u + '/settings')).json()).toMatchObject({ userName: null, userAbout: null });
@@ -207,13 +191,13 @@ describe('direct chat with an agent', () => {
       userName: 'Ada',
       userAbout: 'Mathematician, 36, new to programming.',
     });
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    const chat = await newChatAt(u);
     await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: 'hi' }) });
     await expect.poll(() => fake.calls.length, { timeout: 5000 }).toBe(1);
     const system = fake.calls[0]!.system;
-    expect(system).toMatch(/works for Ada, the user: the only human here/);
+    expect(system).toMatch(/working for Ada, the user: the only human here/);
     expect(system).toContain('# Ada\nIn their own words: "Mathematician, 36, new to programming."');
-    expect(system).toMatch(/A direct chat with Ada, not a task/);
+    expect(system).toMatch(/A free chat with Ada/);
     expect(system).toMatch(/Today is \w+day,? \d+ \w+ \d{4} \(.+\)\.$/);
     expect(system).not.toMatch(/\bCan\b|\b(he|him|his)\b/);
     expect(engine.kanban.messages(chat.id)[0]!.author).toBe('user');
