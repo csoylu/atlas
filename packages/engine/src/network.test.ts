@@ -17,9 +17,7 @@ const results = (req: ModelRequest) => req.messages.at(-1)!.content.flatMap((b) 
 
 function dbWithProject() {
   const db = openDb(':memory:');
-  db.pragma('foreign_keys = OFF'); // members without agent rows: only the network columns matter here
-  db.prepare("INSERT INTO projects (id, name, colour, created_at) VALUES ('p', 'P', 212, 'now')").run();
-  db.prepare("INSERT INTO project_members (project_id, agent_id, joined_at) VALUES ('p', 'a', 'now'), ('p', 'b', 'now')").run();
+  db.prepare("INSERT INTO projects (id, name, colour, created_at) VALUES ('p', 'P', 212, 'now'), ('q', 'Q', 30, 'now')").run();
   return db;
 }
 
@@ -64,17 +62,15 @@ describe('internet levels (#298 S3)', () => {
     expect(hostAllowed('github.com.evil.io', rules)).toBe(false);
   });
 
-  it('a workspace gets its project default (On), its own level over it, its own hosts replacing the project list', () => {
+  it("a project's chats get its level (On by default) and its hosts", () => {
     const db = dbWithProject();
-    expect(effectiveNetwork(db, 'p', 'a')).toEqual({ level: 'on', hosts: [] });
+    expect(effectiveNetwork(db, 'p', 'chat')).toEqual({ level: 'on', hosts: [] });
     db.prepare(`UPDATE projects SET network = 'hosts', allowed_hosts = '["github.com"]' WHERE id = 'p'`).run();
-    expect(effectiveNetwork(db, 'p', 'a')).toEqual({ level: 'hosts', hosts: ['github.com'] });
-    db.prepare(`UPDATE project_members SET network = 'off' WHERE agent_id = 'b'`).run();
-    expect(effectiveNetwork(db, 'p', 'b').level).toBe('off');
-    db.prepare(`UPDATE project_members SET allowed_hosts = '["*.npmjs.org"]' WHERE agent_id = 'a'`).run();
-    expect(effectiveNetwork(db, 'p', 'a')).toEqual({ level: 'hosts', hosts: ['*.npmjs.org'] });
-    // Not a member (workflow command steps): the project's setting.
+    expect(effectiveNetwork(db, 'p', 'chat')).toEqual({ level: 'hosts', hosts: ['github.com'] });
+    // Workflow command steps: the same setting.
     expect(effectiveNetwork(db, 'p', 'workflow')).toEqual({ level: 'hosts', hosts: ['github.com'] });
+    expect(effectiveNetwork(db, 'q', 'chat')).toEqual({ level: 'on', hosts: [] });
+    expect(() => effectiveNetwork(db, 'nope', 'chat')).toThrow(/not found/);
   });
 
   it('the proxy: 407 without its token, 403 for a refused host (recorded, counted), a tunnel and a plain GET to an allowed one, local addresses never', async () => {
@@ -87,28 +83,29 @@ describe('internet levels (#298 S3)', () => {
     await open.start();
     onTestFinished(async () => void (await Promise.all([strict.stop(), open.stop()])));
     db.prepare(`UPDATE projects SET network = 'hosts', allowed_hosts = '["*.ok.test"]' WHERE id = 'p'`).run();
-    const tok = open.token('p', 'a');
-    expect(open.forCommand('p', 'a')).toMatchObject({ level: 'hosts', proxyUrl: `http://ws:${tok}@127.0.0.1:${open.port}` });
+    const tok = open.token('p', 'chat');
+    expect(open.forCommand('p', 'chat')).toMatchObject({ level: 'hosts', proxyUrl: `http://ws:${tok}@127.0.0.1:${open.port}` });
 
     expect(await viaProxy(open.port!, { connect: `api.ok.test:${port}` })).toMatch(/^HTTP\/1.1 407/);
     expect(await viaProxy(open.port!, { connect: `api.ok.test:${port}`, token: 'wrong' })).toMatch(/^HTTP\/1.1 407/);
     const refused = await viaProxy(open.port!, { connect: 'evil.test:443', token: tok });
     expect(refused).toMatch(/^HTTP\/1.1 403/);
-    expect(refused).toContain("evil.test is not in this workspace's allowed hosts");
+    expect(refused).toContain("evil.test is not in this project's allowed hosts");
     await viaProxy(open.port!, { get: 'http://evil.test/x', token: tok });
-    expect(open.refusals('p')).toEqual([expect.objectContaining({ agentId: 'a', host: 'evil.test', count: 2 })]);
+    expect(open.refusals('p')).toEqual([expect.objectContaining({ agentId: 'chat', host: 'evil.test', count: 2 })]);
 
     expect(await viaProxy(open.port!, { connect: `api.ok.test:${port}`, token: tok })).toContain(`hello from api.ok.test:${port}`);
     expect(await viaProxy(open.port!, { get: `http://api.ok.test:${port}/`, token: tok })).toContain(`hello from api.ok.test:${port}`);
     // The real proxy never reaches a local address, whatever the name resolves to (the engine API, other servers).
-    const t2 = strict.token('p', 'a');
+    const t2 = strict.token('p', 'chat');
     expect(await viaProxy(strict.port!, { connect: `api.ok.test:${port}`, token: t2 })).toMatch(/^HTTP\/1.1 403[^]*local address/);
 
-    // The setting is read at each request: Off refuses with the offline reason, and a token of another workspace is
-    // that workspace's setting, not the caller's.
-    db.prepare(`UPDATE project_members SET network = 'off' WHERE agent_id = 'a'`).run();
-    expect(await viaProxy(open.port!, { connect: `api.ok.test:${port}`, token: tok })).toContain('This workspace is offline');
-    expect(await viaProxy(open.port!, { connect: `api.ok.test:${port}`, token: open.token('p', 'b') })).toContain('hello from');
+    // The setting is read at each request: Off refuses with the offline reason, and a token of another project is
+    // that project's setting, not the caller's.
+    db.prepare(`UPDATE projects SET network = 'hosts', allowed_hosts = '["*.ok.test"]' WHERE id = 'q'`).run();
+    db.prepare(`UPDATE projects SET network = 'off' WHERE id = 'p'`).run();
+    expect(await viaProxy(open.port!, { connect: `api.ok.test:${port}`, token: tok })).toContain('This project is offline');
+    expect(await viaProxy(open.port!, { connect: `api.ok.test:${port}`, token: open.token('q', 'chat') })).toContain('hello from');
   });
 
   it('web_fetch checks every redirect hop: a redirect to a refused host stops with why, an allowed chain is followed', async () => {
@@ -144,81 +141,67 @@ describe('internet levels (#298 S3)', () => {
     expect(seen).toEqual(['/r', '/end']);
   });
 
-  it('API: PATCH the project and a member (bad hosts refused), GET refusals; levels survive a restart', async () => {
-    const l = await launch({ dispatch: false });
-    const pid = l.engine.projects.list()[0]!.id;
+  it('API: PATCH the project (bad hosts refused), GET refusals', async () => {
+    const l = await launch();
+    const pid = 'home';
     const bad = await l.call('PATCH', `/projects/${pid}`, { allowedHosts: ['https://github.com/x'] });
     expect(bad.status).toBe(400);
+    expect((await l.call('PATCH', `/projects/${pid}`, { network: 'sometimes' })).status).toBe(400);
     const p = await l.call<Project>('PATCH', `/projects/${pid}`, { network: 'hosts', allowedHosts: ['GitHub.com', '*.npmjs.org', 'github.com'] });
     expect(p.status).toBe(200);
     expect(p.body).toMatchObject({ network: 'hosts', allowedHosts: ['github.com', '*.npmjs.org'] });
-    expect(p.body.members[0]).toMatchObject({ network: null, allowedHosts: null });
-    const m = await l.call<Project>('PATCH', `/projects/${pid}/members/atlas`, { network: 'off', allowedHosts: ['example.com'] });
-    expect(m.body.members.find((x) => x.agentId === 'atlas')).toMatchObject({ network: 'off', allowedHosts: ['example.com'] });
-    expect(l.engine.network.setting(pid, 'atlas')).toEqual({ level: 'off', hosts: ['example.com'] });
-    // An empty list is the project's list again; null level is the project's level.
-    await l.call('PATCH', `/projects/${pid}/members/atlas`, { network: null, allowedHosts: [] });
-    expect(l.engine.network.setting(pid, 'atlas')).toEqual({ level: 'hosts', hosts: ['github.com', '*.npmjs.org'] });
-    // « Project default » in Settings → Workspaces (#308): level and own hosts back to null in one PATCH.
-    await l.call('PATCH', `/projects/${pid}/members/atlas`, { network: 'hosts', allowedHosts: ['own.example'] });
-    expect(l.engine.network.setting(pid, 'atlas')).toEqual({ level: 'hosts', hosts: ['own.example'] });
-    const back = await l.call<Project>('PATCH', `/projects/${pid}/members/atlas`, { network: null, allowedHosts: null });
-    expect(back.body.members.find((x) => x.agentId === 'atlas')).toMatchObject({ network: null, allowedHosts: null });
-    expect(l.engine.network.setting(pid, 'atlas')).toEqual({ level: 'hosts', hosts: ['github.com', '*.npmjs.org'] });
-    expect((await l.call('PATCH', `/projects/${pid}/members/nobody`, { network: 'off' })).status).toBe(404);
-    expect((await l.call('PATCH', `/projects/${pid}/members/atlas`, { network: 'sometimes' })).status).toBe(400);
+    expect(l.engine.network.setting(pid, 'chat')).toEqual({ level: 'hosts', hosts: ['github.com', '*.npmjs.org'] });
 
-    expect(l.engine.network.check(pid, 'atlas', new URL('https://evil.test/'))).toContain('evil.test is not');
+    expect(l.engine.network.check(pid, 'chat', new URL('https://evil.test/'))).toContain('evil.test is not');
     const r = await l.call<NetworkRefusal[]>('GET', `/projects/${pid}/refusals`);
-    expect(r.body).toEqual([expect.objectContaining({ agentId: 'atlas', host: 'evil.test', count: 1 })]);
+    expect(r.body).toEqual([expect.objectContaining({ agentId: 'chat', host: 'evil.test', count: 1 })]);
   });
 
   it('a run: web_fetch refused at Off with the offline reason, web_search not offered at Off; both as before with the sandbox off', async () => {
     for (const sandbox of [true, false]) {
       const l = await launch({
-        dispatch: false,
         env: {},
         sandbox: { enabled: sandbox, platform: 'darwin', sandboxExec: '/usr/bin/true' },
         script: [tool('u1', 'web_fetch', { url: 'https://example.invalid/' }), text('done')],
       });
-      const pid = l.engine.projects.list()[0]!.id;
-      l.engine.projects.update(pid, { network: 'off' });
-      const card = await testChat(l.engine, { title: 'fetch' });
+      l.engine.projects.update('home', { network: 'off' });
+      const card = await testChat(l.engine, { project: 'home', title: 'fetch' });
       l.engine.kanban.appendMessage(card.id, 'user', 'user', text('go'));
       l.engine.runner.wake(card.id);
       await l.engine.runner.settled(card.id);
       expect(l.fake.calls[0]!.webSearch).toBe(!sandbox);
       const out = results(l.fake.calls[1]!)[0]!;
-      if (sandbox) expect(out).toContain('This workspace is offline (Settings → Workspaces)');
+      if (sandbox) expect(out).toContain('This project is offline (Settings → Workspaces)');
       else expect(out).not.toContain('offline');
     }
   });
 
   it('change pending (#308): a background command running on a level that is no longer its workspace\'s; Allowed hosts follows every change (proxy), never pending', () => {
     const db = dbWithProject();
+    db.pragma('foreign_keys = OFF'); // rows without a chat card: only the level matters here
     const bg = (id: string, agent: string, level: string | null, status = 'running') =>
       db
         .prepare(
           `INSERT INTO background_processes (id, agent_id, card_id, command, log_path, status, owner, started_at, project_id, network) VALUES (?, ?, 'c', 'sleep 9', '/x', ?, 'me', 'now', ?, ?)`,
         )
         .run(id, agent, status, level ? 'p' : null, level);
-    bg('1', 'a', 'on');
-    bg('2', 'a', 'on');
-    bg('3', 'b', 'hosts');
-    bg('4', 'b', 'off', 'exited');
-    bg('5', 'b', null); // unsandboxed: no project, no level
+    bg('1', 'chat', 'on');
+    bg('2', 'chat', 'on');
+    bg('3', 'chat', 'hosts');
+    bg('4', 'chat', 'off', 'exited');
+    bg('5', 'chat', null); // unsandboxed: no project, no level
     const net = new Network(db);
     expect(net.pending('p')).toEqual([]); // every one still on its level
     db.prepare("UPDATE projects SET network = 'off' WHERE id = 'p'").run();
-    expect(net.pending('p')).toEqual([{ agentId: 'a', level: 'on', count: 2 }]);
-    db.prepare("UPDATE project_members SET network = 'on' WHERE agent_id = 'a'").run();
+    expect(net.pending('p')).toEqual([{ agentId: 'chat', level: 'on', count: 2 }]);
+    db.prepare("UPDATE projects SET network = 'on' WHERE id = 'p'").run();
     expect(net.pending('p')).toEqual([]);
     db.prepare("UPDATE background_processes SET status = 'exited'").run();
-    db.prepare("UPDATE project_members SET network = 'off' WHERE agent_id = 'a'").run();
+    db.prepare("UPDATE projects SET network = 'off' WHERE id = 'p'").run();
     expect(net.pending('p')).toEqual([]);
   });
 
-  it('API (#308): GET pending, clear a workspace\'s browser data (404 for a non-member, 400 without the desktop browser)', async () => {
+  it('API (#308): GET pending, clear a project\'s browser data (404 for an unknown project, 400 without the desktop browser)', async () => {
     const cleared: string[] = [];
     const host = {
       open() {},
@@ -235,14 +218,13 @@ describe('internet levels (#298 S3)', () => {
       answer() {},
       on: () => () => {},
     };
-    const l = await launch({ dispatch: false, browser: host });
-    const pid = l.engine.projects.list()[0]!.id;
+    const l = await launch({ browser: host });
+    const pid = 'home';
     expect((await l.call('GET', `/projects/${pid}/pending`)).body).toEqual([]);
-    expect((await l.call('POST', `/projects/${pid}/members/atlas/browser-data/clear`)).status).toBe(204);
-    expect(cleared).toEqual([`persist:ws-${pid}-atlas`]);
-    expect((await l.call('POST', `/projects/${pid}/members/nobody/browser-data/clear`)).status).toBe(404);
-    const plain = await launch({ dispatch: false });
-    const pid2 = plain.engine.projects.list()[0]!.id;
-    expect((await plain.call('POST', `/projects/${pid2}/members/atlas/browser-data/clear`)).status).toBe(400);
+    expect((await l.call('POST', `/projects/${pid}/browser-data/clear`)).status).toBe(204);
+    expect(cleared).toEqual([`persist:ws-${pid}-chat`]);
+    expect((await l.call('POST', '/projects/nobody/browser-data/clear')).status).toBe(404);
+    const plain = await launch();
+    expect((await plain.call('POST', '/projects/home/browser-data/clear')).status).toBe(400);
   });
 });
