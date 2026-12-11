@@ -139,7 +139,7 @@ describe('projects (#213, Atlas v2 #562: no lead, no members)', () => {
     e.projects.create({ name: 'Notes' });
     const d = await testChat(e, { project: 'datinel', title: 'in datinel' });
     const a = await testChat(e, { project: 'notes', title: 'in notes' });
-    const team = (cardId: string) => ({ kanban: e.kanban, memories: e.memories, cardId, source: null });
+    const team = (cardId: string) => ({ kanban: e.kanban, memories: e.memories, workflows: e.workflows, cardId, source: null });
     expect(runTeamTool('memory_add', { kind: 'fact', text: 'Datinel bills monthly' }, team(d.id)).isError).toBe(false);
     expect(e.memories.list({ project: 'datinel' }).map((m) => m.text)).toEqual(['Datinel bills monthly']);
     expect(runTeamTool('memory_search', { query: 'bills' }, team(a.id)).output).toBe('no memory matches "bills"');

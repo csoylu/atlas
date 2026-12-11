@@ -667,7 +667,7 @@ describe('context management (design §8)', () => {
 
   it('history_search finds and reads omitted parts of the transcript', async () => {
     const { engine, card } = await longCard(new FakeProvider([]));
-    const ctx = { kanban: engine.kanban, memories: engine.memories, cardId: card.id };
+    const ctx = { kanban: engine.kanban, memories: engine.memories, workflows: engine.workflows, cardId: card.id };
     const found = runTeamTool('history_search', { query: 'log 7 ' }, ctx);
     expect(found.isError).toBe(false);
     expect(found.output).toMatch(/^#17 tool: …← log 7 /);
