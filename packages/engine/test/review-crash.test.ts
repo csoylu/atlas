@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startEngine } from '../src/index.ts';
 import { eventually } from './kit/index.ts';
+import { fakeClone } from './kit/engine.ts';
 import { LEASE_MS } from './crash-fixture.ts';
 import { ReviewProvider, fileGitHub } from './review-crash-fixture.ts';
 
 /**
  * #549, rule 2: SIGKILLs at random instants while sub-agent chats' PRs go through the Review workflow: the run waits for
- * CI, makes the review chat, zurich gives its verdict there, the merge step merges and the builder chat is told. The last
+ * CI, makes the review chat, which gives its verdict there, the merge step merges and the builder chat is told. The last
  * engine must find every review whole: one review chat per round (no twin), one merge per PR, the builder told once,
  * nothing owed left unwoken. `CRASH_KILLS=n` shortens it (default 20).
  */
@@ -46,7 +47,6 @@ describe("a chat PR's review survives a kill (#549)", () => {
       dbFile,
       dataDir,
       port: 0,
-      dispatch: false,
       leaseMs: LEASE_MS,
       providers: () => new ReviewProvider(),
       env: {},
@@ -54,9 +54,11 @@ describe("a chat PR's review survives a kill (#549)", () => {
       memoryReview: false,
       manageLocal: false,
       prs: { read: github.read, intervalMs: 100, validate: { gh: github.gh } },
+      // A repo project: its chats (the review chats too) make worktrees of a checkout cloned from a local origin.
+      projects: { clone: fakeClone },
     });
     engine.workflows.start(150);
-    engine.reviewFlow.start(1000);
+    engine.reviewFlow.start();
     engine.prs.start();
     try {
       if (process.env.CRASH_PEEK) console.log('runs', engine.db.prepare('SELECT status, COUNT(*) n FROM runs GROUP BY status').all(), 'open at start', readFileSync(join(dataDir, 'open-at-start'), 'utf8').trim().split('\n').join(' '));
@@ -85,10 +87,9 @@ describe("a chat PR's review survives a kill (#549)", () => {
         const runs = runOf(kid);
         expect(runs, kid).toHaveLength(1);
         const steps = engine.workflows.run(runs[0]!.id).steps!.map((s) => [s.nodeId, s.exit]);
-        expect(steps.slice(-3), kid).toEqual([
+        expect(steps.slice(-2), kid).toEqual([
           ['review', 'approved'],
           ['merge', 'merged'],
-          ['done', 'done'],
         ]);
         // No twin review chat; its verdict given there.
         const reviews = engine.db.prepare('SELECT chat_id FROM chat_children WHERE parent_id = ? AND review_pr IS NOT NULL').pluck().all(kid) as string[];

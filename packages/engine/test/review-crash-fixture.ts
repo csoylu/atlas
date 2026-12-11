@@ -7,8 +7,8 @@ import type { GhPr } from '../src/prs.ts';
 
 /**
  * review-crash.test.ts (#549): a fake GitHub kept in a file of the data folder (it outlives each SIGKILLed engine, as
- * GitHub does), and a provider that plays the reviewer (zurich: pr_validate ok once per review chat, then a line) and
- * the builder chat (atlas: one line).
+ * GitHub does), and a provider that plays the reviewer (the review chat: pr_validate ok once per review chat, then a line) and
+ * the builder chat (one line).
  */
 export const REPO = 'csoylu/atlas';
 /** Each PR's head commit, from its number (hex). */
@@ -77,9 +77,9 @@ export class ReviewProvider implements Provider {
     const calls = new Set(blocks.flatMap((b) => (b.type === 'tool_use' && b.name === 'pr_validate' ? [b.id] : [])));
     const validated = blocks.some((b) => b.type === 'tool_result' && calls.has(b.tool_use_id) && !b.is_error);
     const reply = (content: ContentBlock[]): ModelResponse => ({ content, stopReason: content.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn', usage: { input: 1, output: 1 } });
-    if (req.system.includes('You are "zurich"')) {
+    if (req.system.includes("A review chat: the project's Review workflow opened it")) {
       if (validated) return reply([{ type: 'text', text: 'reviewed' }]);
-      const pr = Number(/review https:\/\/github\.com\/csoylu\/atlas\/pull\/(\d+)/.exec(req.system)?.[1]);
+      const pr = Number(/to review https:\/\/github\.com\/csoylu\/atlas\/pull\/(\d+)/.exec(req.system)?.[1]);
       return reply([{ type: 'tool_use', id: 'toolu_' + randomUUID().slice(0, 8), name: 'pr_validate', input: { pr, verdict: 'ok', sha: headOf(pr), merge: false, reason: 'checked' } }]);
     }
     onText('noted', 'text');

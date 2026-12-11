@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { startEngine } from '../src/index.ts';
 import { LEASE_MS } from './crash-fixture.ts';
 import { REPO, ReviewProvider, fileGitHub } from './review-crash-fixture.ts';
-import { setReviewers } from './kit/engine.ts';
+import { fakeClone, setReview } from './kit/engine.ts';
+import { reviewWorkflowOf } from '../src/reviewFlow.ts';
 
 const [dbFile, dataDir, fresh] = process.argv.slice(2) as [string, string, string];
 const github = fileGitHub(dataDir);
@@ -14,7 +15,6 @@ const engine = await startEngine({
   dbFile,
   dataDir,
   port: 0,
-  dispatch: false,
   leaseMs: LEASE_MS,
   providers: () => new ReviewProvider(),
   env: {},
@@ -22,16 +22,20 @@ const engine = await startEngine({
   memoryReview: false,
   manageLocal: false,
   prs: { read: github.read, intervalMs: 100, validate: { gh: github.gh } },
+  // A repo project: its chats (the review chats too) make worktrees of a checkout cloned from a local origin.
+  projects: { clone: fakeClone },
 });
-if (!engine.agents.list().some((a) => a.id === 'zurich')) {
-  engine.agents.create({ id: 'zurich', modelId: engine.agents.get('atlas').modelId });
-  engine.projects.update('atlas', { repo: REPO, lead: 'atlas' });
-  setReviewers(engine, 'atlas', 'zurich');
+// Atlas (a seeded project) on the repo, its Review set up as Master does: once.
+if (!reviewWorkflowOf(engine.db, 'atlas')?.enabled) {
+  engine.projects.update('atlas', { repo: REPO });
+  engine.settings.update({ defaultModel: 'sonnet' });
+  setReview(engine, 'atlas');
 }
+await engine.projects.chatCheckout('atlas');
 // What this start found mid-way (the test checks the kills did land inside reviews): open Review runs.
 appendFileSync(join(dataDir, 'open-at-start'), `${engine.db.prepare("SELECT COUNT(*) FROM workflow_runs WHERE state IN ('running', 'waiting')").pluck().get() as number}\n`);
 engine.workflows.start(150);
-engine.reviewFlow.start(1000);
+engine.reviewFlow.start();
 engine.prs.start();
 const idFile = join(dataDir, 'kids');
 if (fresh === '1') {
@@ -41,7 +45,7 @@ if (fresh === '1') {
   const dir = join(dataDir, 'kid-' + n);
   mkdirSync(dir, { recursive: true });
   const kid = engine.db.transaction(() => {
-    const c = engine.kanban.insertChildChat('atlas', 'atlas', null, 'test');
+    const c = engine.kanban.insertChildChat('atlas', null, 'test');
     engine.db
       .prepare("INSERT INTO chat_children (chat_id, parent_id, depth, workspace, workspace_state, created_at) VALUES (?, ?, 1, ?, 'ready', ?)")
       .run(c.id, parent.id, dir, new Date().toISOString());
