@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import type { ContentBlock, Project, ProjectFile, SecretInfo } from '@atlas/shared';
-import { launch } from '../test/kit/index.ts';
+import { testChat, launch } from '../test/kit/index.ts';
 import { migrate } from './store/db.ts';
 import type { SecretStore } from './secrets.ts';
 
@@ -27,10 +27,10 @@ const GH = 'gh-token-value-0987654321';
 
 async function setup(script: ContentBlock[][] = []) {
   const store = new MemoryStore();
-  const l = await launch({ script, secrets: store, dispatch: false, env: {}, memoryReview: false });
+  const l = await launch({ script, secrets: store, env: {}, memoryReview: false });
   const e = l.engine;
-  const immo = e.projects.create({ name: 'Immobilier', repo: null, lead: 'atlas', members: [] });
-  const mfp = e.projects.create({ name: 'monfairepart', repo: null, lead: 'atlas', members: [] });
+  const immo = e.projects.create({ name: 'Immobilier', repo: null });
+  const mfp = e.projects.create({ name: 'monfairepart', repo: null });
   return { ...l, store, immo, mfp };
 }
 
@@ -63,14 +63,14 @@ describe('projects as briefs (#559)', () => {
     expect(res.body.instructions).toBe('Four houses: keep every quote and invoice in the files.');
     expect((await l.call('PATCH', '/projects/immobilier', { instructions: 'x'.repeat(20_001) })).status).toBe(400);
 
-    const inImmo = e.kanban.newChat('atlas', 'immobilier');
+    const inImmo = await testChat(e, { project: 'immobilier', model: null });
     e.kanban.appendMessage(inImmo.id, 'user', 'user', text('hi'));
     e.runner.wake(inImmo.id);
     await e.runner.settled(inImmo.id);
     expect(l.fake.calls[0]!.system).toContain('# Immobilier: instructions');
     expect(l.fake.calls[0]!.system).toContain('Four houses: keep every quote and invoice in the files.');
 
-    const inMfp = e.kanban.newChat('atlas', 'monfairepart');
+    const inMfp = await testChat(e, { project: 'monfairepart', model: null });
     e.kanban.appendMessage(inMfp.id, 'user', 'user', text('hi'));
     e.runner.wake(inMfp.id);
     await e.runner.settled(inMfp.id);
@@ -78,7 +78,7 @@ describe('projects as briefs (#559)', () => {
     expect(l.fake.calls[1]!.system).not.toContain(': instructions');
   });
 
-  it("a chat with no model of its own runs on the project's default model, before the agent's; its own model wins", async () => {
+  it("a chat with no model of its own runs on the project's default model, before the app's; its own model wins", async () => {
     const l = await setup([text('one'), text('two'), text('three')]);
     const e = l.engine;
     e.models.create({ id: 'opus', provider: 'anthropic', name: 'claude-opus-test' });
@@ -91,10 +91,10 @@ describe('projects as briefs (#559)', () => {
       await e.runner.settled(c.id);
       return l.fake.calls.at(-1)!.model;
     };
-    const chat = e.kanban.newChat('atlas', 'immobilier');
+    const chat = await testChat(e, { project: 'immobilier', model: null });
     expect(await say(chat)).toBe('claude-opus-test');
-    // Another project without a default: the agent's model.
-    expect(await say(e.kanban.newChat('atlas', 'monfairepart'))).toBe('claude-sonnet-5-5');
+    // Another project without a default: the app's default model.
+    expect(await say(await testChat(e, { project: 'monfairepart', model: null }))).toBe('claude-sonnet-5-5');
     // The chat's own pick wins over the project's.
     e.kanban.update(chat.id, { modelId: 'sonnet' }, 'user');
     expect(await say(chat)).toBe('claude-sonnet-5-5');
@@ -111,7 +111,7 @@ describe('projects as briefs (#559)', () => {
     expect((await l.call('POST', '/secrets', { name: 'GH_TOKEN', value: GH })).status).toBe(201);
     // Nothing granted yet: no run gets them.
     expect(e.projects.get('monfairepart').secrets).toEqual([]);
-    expect(e.secrets.envFor('atlas', 'monfairepart', {}, 'echo').MFP_KEY).toBeUndefined();
+    expect(e.secrets.envFor('monfairepart', {}, 'echo').MFP_KEY).toBeUndefined();
 
     expect((await l.call<Project>('POST', '/projects/monfairepart/secrets/MFP_KEY')).body.secrets).toEqual(['MFP_KEY']);
     expect((await l.call<Project>('POST', '/projects/monfairepart/secrets/GH_TOKEN')).body.secrets).toEqual(['GH_TOKEN', 'MFP_KEY']);
@@ -123,7 +123,7 @@ describe('projects as briefs (#559)', () => {
     expect(gh.projects.sort()).toEqual(['immobilier', 'monfairepart']);
 
     const run = async (project: string) => {
-      const c = e.kanban.newChat('atlas', project);
+      const c = await testChat(e, { project, model: null });
       e.kanban.appendMessage(c.id, 'user', 'user', text('go'));
       e.runner.wake(c.id);
       await e.runner.settled(c.id);
@@ -133,14 +133,14 @@ describe('projects as briefs (#559)', () => {
     const out = l.fake.calls.flatMap((c) => c.messages.at(-1)!.content.flatMap((b) => (b.type === 'tool_result' ? [b.content] : [])));
     expect(out).toEqual(['exit 0\nM=[[secret MFP_KEY]] G=[[secret GH_TOKEN]]\n', 'exit 0\nM=[] G=[[secret GH_TOKEN]]\n']);
     expect(JSON.stringify(l.fake.calls)).not.toContain(MFP_KEY);
-    // Another project's run (Atlas, the agent's first project) gets neither.
-    const env = e.secrets.envFor('atlas', 'atlas', {}, 'echo');
+    // Another project's run (Atlas) gets neither.
+    const env = e.secrets.envFor('atlas', {}, 'echo');
     expect(env.MFP_KEY).toBeUndefined();
     expect(env.GH_TOKEN).toBeUndefined();
 
     // Revoked: the next command runs without it.
     expect((await l.call<Project>('DELETE', '/projects/immobilier/secrets/GH_TOKEN')).body.secrets).toEqual([]);
-    expect(e.secrets.envFor('atlas', 'immobilier', {}, 'echo').GH_TOKEN).toBeUndefined();
+    expect(e.secrets.envFor('immobilier', {}, 'echo').GH_TOKEN).toBeUndefined();
     expect((await l.call('DELETE', '/projects/immobilier/secrets/GH_TOKEN')).status).toBe(404);
   });
 
