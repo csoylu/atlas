@@ -212,43 +212,40 @@ describe('ChatGPT plan (Sign in with ChatGPT)', () => {
     expect((await status()).planUsage).toBe(true);
   });
 
-  it('dispatches board cards and schedule cards on the plan without an opt-in', async () => {
+  it('runs schedule chats on the plan without an opt-in', async () => {
     const { oa, u, signIn } = await setup();
     await signIn((q) => ({ code: 'c1', state: q.get('state')!, client_id: 'oaiapp_1' }));
     await fetch(u + '/models', { method: 'POST', headers: json, body: JSON.stringify({ id: 'sol', provider: 'chatgpt', name: 'gpt-6.1-sol' }) });
-    engine!.agents.update('atlas', { modelId: 'sol' });
 
-    const board = engine!.kanban.create({ title: 'Board work', status: 'ready', assignee: 'atlas' }, 'user');
-    await expect.poll(() => engine!.kanban.messages(board.id).find((m) => m.author === 'atlas')?.content, { timeout: 5000 }).toEqual([{ type: 'text', text: 'Hello from the plan.' }]);
-    const schedule = engine!.workflows.createOneStep({ agentId: 'atlas', kind: 'cron', cron: '0 9 * * *', prompt: 'Scheduled work' }, 'user');
+    const schedule = engine!.workflows.createOneStep({ modelId: 'sol', kind: 'cron', cron: '0 9 * * *', prompt: 'Scheduled work', enabled: true }, 'user');
     const scheduled = engine!.workflows.runNow(schedule.id).steps!.find((s) => s.kind === 'agent')!.cardId!;
-    await expect.poll(() => engine!.kanban.messages(scheduled).find((m) => m.author === 'atlas')?.content, { timeout: 5000 }).toEqual([{ type: 'text', text: 'Hello from the plan.' }]);
-    expect(oa.seen.filter((s) => s.url.endsWith('/responses'))).toHaveLength(2);
+    await expect.poll(() => engine!.kanban.messages(scheduled).find((m) => m.role === 'assistant')?.content, { timeout: 5000 }).toEqual([{ type: 'text', text: 'Hello from the plan.' }]);
+    expect(oa.seen.filter((s) => s.url.endsWith('/responses'))).toHaveLength(1);
 
     // Usage limits still stop all new work, regardless of how the card was created.
     engine!.db.prepare("UPDATE plan_accounts SET paused_at = '2026-11-10T12:00:00Z'").run();
     expect(() => engine!.models.provider('sol')).toThrow(/usage limit/);
   });
 
-  it('answers direct chats on the plan, allows board work without a separate opt-in, refreshes the token, pauses on the usage limit', async () => {
+  it('answers chats on the plan, without a separate opt-in for background work, refreshes the token, pauses on the usage limit', async () => {
     const { clock, oa, u, status, signIn } = await setup();
     await signIn((q) => ({ code: 'c1', state: q.get('state')!, client_id: 'oaiapp_1' }));
     expect(((await (await fetch(u + '/chatgpt/models')).json()) as unknown[])).toEqual([{ slug: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol' }]);
     expect((await fetch(u + '/models', { method: 'POST', headers: json, body: JSON.stringify({ id: 'sol', provider: 'chatgpt', name: 'gpt-6.1-sol' }) })).status).toBe(201);
-    await fetch(u + '/agents/atlas', { method: 'PATCH', headers: json, body: JSON.stringify({ modelId: 'sol' }) });
 
-    // A direct chat is the user's own activity: answered on the plan.
-    const chat = (await (await fetch(u + '/agents/atlas/chats', { method: 'POST' })).json()) as Card;
+    // A chat is the user's own activity: answered on the plan.
+    const chat = (await (await fetch(u + '/chats', { method: 'POST', headers: json, body: JSON.stringify({ project: null }) })).json()) as Card;
+    await fetch(u + `/cards/${chat.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ modelId: 'sol' }) });
     await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: 'hi' }) });
-    await expect.poll(() => engine!.kanban.messages(chat.id).find((m) => m.author === 'atlas')?.content, { timeout: 5000 }).toEqual([{ type: 'text', text: 'Hello from the plan.' }]);
+    await expect.poll(() => engine!.kanban.messages(chat.id).find((m) => m.role === 'assistant')?.content, { timeout: 5000 }).toEqual([{ type: 'text', text: 'Hello from the plan.' }]);
     const call = oa.seen.find((s) => s.url.endsWith('/responses'))!;
     expect(call.auth).toBe('Bearer at1');
     expect(call.body).toMatchObject({ model: 'gpt-6.1-sol', store: false, stream: true, input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] });
-    expect(call.body!.instructions).toMatch(/direct chat with the user/);
+    expect(call.body!.instructions).toMatch(/A free chat with the user/);
     expect(call.body).not.toHaveProperty('max_output_tokens');
     expect((call.body!.tools as { type: string; name: string }[])[0]).toMatchObject({ type: 'namespace', name: 'atlas' });
 
-    // No background setting in the API; board work uses exactly the same signed-in plan.
+    // No background setting in the API; workflow chats use exactly the same signed-in plan.
     expect(await status()).not.toHaveProperty('background');
     expect((await fetch(u + '/chatgpt', { method: 'PATCH', headers: json, body: JSON.stringify({ background: true }) })).status).toBe(400);
     expect(() => engine!.models.provider('sol')).not.toThrow();
@@ -263,7 +260,7 @@ describe('ChatGPT plan (Sign in with ChatGPT)', () => {
 
     // The usage limit pauses the only subscription (no reset time is given, no other billing is tried) until the user resumes.
     oa.responses = [() => sse([{ type: 'response.failed', response: { error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'limit' } } }])];
-    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.author === 'atlas').length, { timeout: 5000 }).toBe(2);
+    await expect.poll(() => engine!.kanban.messages(chat.id).filter((m) => m.role === 'assistant').length, { timeout: 5000 }).toBe(2);
     await fetch(u + `/cards/${chat.id}/messages`, { method: 'POST', headers: json, body: JSON.stringify({ text: 'one more' }) });
     await expect.poll(async () => (await status()).pausedAt, { timeout: 5000 }).not.toBeNull();
     expect(engine!.runner.runs(chat.id)[0]!.error).toMatch(/usage limit.*Resume.*chatgpt\.com\/settings\/usage/);

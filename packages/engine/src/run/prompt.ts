@@ -146,7 +146,7 @@ export class Prompts {
           free
             ? `A free chat with ${name}: outside any project, in a scratch folder of its own, with no repo and no secrets.`
             : `A chat with ${name} in project ${project.name}${project.repo ? ` (github.com/${project.repo})` : ''}.`,
-          `${name}'s first message here is your job: this chat is yours alone, with no team and no tasks. Answer whatever ${name} asks next too.`,
+          `${name}'s first message here is your job: this chat is yours alone. Answer whatever ${name} asks next too.`,
           ...(own?.branch ? [`Your working directory is your own git worktree of the project, fresh from origin, on branch ${own.branch} (rename it to the project's convention before you push).`] : []),
           ...(!free && !project.repo ? [`Your working directory is ${project.name}'s shared folder: other chats of the project work in it too.`] : []),
           'Sub-agents: agent_run starts one (a child chat in its own workspace, in parallel; it returns at once and its',
