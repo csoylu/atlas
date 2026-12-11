@@ -42,7 +42,7 @@ describe('background memory review (v3)', () => {
     expect(mine.id).toBe(1);
     const card = e.kanban.create({ title: 'Deploy', assignee: 'atlas', status: 'running' }, 'user');
     e.kanban.appendMessage(card.id, 'user', 'user', text('deploy it, we use pnpm'));
-    e.runner.wake(card.id, { kind: 'work' });
+    e.runner.wake(card.id);
     await e.runner.settled(card.id);
     await e.review.idle;
     expect(fake.calls).toHaveLength(2);
@@ -101,7 +101,7 @@ describe('background memory review (v3)', () => {
     // A task the agent works alone: its transcript holds no message of the user.
     const card = e.kanban.create({ title: 'Sync', assignee: 'atlas', status: 'running' }, 'atlas');
     e.kanban.appendMessage(card.id, 'user', 'system', text('This task is ready and assigned to you. Do it.'));
-    e.runner.wake(card.id, { kind: 'work' });
+    e.runner.wake(card.id);
     await e.runner.settled(card.id);
     await e.review.idle;
     const req = fake.calls[1]!;

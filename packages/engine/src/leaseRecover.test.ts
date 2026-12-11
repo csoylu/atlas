@@ -28,7 +28,7 @@ async function blocked(leaseMs?: number) {
   const l = await launch({ dispatch: false, env: {}, provider: new Waiting([sleepCall]), ...(leaseMs ? { leaseMs } : {}) });
   const card = await testChat(l.engine, { title: 'blocked in a tool' });
   l.engine.kanban.appendMessage(card.id, 'user', 'user', [{ type: 'text', text: 'go' }]);
-  const runId = l.engine.runner.wake(card.id, { kind: 'work' })!;
+  const runId = l.engine.runner.wake(card.id)!;
   expect(runId).toBeTruthy();
   const db = l.engine.db;
   await eventually(() => !!db.prepare("SELECT 1 FROM tool_calls WHERE run_id = ? AND name = 'shell' AND status = 'running'").get(runId), {

@@ -297,7 +297,7 @@ describe('runner', () => {
     engine.kanban.appendMessage = () => {
       throw new Error('killed here');
     };
-    expect(() => engine.runner.wake(card.id, { kind: 'work', kick: 'Continue.' })).toThrow('killed here');
+    expect(() => engine.runner.wake(card.id, { kick: 'Continue.' })).toThrow('killed here');
     engine.kanban.appendMessage = append;
     expect(engine.runner.runs(card.id)).toEqual([]);
     expect(engine.kanban.messages(card.id).map((m) => m.role)).toEqual(['user', 'assistant']);

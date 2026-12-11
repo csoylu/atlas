@@ -165,7 +165,7 @@ describe('pr_validate in a reviewer run (#216)', () => {
     e.projects.create({ name: 'Datinel', repo: 'datinel/datinel' });
     const b = await testChat(e, { project: 'datinel' });
     const { review } = reviewChat(e, 'datinel', 'https://github.com/datinel/datinel/pull/3', b.id);
-    e.runner.wake(review, { kind: 'work', kick: 'review it' });
+    e.runner.wake(review, { kick: 'review it' });
     await t.idle(review);
     const c = { id: review };
     const result = e.kanban.messages(c.id).flatMap((m) => m.content).find((b) => b.type === 'tool_result');
